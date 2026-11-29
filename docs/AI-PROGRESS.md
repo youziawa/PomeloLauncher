@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-30 03:15 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-30 03:45 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-30 03:15 清完构建缓存后空闲）。
+- **进行中**：无（Cursor 于 2026-11-30 03:45 清掉构建中间产物和无用目录后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -130,6 +130,8 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-30 02:20 | Cursor(grok-4.7) | 设置页改成左侧分类：外观/启动/环境/下载/隐私/关于，右侧只显示一类，搜索会跳到匹配分类 | tsc；浏览器走查外观、下载分类和搜索「Java」；release 编译，窗口标题 PomeloLauncher | 窄窗口时分类条改成横排 |
 | 2026-11-30 03:05 | Cursor(grok-4.7) | 版本隔离改为公共 .minecraft 放版本文件，实例只隔离游戏内容；三档：不隔离 / 只隔离存档 / 完全隔离 | instance 单测 3 项（含联接与旧目录迁移）；core_tests instance_store_roundtrip；tsc | 已有实例首次打开时迁移；Forge 安装器改写公共目录，未再跑完整安装 |
 | 2026-11-30 03:15 | Cursor(grok-4.7) | 删掉 src-tauri/target、app/target/debug 与 release 的 build/incremental；空的 launch-err/out | 删后 app/target 只留 release exe 与 WebView2Loader.dll；.m0-data 实例仍在 | 下次 cargo 全量重编 |
+| 2026-11-30 03:25 | Cursor(grok-4.7) | 去掉浏览器演示数据：假实例/假下载/内置模组目录/模拟登录；Modrinth 改为官方搜索；浏览器打开只提示用桌面版 | tsc；release 编译 | 窗口需重新打开后目视 |
+| 2026-11-30 03:45 | Cursor(grok-4.7) | 删掉 .impeccable、app/gen、release/build（约 1.4GB）、scripts/dev、.m0-data/help；release 只留 exe 和 dll | 目录列举确认 | node_modules、dist、.m0-data 实例保留 |
 
 ## 7. 归档
 

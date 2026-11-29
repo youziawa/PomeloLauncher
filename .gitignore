@@ -3,6 +3,7 @@ dist/
 src-tauri/target/
 src-tauri/app/target/
 src-tauri/app/gen/
+.impeccable/
 .m0-data/
 *.log
 *.part
