@@ -293,6 +293,8 @@ a:hover { text-decoration: underline; }
   background: var(--surface-3); color: var(--muted);
   white-space: nowrap;
 }
+button.chip { cursor: pointer; font: inherit; border: 1px solid transparent; }
+button.chip.outline { background: var(--surface); }
 .chip.primary { background: var(--primary-soft); color: var(--primary); }
 .chip.accent { background: var(--accent-soft); color: var(--warning); }
 .chip.success { background: var(--success-soft); color: var(--success); }

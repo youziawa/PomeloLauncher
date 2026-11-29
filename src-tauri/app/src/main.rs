@@ -564,6 +564,110 @@ async fn list_mod_versions(
         .collect())
 }
 
+#[derive(Serialize)]
+struct CurseHit {
+    id: i64,
+    slug: String,
+    name: String,
+    summary: String,
+    downloads: i64,
+    icon_url: String,
+    category: String,
+}
+
+#[tauri::command]
+async fn search_curseforge(
+    api_key: String,
+    query: String,
+    category: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Vec<CurseHit>, String> {
+    let list = pomelo_core::curseforge::search(
+        &api_key,
+        &query,
+        &category,
+        game_version.as_deref(),
+        loader.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|p| CurseHit {
+            id: p.id,
+            slug: p.slug,
+            name: p.name,
+            summary: p.summary,
+            downloads: p.downloads,
+            icon_url: p.icon_url,
+            category: p.category,
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn list_curse_files(
+    api_key: String,
+    mod_id: i64,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Vec<ModVersionInfo>, String> {
+    let list = pomelo_core::curseforge::list_files(
+        &api_key,
+        mod_id,
+        game_version.as_deref(),
+        loader.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|f| ModVersionInfo {
+            id: f.id.to_string(),
+            version_number: f.display_name,
+            version_type: f.release_type,
+            date: f.date,
+            game_versions: f.game_versions,
+            loaders: f.loaders,
+            filename: f.file_name,
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn install_curse_file(
+    state: State<'_, AppState>,
+    instance_id: String,
+    mod_id: i64,
+    file_id: i64,
+    category: String,
+    api_key: String,
+) -> Result<String, String> {
+    if category == "modpack" || category == "world" {
+        return Err("整合包和世界还不能直接装进实例目录".into());
+    }
+    let (url, file) = pomelo_core::curseforge::resolve_download(&api_key, mod_id, file_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    let store = store_of(&state);
+    let inst = store.load(&instance_id).map_err(|e| e.to_string())?;
+    let subdir = match category.as_str() {
+        "resourcepack" => "resourcepacks",
+        "shader" => "shaderpacks",
+        _ => "mods",
+    };
+    let target = store.game_dir(&inst.id).join(subdir).join(&file.file_name);
+    let item = DownloadItem {
+        url,
+        target,
+        sha1: file.sha1,
+        size: if file.size > 0 { Some(file.size) } else { None },
+    };
+    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    Ok(file.file_name)
+}
+
 /* ---------------- 启动 ---------------- */
 
 #[tauri::command]
@@ -985,6 +1089,9 @@ fn main() {
             install_instance,
             install_mod,
             list_mod_versions,
+            search_curseforge,
+            list_curse_files,
+            install_curse_file,
             launch_instance,
             list_accounts,
             add_offline_account,

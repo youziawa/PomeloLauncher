@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from './store'
 import { Icon, Logo, Modal, Select } from './ui'
 import { CRASH_INFO, uid, LoaderType } from './mock'
-import { isDesktop, listLoaderVersions, listVersions, listModVersions, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
+import { isDesktop, listLoaderVersions, listVersions, listModVersions, listCurseFiles, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
 import { blockForVersion } from './mcBlocks'
 import { chineseNameWarning } from './accountName'
 
@@ -401,26 +401,41 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
   const isPack = res.category === 'modpack'
+  const curse = res.source === 'curseforge'
+  const blocked = curse && (isPack || res.category === 'world')
   const targetInst = app.instances.find(i => i.id === target)
   const desktop = isDesktop()
 
   useEffect(() => {
-    if (!desktop || !res.slug || isPack) return
+    if (!desktop || isPack || blocked) return
     let on = true
     setLoading(true)
     setErr('')
     const game = onlyFit ? targetInst?.mcVersion : undefined
     const loader = onlyFit && targetInst && targetInst.loader !== 'Vanilla' ? targetInst.loader.toLowerCase() : undefined
-    listModVersions(res.slug, game, loader)
-      .then(list => {
-        if (!on) return
-        setVersions(list)
-        setPicked(list[0]?.id ?? '')
+    const done = (list: ModVersionChoice[]) => {
+      if (!on) return
+      setVersions(list)
+      setPicked(list[0]?.id ?? '')
+      setLoading(false)
+    }
+    const fail = (e: unknown) => { if (on) { setErr(String(e)); setVersions([]); setLoading(false) } }
+    if (curse) {
+      const key = app.settings.curseforgeKey.trim()
+      if (!key || !res.curseId) {
+        setErr('先在设置 → 下载里填写 CurseForge API key')
+        setVersions([])
         setLoading(false)
-      })
-      .catch(e => { if (on) { setErr(String(e)); setVersions([]); setLoading(false) } })
+        return
+      }
+      listCurseFiles(key, res.curseId, game, loader).then(done).catch(fail)
+    } else if (res.slug) {
+      listModVersions(res.slug, game, loader).then(done).catch(fail)
+    } else {
+      setLoading(false)
+    }
     return () => { on = false }
-  }, [desktop, res.slug, isPack, onlyFit, targetInst?.mcVersion, targetInst?.loader])
+  }, [desktop, res.slug, res.curseId, curse, isPack, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
 
   const shown = versions.filter(v => channel === 'all' || v.version_type === channel)
   useEffect(() => {
@@ -435,7 +450,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
         <span className="muted small dl-foot-note">{selected ? `${selected.version_number} · ${selected.filename}` : '先选择一个版本'}</span>
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>取消</button>
-        <button className="btn primary" disabled={desktop && !!res.slug && !isPack && !picked}
+        <button className="btn primary" disabled={blocked || (desktop && (curse || !!res.slug) && !isPack && !picked)}
           onClick={() => app.installResource(res, withDeps, isPack ? undefined : target, picked || undefined)}>
           <Icon name="download" />安装所选版本
         </button>
@@ -451,7 +466,8 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
           )}
         </div>
       )}
-      {desktop && res.slug && !isPack && (
+      {blocked && <p className="hint">整合包和世界还不能直接装进实例。模组、资源包和光影可以选文件下载。</p>}
+      {desktop && (curse || res.slug) && !isPack && !blocked && (
         <>
           <div className="dl-tabs" style={{ marginBottom: 8 }}>
             <button type="button" className={`chip ${onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(true)}>仅当前实例</button>
@@ -463,7 +479,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
             ))}
           </div>
           <div className="dl-list mod-ver-list" role="listbox" aria-label="模组版本">
-            {loading && <p className="dl-empty">正在获取 Modrinth 版本列表…</p>}
+            {loading && <p className="dl-empty">正在获取{curse ? ' CurseForge ' : ' Modrinth '}版本列表…</p>}
             {err && <p className="dl-empty">{err}</p>}
             {!loading && !err && shown.length === 0 && <p className="dl-empty">没有符合筛选的版本。可以关掉「仅当前实例」再看。</p>}
             {shown.map(v => (

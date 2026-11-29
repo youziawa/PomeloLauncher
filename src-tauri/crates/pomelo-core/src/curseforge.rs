@@ -1,0 +1,344 @@
+//! CurseForge Core API（https://api.curseforge.com）。
+//!
+//! 必须使用调用方自己的 API key。下载地址只走官方 `download-url`，
+//! 这样会计入下载次数，而不是直接拼 CDN 链接。
+
+use crate::error::{PomeloError, Result};
+use serde::Deserialize;
+
+pub const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
+pub const MINECRAFT_GAME_ID: i32 = 432;
+
+#[derive(Debug, Clone)]
+pub struct CurseProject {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub summary: String,
+    pub downloads: i64,
+    pub icon_url: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CurseFile {
+    pub id: i64,
+    pub display_name: String,
+    pub file_name: String,
+    pub release_type: String,
+    pub date: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+    pub sha1: Option<String>,
+    pub size: u64,
+}
+
+/// 本项目分类 → CurseForge classId。空或 all 表示不限。
+pub fn class_id(category: &str) -> Option<i32> {
+    match category {
+        "mod" => Some(6),
+        "resourcepack" => Some(12),
+        "world" => Some(17),
+        "modpack" => Some(4471),
+        "shader" => Some(6552),
+        _ => None,
+    }
+}
+
+pub fn category_of(class_id: i32) -> &'static str {
+    match class_id {
+        12 => "resourcepack",
+        17 => "world",
+        4471 => "modpack",
+        6552 => "shader",
+        _ => "mod",
+    }
+}
+
+/// Forge=1，Fabric=4，Quilt=5，NeoForge=6。原版或未知返回 None。
+pub fn mod_loader_type(loader: &str) -> Option<i32> {
+    match loader.trim().to_ascii_lowercase().as_str() {
+        "forge" => Some(1),
+        "fabric" => Some(4),
+        "quilt" => Some(5),
+        "neoforge" => Some(6),
+        _ => None,
+    }
+}
+
+pub fn safe_file_name(name: &str) -> Result<String> {
+    let name = name.trim();
+    let bad = name.is_empty()
+        || name.len() > 180
+        || name.contains("..")
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']);
+    if bad {
+        return Err(PomeloError::Verify(format!("文件名不安全：{name}")));
+    }
+    Ok(name.to_string())
+}
+
+pub async fn search(
+    api_key: &str,
+    query: &str,
+    category: &str,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Result<Vec<CurseProject>> {
+    let mut q = vec![
+        ("gameId".to_string(), MINECRAFT_GAME_ID.to_string()),
+        ("pageSize".to_string(), "24".to_string()),
+    ];
+    let query = query.trim();
+    if query.is_empty() {
+        q.push(("sortField".into(), "2".into()));
+        q.push(("sortOrder".into(), "desc".into()));
+    } else {
+        q.push(("searchFilter".into(), query.to_string()));
+    }
+    if let Some(id) = class_id(category) {
+        q.push(("classId".into(), id.to_string()));
+    }
+    if let Some(gv) = game_version.map(str::trim).filter(|s| !s.is_empty()) {
+        q.push(("gameVersion".into(), gv.to_string()));
+    }
+    if matches!(category, "" | "all" | "mod" | "modpack") {
+        if let Some(kind) = loader.and_then(mod_loader_type) {
+            q.push(("modLoaderType".into(), kind.to_string()));
+        }
+    }
+    let url = format!("{CURSEFORGE_API}/mods/search");
+    let wrapped: ApiList<CfMod> = get_json(api_key, &url, &q).await?;
+    Ok(wrapped.data.into_iter().map(CurseProject::from).collect())
+}
+
+pub async fn list_files(
+    api_key: &str,
+    mod_id: i64,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Result<Vec<CurseFile>> {
+    let mut q = vec![("pageSize".to_string(), "50".to_string())];
+    if let Some(gv) = game_version.map(str::trim).filter(|s| !s.is_empty()) {
+        q.push(("gameVersion".into(), gv.to_string()));
+    }
+    if let Some(kind) = loader.and_then(mod_loader_type) {
+        q.push(("modLoaderType".into(), kind.to_string()));
+    }
+    let url = format!("{CURSEFORGE_API}/mods/{mod_id}/files");
+    let wrapped: ApiList<CfFile> = get_json(api_key, &url, &q).await?;
+    Ok(wrapped.data.into_iter().take(50).map(CurseFile::from).collect())
+}
+
+/// 读取文件信息，并用官方 download-url 拿到会计数的下载地址。
+pub async fn resolve_download(api_key: &str, mod_id: i64, file_id: i64) -> Result<(String, CurseFile)> {
+    let meta_url = format!("{CURSEFORGE_API}/mods/{mod_id}/files/{file_id}");
+    let wrapped: ApiOne<CfFile> = get_json(api_key, &meta_url, &[]).await?;
+    let mut file = CurseFile::from(wrapped.data);
+    file.file_name = safe_file_name(&file.file_name)?;
+    let dl_url = format!("{CURSEFORGE_API}/mods/{mod_id}/files/{file_id}/download-url");
+    let link: ApiOne<String> = get_json(api_key, &dl_url, &[]).await?;
+    if !link.data.starts_with("https://") {
+        return Err(PomeloError::Verify("CurseForge 没有返回可下载地址".into()));
+    }
+    Ok((link.data, file))
+}
+
+fn client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(PomeloError::Http)
+}
+
+async fn get_json<T: serde::de::DeserializeOwned>(
+    api_key: &str,
+    url: &str,
+    query: &[(String, String)],
+) -> Result<T> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err(PomeloError::Auth("还没有填写 CurseForge API key".into()));
+    }
+    let resp = client()?
+        .get(url)
+        .header("x-api-key", api_key)
+        .header("Accept", "application/json")
+        .query(query)
+        .send()
+        .await?;
+    let status = resp.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(PomeloError::Auth(
+            "CurseForge 拒绝了这把 API key。请到 console.curseforge.com 申请，并填到设置的下载一栏。".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
+    }
+    Ok(resp.json().await?)
+}
+
+#[derive(Deserialize)]
+struct ApiList<T> {
+    data: Vec<T>,
+}
+
+#[derive(Deserialize)]
+struct ApiOne<T> {
+    data: T,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfMod {
+    id: i64,
+    name: String,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    download_count: i64,
+    #[serde(default)]
+    class_id: i32,
+    #[serde(default)]
+    logo: Option<CfLogo>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfLogo {
+    #[serde(default)]
+    thumbnail_url: String,
+    #[serde(default)]
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFile {
+    id: i64,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    file_name: String,
+    #[serde(default)]
+    release_type: i32,
+    #[serde(default)]
+    file_date: String,
+    #[serde(default)]
+    file_length: u64,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    hashes: Vec<CfHash>,
+}
+
+#[derive(Deserialize)]
+struct CfHash {
+    #[serde(default)]
+    algo: i32,
+    #[serde(default)]
+    value: String,
+}
+
+impl From<CfMod> for CurseProject {
+    fn from(m: CfMod) -> Self {
+        let icon_url = m
+            .logo
+            .map(|l| if l.thumbnail_url.is_empty() { l.url } else { l.thumbnail_url })
+            .unwrap_or_default();
+        Self {
+            category: category_of(m.class_id).to_string(),
+            id: m.id,
+            slug: m.slug,
+            name: m.name,
+            summary: m.summary,
+            downloads: m.download_count,
+            icon_url,
+        }
+    }
+}
+
+impl From<CfFile> for CurseFile {
+    fn from(f: CfFile) -> Self {
+        let (game_versions, loaders) = split_game_versions(f.game_versions);
+        let sha1 = f.hashes.into_iter().find(|h| h.algo == 1).map(|h| h.value);
+        Self {
+            id: f.id,
+            display_name: if f.display_name.is_empty() { f.file_name.clone() } else { f.display_name },
+            file_name: f.file_name,
+            release_type: match f.release_type {
+                2 => "beta",
+                3 => "alpha",
+                _ => "release",
+            }
+            .to_string(),
+            date: f.file_date.chars().take(10).collect(),
+            game_versions,
+            loaders,
+            sha1,
+            size: f.file_length,
+        }
+    }
+}
+
+fn split_game_versions(raw: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let mut versions = Vec::new();
+    let mut loaders = Vec::new();
+    for v in raw {
+        let low = v.to_ascii_lowercase();
+        if matches!(low.as_str(), "forge" | "fabric" | "quilt" | "neoforge" | "liteloader") {
+            loaders.push(v);
+        } else if v.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            versions.push(v);
+        }
+    }
+    (versions, loaders)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_class_and_loader() {
+        assert_eq!(class_id("mod"), Some(6));
+        assert_eq!(class_id("shader"), Some(6552));
+        assert_eq!(class_id("all"), None);
+        assert_eq!(mod_loader_type("Fabric"), Some(4));
+        assert_eq!(mod_loader_type("NeoForge"), Some(6));
+        assert_eq!(mod_loader_type("Vanilla"), None);
+        assert_eq!(category_of(4471), "modpack");
+    }
+
+    #[test]
+    fn rejects_path_in_file_name() {
+        assert!(safe_file_name("sodium.jar").is_ok());
+        assert!(safe_file_name("../sodium.jar").is_err());
+        assert!(safe_file_name("a/b.jar").is_err());
+    }
+
+    #[test]
+    fn parses_file_payload() {
+        let raw = r#"{
+            "id": 7,
+            "displayName": "Sodium 0.5",
+            "fileName": "sodium.jar",
+            "releaseType": 2,
+            "fileDate": "2026-11-28T01:02:03Z",
+            "fileLength": 42,
+            "gameVersions": ["1.21.1", "Fabric"],
+            "hashes": [{"algo": 1, "value": "abc"}, {"algo": 2, "value": "md5"}]
+        }"#;
+        let file = CurseFile::from(serde_json::from_str::<CfFile>(raw).unwrap());
+        assert_eq!(file.release_type, "beta");
+        assert_eq!(file.date, "2026-11-28");
+        assert_eq!(file.game_versions, vec!["1.21.1"]);
+        assert_eq!(file.loaders, vec!["Fabric"]);
+        assert_eq!(file.sha1.as_deref(), Some("abc"));
+        assert_eq!(file.size, 42);
+    }
+}

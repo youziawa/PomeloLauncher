@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-29 19:20 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-29 19:28 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-29 19:20 完成模组指定版本下载后空闲）。
+- **进行中**：无（Cursor 于 2026-11-29 19:28 接上 CurseForge 搜索与文件下载后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -90,11 +90,12 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 12. **桌面 exe 必须是 GUI subsystem**：GNU 默认编出控制台程序（PE subsystem=3）。双击会弹出终端，关掉终端进程就退出。`main.rs` 已加 `#![windows_subsystem = "windows"]`；当前 release exe 已把 subsystem 改成 2。CLI `pomelo.exe` 保持控制台。
 13. **微软正版登录**：使用公开的 Minecraft 客户端 `00000000402b5328`，登录窗口拦截 `oauth20_desktop.srf` 的 code。MBI_SSL 令牌的 Xbox RpsTicket 不加 `d=` 前缀。用户不填客户端 ID、不抄设备码。
 14. **探测 Java 禁止弹控制台**：`probe_java` 必须 `CREATE_NO_WINDOW`，并限制堆（`-Xmx32m`）。否则从 GUI 拉起 `java.exe` 会闪终端；连点设置页会并行拉起多个 JVM，在 exe 目录写出 `hs_err_pid*.log`。扫描结果进程内缓存。
+15. **CurseForge 必须用用户自己的 API key**（设置 → 下载，或资源页）。禁止把别的启动器的 key 写进仓库。下载只走官方 `download-url`，不要拼 CDN 直链绕过计数。
 
 ## 5. Backlog（按建议顺序）
 
 - M1：Forge/NeoForge 安装器；下载分片+断点续传；令牌进系统密钥环（keyring）；Microsoft 登录端到端实测（需 Azure ID）；整合包导入/导出（mrpack/CF/MultiMC）；崩溃规则库外置 TOML + 社区贡献。
-- M2：CurseForge API、中文译名缓存、资源包优先级真实写入、截图/存档管理接真实目录、i18n、扩展系统、CLI 完善。
+- M2：CurseForge 搜索与指定文件下载已接（需用户自己的 API key）；整合包导入、中文译名缓存、资源包优先级真实写入、i18n、扩展系统、CLI 完善仍未做。
 - M3：P2P 联机评估、发现页、统计、多渠道分发、三平台 CI。
 
 ## 6. 代理变更日志（追加式）
@@ -122,6 +123,7 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-26 16:56 | Cursor(grok-4.7) | 离线游戏名不再预填中文；输入中文时提示并禁止创建 | 前后端同一规则 | — |
 | 2026-11-29 18:55 | Cursor(grok-4.7) | 实例详情接真实目录：模组 .jar 启停、资源包/光影/截图列表、存档读 level.dat、打开目录 | content::tests 读到「柚子小镇」；release 编译 | 服务器列表仍待接 servers.dat |
 | 2026-11-29 19:20 | Cursor(grok-4.7) | 安装模组可选指定版本：按实例游戏版本/加载器列出 Modrinth 文件，再下载所选版本 | tsc；release 编译；Sodium 1.21.1 Fabric 列表含 version_number/通道/日期/文件名；窗口标题 PomeloLauncher | 弹窗内点选待用户目视 |
+| 2026-11-29 19:28 | Cursor(grok-4.7) | 资源中心接入 CurseForge：用户自己的 API key、按实例筛选搜索、选文件后走官方 download-url | curseforge 单测 3 项；tsc；release 编译 | 端到端搜索待用户填入自己的 key；整合包导入未做 |
 
 ## 7. 归档
 

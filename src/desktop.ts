@@ -89,6 +89,22 @@ export interface ModVersionChoice {
 }
 export const listModVersions = (slug: string, gameVersion?: string, loader?: string) =>
   invoke<ModVersionChoice[]>('list_mod_versions', { slug, gameVersion, loader })
+
+export interface CurseProjectHit {
+  id: number
+  slug: string
+  name: string
+  summary: string
+  downloads: number
+  icon_url: string
+  category: string
+}
+export const searchCurseforge = (apiKey: string, query: string, category: string, gameVersion?: string, loader?: string) =>
+  invoke<CurseProjectHit[]>('search_curseforge', { apiKey, query, category, gameVersion, loader })
+export const listCurseFiles = (apiKey: string, modId: number, gameVersion?: string, loader?: string) =>
+  invoke<ModVersionChoice[]>('list_curse_files', { apiKey, modId, gameVersion, loader })
+export const installCurseFile = (instanceId: string, modId: number, fileId: number, category: string, apiKey: string) =>
+  invoke<string>('install_curse_file', { instanceId, modId, fileId, category, apiKey })
 export const launchInstance = (id: string, accountUuid: string, memory: number) =>
   invoke<number>('launch_instance', { id, accountUuid, memory })
 export const stopGame = () => invoke<void>('stop_game')

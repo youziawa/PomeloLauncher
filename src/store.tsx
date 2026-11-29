@@ -9,7 +9,7 @@ import {
 import {
   isDesktop, getSystemInfo, listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
-  installMod as installDesktopMod, readLog as readDesktopLog, exportHelpPack,
+  installMod as installDesktopMod, installCurseFile, readLog as readDesktopLog, exportHelpPack,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame, onInstallProgress, onGameExit,
   updateInstance as updateDesktopInstance, listVersions,
   createInstance as createDesktopInstance,
@@ -32,13 +32,14 @@ export interface Settings {
   proxy: string
   telemetry: boolean
   redact: boolean
+  curseforgeKey: string
 }
 
 const defaultSettings: Settings = {
   theme: 'light', accent: 'green', wallpaper: false, motion: true, fontScale: 100,
   visibility: 'hide', memory: 4096, preflight: true,
   source: 'bmclapi', concurrency: 8, proxy: 'system',
-  telemetry: false, redact: true,
+  telemetry: false, redact: true, curseforgeKey: '',
 }
 
 export interface Toast { id: string; text: string; kind: 'success' | 'info' | 'warning' | 'danger' }
@@ -511,14 +512,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const target = instances.find(i => i.id === (targetId ?? currentId))
       setModal(null)
       if (!target) { toast('未选择目标实例', 'warning'); return }
-      if (res.category === 'modpack') { toast('整合包导入将在 M2 接入', 'warning'); return }
-      if (!res.slug) { toast('该资源暂无 Modrinth 官方源', 'warning'); return }
+      if (res.category === 'modpack' || (res.source === 'curseforge' && res.category === 'world')) {
+        toast(res.category === 'modpack' ? '整合包导入还没接上' : '世界文件还不能直接装进实例', 'warning')
+        return
+      }
       const taskId = `real-mod-${res.id}-${target.id}`
+      const fromCurse = res.source === 'curseforge'
       setRealTasks(ts => [
-        { id: taskId, name: `${res.zhName}（${res.name}）→ ${target.name}`, kind: res.category === 'mod' ? 'mod' : 'pack', sizeMB: 0, progress: 5, speedMBs: 0, status: 'downloading', source: 'Modrinth', instanceName: target.name },
+        { id: taskId, name: `${res.zhName}（${res.name}）→ ${target.name}`, kind: res.category === 'mod' ? 'mod' : 'pack', sizeMB: 0, progress: 5, speedMBs: 0, status: 'downloading', source: fromCurse ? 'CurseForge' : 'Modrinth', instanceName: target.name },
         ...ts.filter(t => t.id !== taskId),
       ])
-      installDesktopMod(target.id, res.slug, res.category, versionId)
+      const job = fromCurse
+        ? installCurseFile(target.id, res.curseId ?? 0, Number(versionId), res.category, settings.curseforgeKey)
+        : res.slug
+          ? installDesktopMod(target.id, res.slug, res.category, versionId)
+          : Promise.reject(new Error('该资源没有可下载的来源'))
+      job
         .then(fname => {
           setRealTasks(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', name: `${fname} → ${target.name}` } : t))
           toast(`已安装到 ${target.name}：${fname}`, 'success')
@@ -577,7 +586,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
     setInstalledIds(ids => [...ids, res.id])
     setModal(null)
-  }, [addTask, instances, currentId, settings.memory, toast, desktop])
+  }, [addTask, instances, currentId, settings.memory, settings.curseforgeKey, toast, desktop])
 
   const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string) => {
     if (desktop) {

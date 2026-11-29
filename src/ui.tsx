@@ -220,14 +220,15 @@ export function PlayerHead({ name, skin, size = 52 }: { name?: string; skin: 'st
 
 /* ---------------- 资源缩略图：优先 Modrinth 官方 LOGO，失败回退类别图标 ---------------- */
 const CAT_ICON: Record<string, string> = { mod: 'package', resourcepack: 'image', shader: 'sun', modpack: 'layers', world: 'globe' }
-export function ResourceIcon({ slug, tone, category, size = 46 }: { slug?: string; tone: string; category: string; size?: number }) {
-  const [url, setUrl] = useState<string | null>(null)
+export function ResourceIcon({ slug, iconUrl, tone, category, size = 46 }: { slug?: string; iconUrl?: string; tone: string; category: string; size?: number }) {
+  const [url, setUrl] = useState<string | null>(iconUrl ?? null)
   useEffect(() => {
     let on = true
+    if (iconUrl) { setUrl(iconUrl); return () => { on = false } }
     setUrl(null)
     if (slug) fetchModrinthIcon(slug).then(u => { if (on) setUrl(u) })
     return () => { on = false }
-  }, [slug])
+  }, [slug, iconUrl])
   if (url) {
     return <img className="res-logo" style={{ width: size, height: size }} src={url} alt="" onError={() => setUrl(null)} />
   }

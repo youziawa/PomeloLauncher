@@ -62,6 +62,9 @@ export interface ResourceItem {
   deps?: { id: string; name: string }[]
   tone: string
   slug?: string
+  source?: 'modrinth' | 'curseforge'
+  curseId?: number
+  iconUrl?: string
 }
 
 export type DlStatus = 'downloading' | 'paused' | 'done' | 'error'
