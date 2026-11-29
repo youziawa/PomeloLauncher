@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-30 02:20 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-30 03:15 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-30 02:20 重排设置页分类后空闲）。
+- **进行中**：无（Cursor 于 2026-11-30 03:15 清完构建缓存后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -91,6 +91,7 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 13. **微软正版登录**：使用公开的 Minecraft 客户端 `00000000402b5328`，登录窗口拦截 `oauth20_desktop.srf` 的 code。MBI_SSL 令牌的 Xbox RpsTicket 不加 `d=` 前缀。用户不填客户端 ID、不抄设备码。
 14. **探测 Java 禁止弹控制台**：`probe_java` 必须 `CREATE_NO_WINDOW`，并限制堆（`-Xmx32m`）。否则从 GUI 拉起 `java.exe` 会闪终端；连点设置页会并行拉起多个 JVM，在 exe 目录写出 `hs_err_pid*.log`。扫描结果进程内缓存。
 15. **CurseForge**：内置 key 在 `curseforge.rs` 的 `BUNDLED_API_KEY`，设置里留空就用它，填了则覆盖。不要换成别的启动器公开转载的 key。下载只走官方 `download-url`。
+16. **版本隔离**：`versions` / `libraries` / `assets` 只在数据根的 `.minecraft`。实例游戏目录是 `instances/<id>/minecraft`，不是第二份 `.minecraft`。`saves` 档用目录联接共享 mods 等；删实例必须先拆联接（`remove_instance`），不能直接 `remove_dir_all`。旧的每实例 `.minecraft` 会在列出实例时把版本文件收进公共目录。
 
 ## 5. Backlog（按建议顺序）
 
@@ -127,6 +128,8 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-29 20:15 | Cursor(grok-4.7) | CurseForge 空 key 时改用项目内置 key，设置里填了则覆盖 | tsc；release 编译 | 端到端搜索待用户在资源页点 CurseForge 目视 |
 | 2026-11-29 23:15 | Cursor(grok-4.7) | 实例模组列表可删除：只删 mods 里对应的 .jar / .jar.disabled，拒绝路径跳出 | content::deletes_named_jar_and_rejects_path_escape；tsc；release 编译 | 弹窗确认后点删除待用户目视 |
 | 2026-11-30 02:20 | Cursor(grok-4.7) | 设置页改成左侧分类：外观/启动/环境/下载/隐私/关于，右侧只显示一类，搜索会跳到匹配分类 | tsc；浏览器走查外观、下载分类和搜索「Java」；release 编译，窗口标题 PomeloLauncher | 窄窗口时分类条改成横排 |
+| 2026-11-30 03:05 | Cursor(grok-4.7) | 版本隔离改为公共 .minecraft 放版本文件，实例只隔离游戏内容；三档：不隔离 / 只隔离存档 / 完全隔离 | instance 单测 3 项（含联接与旧目录迁移）；core_tests instance_store_roundtrip；tsc | 已有实例首次打开时迁移；Forge 安装器改写公共目录，未再跑完整安装 |
+| 2026-11-30 03:15 | Cursor(grok-4.7) | 删掉 src-tauri/target、app/target/debug 与 release 的 build/incremental；空的 launch-err/out | 删后 app/target 只留 release exe 与 WebView2Loader.dll；.m0-data 实例仍在 | 下次 cargo 全量重编 |
 
 ## 7. 归档
 

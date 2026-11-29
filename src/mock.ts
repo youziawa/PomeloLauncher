@@ -1,6 +1,12 @@
 /* PomeloLauncher DEMO — 合成演示数据（全部为 mock，正式版接 pomelo-core） */
 
 export type LoaderType = 'Vanilla' | 'Fabric' | 'Forge' | 'NeoForge' | 'Quilt'
+export type IsolationMode = 'off' | 'saves' | 'full'
+export function isolationLabel(mode: IsolationMode) {
+  if (mode === 'off') return '不隔离'
+  if (mode === 'saves') return '隔离存档'
+  return '完全隔离'
+}
 export type IconKind = 'grass' | 'gear' | 'camera' | 'clock' | 'bug' | 'island'
 export type TagColor = 'green' | 'blue' | 'yellow' | 'pink' | 'purple' | 'teal'
 
@@ -19,7 +25,7 @@ export interface Instance {
   memoryMB: number
   java: string
   crashDemo?: boolean
-  isolation: boolean
+  isolation: IsolationMode
   autoServer?: string
   installed?: boolean
 }
@@ -98,13 +104,29 @@ export const ACCENTS = [
   { key: 'yellow', label: '柚瓤黄', l: '#D9A03F' },
 ]
 
-export const initialInstances: Instance[] = [
-  { id: 'i1', name: '柚子的整合包', mcVersion: '1.21.4', loader: 'Fabric', loaderVersion: '0.16.9', icon: 'grass', tag: 'green', favorite: true, lastPlayed: '昨天 21:30', playTime: '42.5 小时', modsCount: 47, memoryMB: 4096, java: 'Java 21（自动）', isolation: true, installed: true },
-  { id: 'i2', name: '原味生存', mcVersion: '1.21.4', loader: 'Vanilla', icon: 'island', tag: 'teal', favorite: true, lastPlayed: '3 天前', playTime: '18.2 小时', modsCount: 0, memoryMB: 2048, java: 'Java 21（自动）', isolation: true, installed: true },
-  { id: 'i3', name: '科技空岛', mcVersion: '1.20.1', loader: 'Forge', loaderVersion: '47.3.0', icon: 'gear', tag: 'blue', favorite: false, lastPlayed: '上周', playTime: '96.1 小时', modsCount: 132, memoryMB: 6144, java: 'Java 17（自动）', isolation: true, installed: true },
-  { id: 'i4', name: '光影摄影', mcVersion: '1.21.1', loader: 'NeoForge', loaderVersion: '21.1.72', icon: 'camera', tag: 'yellow', favorite: false, lastPlayed: '2 周前', playTime: '7.8 小时', modsCount: 12, memoryMB: 4096, java: 'Java 21（自动）', isolation: true, installed: true },
-  { id: 'i5', name: '远古回忆', mcVersion: 'b1.7.3', loader: 'Vanilla', icon: 'clock', tag: 'purple', favorite: false, lastPlayed: '上个月', playTime: '3.1 小时', modsCount: 0, memoryMB: 1024, java: 'Java 8（自动）', isolation: true, installed: true },
-  { id: 'i6', name: '崩溃演示实例', mcVersion: '1.20.1', loader: 'Forge', loaderVersion: '47.3.0', icon: 'bug', tag: 'pink', favorite: false, lastPlayed: '从未', playTime: '0 小时', modsCount: 3, memoryMB: 4096, java: 'Java 17（自动）', crashDemo: true, isolation: true, installed: true },
+export const initialInstances: Instance[] = []
+
+export const initialAccounts: Account[] = []
+
+export const initialMods: Record<string, Mod[]> = {}
+
+export const initialPacks: Record<string, { resourcepacks: PackItem[]; shaders: PackItem[] }> = {}
+
+export const initialServers: Record<string, Server[]> = {}
+
+export const initialSaves: Record<string, Save[]> = {}
+
+export const resourceCatalog: ResourceItem[] = []
+
+export const initialDownloads: DownloadTask[] = []
+
+export const PREFLIGHT_CHECKS = [
+  { id: 'i1', name: '柚子的整合包', mcVersion: '1.21.4', loader: 'Fabric', loaderVersion: '0.16.9', icon: 'grass', tag: 'green', favorite: true, lastPlayed: '昨天 21:30', playTime: '42.5 小时', modsCount: 47, memoryMB: 4096, java: 'Java 21（自动）', isolation: 'full', installed: true },
+  { id: 'i2', name: '原味生存', mcVersion: '1.21.4', loader: 'Vanilla', icon: 'island', tag: 'teal', favorite: true, lastPlayed: '3 天前', playTime: '18.2 小时', modsCount: 0, memoryMB: 2048, java: 'Java 21（自动）', isolation: 'full', installed: true },
+  { id: 'i3', name: '科技空岛', mcVersion: '1.20.1', loader: 'Forge', loaderVersion: '47.3.0', icon: 'gear', tag: 'blue', favorite: false, lastPlayed: '上周', playTime: '96.1 小时', modsCount: 132, memoryMB: 6144, java: 'Java 17（自动）', isolation: 'full', installed: true },
+  { id: 'i4', name: '光影摄影', mcVersion: '1.21.1', loader: 'NeoForge', loaderVersion: '21.1.72', icon: 'camera', tag: 'yellow', favorite: false, lastPlayed: '2 周前', playTime: '7.8 小时', modsCount: 12, memoryMB: 4096, java: 'Java 21（自动）', isolation: 'full', installed: true },
+  { id: 'i5', name: '远古回忆', mcVersion: 'b1.7.3', loader: 'Vanilla', icon: 'clock', tag: 'purple', favorite: false, lastPlayed: '上个月', playTime: '3.1 小时', modsCount: 0, memoryMB: 1024, java: 'Java 8（自动）', isolation: 'full', installed: true },
+  { id: 'i6', name: '崩溃演示实例', mcVersion: '1.20.1', loader: 'Forge', loaderVersion: '47.3.0', icon: 'bug', tag: 'pink', favorite: false, lastPlayed: '从未', playTime: '0 小时', modsCount: 3, memoryMB: 4096, java: 'Java 17（自动）', crashDemo: true, isolation: 'full', installed: true },
 ]
 
 export const initialAccounts: Account[] = [

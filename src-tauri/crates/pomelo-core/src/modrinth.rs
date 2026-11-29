@@ -97,3 +97,54 @@ pub async fn latest_version(
         .next()
         .ok_or_else(|| PomeloError::NotFound(format!("{} 没有兼容 {} 的版本", slug, game_version.unwrap_or("任意"))))
 }
+
+#[derive(Debug, Clone)]
+pub struct ModrinthHit {
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub downloads: i64,
+    pub icon_url: String,
+    pub project_type: String,
+}
+
+/// 站内搜索。`project_type` 为空则不限类型。
+pub async fn search_projects(query: &str, project_type: Option<&str>) -> Result<Vec<ModrinthHit>> {
+    let mut req = client()?.get(format!("{MODRINTH_API}/search")).query(&[("limit", "24"), ("query", query.trim())]);
+    if let Some(kind) = project_type.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.query(&[("facets", format!("[[\"project_type:{kind}\"]]"))]);
+    }
+    let resp = req.send().await?.error_for_status()?;
+    let body: SearchBody = resp.json().await?;
+    Ok(body.hits.into_iter().map(ModrinthHit::from).collect())
+}
+
+#[derive(Deserialize)]
+struct SearchBody {
+    hits: Vec<SearchHit>,
+}
+
+#[derive(Deserialize)]
+struct SearchHit {
+    slug: String,
+    title: String,
+    description: String,
+    downloads: i64,
+    #[serde(default)]
+    icon_url: String,
+    #[serde(default)]
+    project_type: String,
+}
+
+impl From<SearchHit> for ModrinthHit {
+    fn from(h: SearchHit) -> Self {
+        Self {
+            slug: h.slug,
+            title: h.title,
+            description: h.description,
+            downloads: h.downloads,
+            icon_url: h.icon_url,
+            project_type: h.project_type,
+        }
+    }
+}

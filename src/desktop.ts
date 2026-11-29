@@ -24,6 +24,7 @@ export interface DesktopInstance {
   java_path?: string
   installed: boolean
   last_played?: string
+  isolation?: string
 }
 
 export interface DesktopAccount {
@@ -69,10 +70,10 @@ export const listVersions = (limit = 30, kind = 'release') =>
   invoke<DesktopVersion[]>('list_versions', { limit, kind })
 export const listLoaderVersions = (gameVersion: string, loader: string) =>
   invoke<LoaderBuild[]>('list_loader_versions', { gameVersion, loader })
-export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string) =>
-  invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion })
-export const updateInstance = (id: string, memoryMb?: number, javaPath?: string) =>
-  invoke<DesktopInstance>('update_instance', { id, memoryMb, javaPath })
+export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string) =>
+  invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation })
+export const updateInstance = (id: string, memoryMb?: number, javaPath?: string, isolation?: string) =>
+  invoke<DesktopInstance>('update_instance', { id, memoryMb, javaPath, isolation })
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id })
 export const installInstance = (id: string, mirror: boolean) => invoke<void>('install_instance', { id, mirror })
 export const installMod = (instanceId: string, slug: string, category: string, versionId?: string) =>
@@ -99,6 +100,8 @@ export interface CurseProjectHit {
   icon_url: string
   category: string
 }
+export const searchModrinth = (query: string, category: string) =>
+  invoke<CurseProjectHit[]>('search_modrinth', { query, category })
 export const searchCurseforge = (apiKey: string, query: string, category: string, gameVersion?: string, loader?: string) =>
   invoke<CurseProjectHit[]>('search_curseforge', { apiKey, query, category, gameVersion, loader })
 export const listCurseFiles = (apiKey: string, modId: number, gameVersion?: string, loader?: string) =>

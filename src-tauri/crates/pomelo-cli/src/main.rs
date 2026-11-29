@@ -150,14 +150,14 @@ async fn install(
         Some(key) => find_instance(store, key)?,
         None => {
             let v = version.context("请提供版本号，或用 --instance 续装已有实例")?;
-            let created = store.create(name.unwrap_or(v), v, "vanilla")?;
+            let created = store.create(name.unwrap_or(v), v, "vanilla", "full")?;
             println!("创建实例：{}（{}）", created.name, created.id);
             created
         }
     };
     println!("安装目标：{}（{}，MC {}）", inst.name, inst.id, inst.mc_version);
     let manifest_url = if mirror { meta::BMCLAPI_MANIFEST } else { meta::OFFICIAL_MANIFEST };
-    let chain = meta::load_version_chain(&store.versions_dir(&inst.id), &pomelo_core::instance::launch_id(&inst), manifest_url).await?;
+    let chain = meta::load_version_chain(&store.versions_dir(), &pomelo_core::instance::launch_id(&inst), manifest_url).await?;
     let resolved = meta::resolve_chain(&chain)?;
     println!("版本链：{} 层；mainClass={}", chain.len(), resolved.main_class);
 
@@ -166,7 +166,7 @@ async fn install(
 
     // 客户端 jar
     let jar_id = &resolved.jar_id;
-    let jar_path = store.versions_dir(&inst.id).join(jar_id).join(format!("{}.jar", jar_id));
+    let jar_path = store.versions_dir().join(jar_id).join(format!("{}.jar", jar_id));
     if let Some(art) = resolved.downloads.as_ref().and_then(|d| d.client.as_ref()) {
         items.push(DownloadItem { url: art.url.clone(), target: jar_path, sha1: art.sha1.clone(), size: art.size });
     } else {
@@ -179,7 +179,7 @@ async fn install(
         let rel = art.path.clone().or_else(|| meta::library_path(&lib.name)).context("无法推导库路径")?;
         items.push(DownloadItem {
             url: art.url.clone(),
-            target: store.libraries_dir(&inst.id).join(&rel),
+            target: store.libraries_dir().join(&rel),
             sha1: art.sha1.clone(),
             size: art.size,
         });
@@ -190,7 +190,7 @@ async fn install(
         if let Some(url) = &index.url {
             items.push(DownloadItem {
                 url: url.clone(),
-                target: store.assets_dir(&inst.id).join("indexes").join(format!("{}.json", index.id)),
+                target: store.assets_dir().join("indexes").join(format!("{}.json", index.id)),
                 sha1: index.sha1.clone(),
                 size: index.size,
             });
@@ -204,7 +204,7 @@ async fn install(
                 let prefix = &obj.hash[0..2];
                 items.push(DownloadItem {
                     url: format!("{}/{}/{}", meta::ASSET_BASE, prefix, obj.hash),
-                    target: store.assets_dir(&inst.id).join("objects").join(prefix).join(&obj.hash),
+                    target: store.assets_dir().join("objects").join(prefix).join(&obj.hash),
                     sha1: Some(obj.hash.clone()),
                     size: Some(obj.size),
                 });
@@ -252,7 +252,7 @@ async fn dl_fetch_json_fallback<T: serde::de::DeserializeOwned>(urls: &[String])
 async fn launch_instance(store: &InstanceStore, key: &str, name: &str, java: Option<PathBuf>, memory: u32, dry_run: bool) -> Result<()> {
     let inst = find_instance(store, key)?;
     let manifest_url = meta::OFFICIAL_MANIFEST;
-    let chain = meta::load_version_chain(&store.versions_dir(&inst.id), &pomelo_core::instance::launch_id(&inst), manifest_url).await?;
+    let chain = meta::load_version_chain(&store.versions_dir(), &pomelo_core::instance::launch_id(&inst), manifest_url).await?;
     let resolved = meta::resolve_chain(&chain)?;
     let env = Env::current();
 
@@ -271,11 +271,11 @@ async fn launch_instance(store: &InstanceStore, key: &str, name: &str, java: Opt
 
     let paths = LaunchPaths {
         game_dir: store.game_dir(&inst.id),
-        libraries_dir: store.libraries_dir(&inst.id),
-        assets_dir: store.assets_dir(&inst.id),
-        natives_dir: store.natives_dir(&inst.id, &resolved.id),
+        libraries_dir: store.libraries_dir(),
+        assets_dir: store.assets_dir(),
+        natives_dir: store.natives_dir(&resolved.id),
         client_jar: store
-            .versions_dir(&inst.id)
+            .versions_dir()
             .join(&resolved.jar_id)
             .join(format!("{}.jar", resolved.jar_id)),
     };
@@ -286,7 +286,7 @@ async fn launch_instance(store: &InstanceStore, key: &str, name: &str, java: Opt
     // natives 解压
     for (_, art) in meta::native_artifacts(&resolved, &env) {
         let rel = art.path.clone().context("natives 缺少路径")?;
-        extract_natives(&store.libraries_dir(&inst.id).join(rel), &paths.natives_dir, &[])?;
+        extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &[])?;
     }
 
     let account = OfflineAccount::new(name);

@@ -115,9 +115,12 @@ async fn create_instance(
     version: String,
     loader: String,
     loader_version: Option<String>,
+    isolation: Option<String>,
 ) -> Result<Instance, String> {
     let store = store_of(&state);
-    let mut inst = store.create(&name, &version, &loader).map_err(|e| e.to_string())?;
+    let mut inst = store
+        .create(&name, &version, &loader, isolation.as_deref().unwrap_or("full"))
+        .map_err(|e| e.to_string())?;
     let want = loader_version.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if loader == "forge" || loader == "neoforge" {
         inst.loader_version = want.map(|s| s.to_string());
@@ -135,7 +138,7 @@ async fn create_instance(
         let (profile_id, profile) = pomelo_core::loaders::meta_profile(base, &version, want)
             .await
             .map_err(|e| e.to_string())?;
-        let dir = store.versions_dir(&inst.id).join(&profile_id);
+        let dir = store.versions_dir().join(&profile_id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(
             dir.join(format!("{}.json", profile_id)),
@@ -168,6 +171,7 @@ fn update_instance(
     id: String,
     memory_mb: Option<u32>,
     java_path: Option<String>,
+    isolation: Option<String>,
 ) -> Result<Instance, String> {
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -177,18 +181,18 @@ fn update_instance(
     if let Some(j) = java_path {
         inst.java_path = if j.trim().is_empty() { None } else { Some(j) };
     }
+    if let Some(mode) = isolation {
+        inst.isolation = pomelo_core::instance::normalize_isolation(&mode);
+    }
     store.save(&inst).map_err(|e| e.to_string())?;
+    store.ensure_layout(&inst).map_err(|e| e.to_string())?;
     Ok(inst)
 }
 
 #[tauri::command]
 fn delete_instance(state: State<AppState>, id: String) -> Result<(), String> {
     let store = store_of(&state);
-    let dir = store.instance_dir(&id);
-    if dir.exists() {
-        std::fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    store.remove_instance(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -265,7 +269,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
         "install-progress",
         InstallProgress { phase: "resolve".into(), current: 0, total: 0, message: format!("解析版本 {}", launch_id) },
     );
-    let chain = pomelo_core::meta::load_version_chain(&store.versions_dir(&inst.id), &launch_id, manifest_url)
+    let chain = pomelo_core::meta::load_version_chain(&store.versions_dir(), &launch_id, manifest_url)
         .await
         .map_err(|e| e.to_string())?;
     let resolved = pomelo_core::meta::resolve_chain(&chain).map_err(|e| e.to_string())?;
@@ -275,7 +279,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
     if let Some(art) = resolved.downloads.as_ref().and_then(|d| d.client.as_ref()) {
         items.push(DownloadItem {
             url: art.url.clone(),
-            target: store.versions_dir(&inst.id).join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id)),
+            target: store.versions_dir().join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id)),
             sha1: art.sha1.clone(),
             size: art.size,
         });
@@ -285,7 +289,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
         let Some(rel) = art.path.clone().or_else(|| pomelo_core::meta::library_path(&lib.name)) else { continue };
         items.push(DownloadItem {
             url: art.url.clone(),
-            target: store.libraries_dir(&inst.id).join(rel),
+            target: store.libraries_dir().join(rel),
             sha1: art.sha1.clone(),
             size: art.size,
         });
@@ -294,7 +298,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
         if let Some(url) = &index.url {
             items.push(DownloadItem {
                 url: url.clone(),
-                target: store.assets_dir(&inst.id).join("indexes").join(format!("{}.json", index.id)),
+                target: store.assets_dir().join("indexes").join(format!("{}.json", index.id)),
                 sha1: index.sha1.clone(),
                 size: index.size,
             });
@@ -323,7 +327,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
                 let prefix = &obj.hash[0..2];
                 items.push(DownloadItem {
                     url: format!("{}/{}/{}", pomelo_core::meta::ASSET_BASE, prefix, obj.hash),
-                    target: store.assets_dir(&inst.id).join("objects").join(prefix).join(&obj.hash),
+                    target: store.assets_dir().join("objects").join(prefix).join(&obj.hash),
                     sha1: Some(obj.hash.clone()),
                     size: Some(obj.size),
                 });
@@ -358,8 +362,8 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
 
     for (_, art) in pomelo_core::meta::native_artifacts(&resolved, &env) {
         if let Some(rel) = art.path.clone() {
-            let jar = store.libraries_dir(&inst.id).join(rel);
-            let _ = extract_natives(&jar, &store.natives_dir(&inst.id, &resolved.id), &[]);
+            let jar = store.libraries_dir().join(rel);
+            let _ = extract_natives(&jar, &store.natives_dir(&resolved.id), &[]);
         }
     }
 
@@ -426,7 +430,7 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
     let java = pomelo_core::java::select_java_major(&runtimes, required)
         .or_else(|_| pomelo_core::java::select_java(&runtimes, &inst.mc_version))
         .map_err(|e| e.to_string())?;
-    let game_dir = store.game_dir(&inst.id);
+    let game_dir = store.shared_dir();
     std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
     let _ = app.emit("install-progress", InstallProgress {
         phase: "resolve".into(), current: 0, total: 1,
@@ -461,7 +465,7 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
         let tail: String = tail.chars().rev().take(500).collect::<String>().chars().rev().collect();
         return Err(format!("官方安装器退出失败：{tail}"));
     }
-    let versions = store.versions_dir(&inst.id);
+    let versions = store.versions_dir();
     let mut found = pomelo_core::loaders::installed_version_ids(&inst.loader, &inst.mc_version, &loader_version)
         .into_iter()
         .find(|id| versions.join(id).join(format!("{id}.json")).is_file());
@@ -576,6 +580,34 @@ struct CurseHit {
 }
 
 #[tauri::command]
+async fn search_modrinth(query: String, category: String) -> Result<Vec<CurseHit>, String> {
+    let kind = match category.as_str() {
+        "mod" | "resourcepack" | "shader" | "modpack" => Some(category.as_str()),
+        _ => None,
+    };
+    let list = pomelo_core::modrinth::search_projects(query.trim(), kind)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|p| CurseHit {
+            id: 0,
+            slug: p.slug,
+            name: p.title,
+            summary: p.description,
+            downloads: p.downloads,
+            icon_url: p.icon_url,
+            category: match p.project_type.as_str() {
+                "resourcepack" => "resourcepack".into(),
+                "shader" => "shader".into(),
+                "modpack" => "modpack".into(),
+                _ => "mod".into(),
+            },
+        })
+        .collect())
+}
+
+#[tauri::command]
 async fn search_curseforge(
     api_key: String,
     query: String,
@@ -681,7 +713,7 @@ async fn launch_instance(
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
     let chain = pomelo_core::meta::load_version_chain(
-        &store.versions_dir(&inst.id),
+        &store.versions_dir(),
         &pomelo_core::instance::launch_id(&inst),
         pomelo_core::meta::OFFICIAL_MANIFEST,
     )
@@ -709,17 +741,17 @@ async fn launch_instance(
 
     let paths = pomelo_core::launch::LaunchPaths {
         game_dir: store.game_dir(&inst.id),
-        libraries_dir: store.libraries_dir(&inst.id),
-        assets_dir: store.assets_dir(&inst.id),
-        natives_dir: store.natives_dir(&inst.id, &resolved.id),
-        client_jar: store.versions_dir(&inst.id).join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id)),
+        libraries_dir: store.libraries_dir(),
+        assets_dir: store.assets_dir(),
+        natives_dir: store.natives_dir(&resolved.id),
+        client_jar: store.versions_dir().join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id)),
     };
     if !paths.client_jar.exists() {
         return Err(format!("客户端文件不存在，请先安装 {}", inst.mc_version));
     }
     for (_, art) in pomelo_core::meta::native_artifacts(&resolved, &env) {
         if let Some(rel) = art.path.clone() {
-            let _ = extract_natives(&store.libraries_dir(&inst.id).join(rel), &paths.natives_dir, &[]);
+            let _ = extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &[]);
         }
     }
 
@@ -1096,6 +1128,7 @@ fn main() {
             install_mod,
             list_mod_versions,
             search_curseforge,
+            search_modrinth,
             list_curse_files,
             install_curse_file,
             launch_instance,

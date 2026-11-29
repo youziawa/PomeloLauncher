@@ -64,7 +64,6 @@ function Shell() {
           }}
           onDoubleClick={() => { if (isDesktop()) void windowToggleMaximize() }}>
           <span className="logo" data-tauri-drag-region><Logo />PomeloLauncher</span>
-          <span className="demo-badge" data-tauri-drag-region>{isDesktop() ? 'DESKTOP · 桌面版' : 'DEMO · 演示数据'}</span>
           <span className="spacer" data-tauri-drag-region />
           <div className="winbtns">
             <button className="winbtn" aria-label="最小化" onClick={() => isDesktop() ? void windowMinimize() : app.toast('演示模式：窗口不会真的最小化')}><Icon name="minimize" size={14} /></button>
@@ -118,6 +117,18 @@ function Shell() {
 }
 
 export default function App() {
+  if (!isDesktop()) {
+    return (
+      <div className="desktop">
+        <div className="window" style={{ display: 'grid', placeItems: 'center', minHeight: 320, padding: 32 }}>
+          <div>
+            <h1 style={{ marginTop: 0 }}>PomeloLauncher</h1>
+            <p>请运行桌面版 <span className="mono">pomelo-launcher.exe</span>。浏览器里不能启动游戏，也不能下载。</p>
+          </div>
+        </div>
+      </div>
+    )
+  }
   return (
     <AppProvider>
       <Shell />

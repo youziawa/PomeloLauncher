@@ -166,6 +166,7 @@ fn launch_arguments_substitution() {
         id: "i1".into(), name: "测试".into(), mc_version: "1.21.4".into(), loader: "vanilla".into(),
         loader_version: None, created_at: "2026-01-01T00:00:00Z".into(), memory_mb: 2048,
         java_path: None, installed: true, last_played: None, launch_version: None,
+        isolation: "full".into(),
     };
     let account = pomelo_core::auth::OfflineAccount::new("Steve");
     let args = build_arguments(&resolved, &paths, &inst, &account, 2048, false, &env).unwrap();
@@ -264,7 +265,7 @@ fn classifier_variants_are_distinct_and_arch_filtered() {
 fn instance_store_roundtrip() {
     let root = std::env::temp_dir().join(format!("pomelo-test-{}", std::process::id()));
     let store = InstanceStore::new(&root);
-    let inst = store.create("测试实例", "1.21.4", "vanilla").unwrap();
+    let inst = store.create("测试实例", "1.21.4", "vanilla", "full").unwrap();
     assert!(store.game_dir(&inst.id).exists());
     let loaded = store.load(&inst.id).unwrap();
     assert_eq!(loaded.name, "测试实例");

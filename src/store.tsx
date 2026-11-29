@@ -2,8 +2,7 @@
 import React, { createContext, useContext, useEffect, useReducer, useState, useCallback } from 'react'
 import {
   Instance, Account, Mod, PackItem, Server, Save, ResourceItem, DownloadTask, LogLine, IconKind,
-  initialInstances, initialAccounts, initialMods, initialPacks, initialServers, initialSaves,
-  initialDownloads, PREFLIGHT_CHECKS, LAUNCH_MILESTONES, AMBIENT_LOGS, CRASH_LINES, CRASH_INFO,
+  PREFLIGHT_CHECKS, LAUNCH_MILESTONES, AMBIENT_LOGS, CRASH_LINES, CRASH_INFO,
   uid, nowTime, TagColor, LoaderType,
 } from './mock'
 import {
@@ -33,13 +32,14 @@ export interface Settings {
   telemetry: boolean
   redact: boolean
   curseforgeKey: string
+  isolation: 'off' | 'saves' | 'full'
 }
 
 const defaultSettings: Settings = {
   theme: 'light', accent: 'green', wallpaper: false, motion: true, fontScale: 100,
   visibility: 'hide', memory: 4096, preflight: true,
   source: 'bmclapi', concurrency: 8, proxy: 'system',
-  telemetry: false, redact: true, curseforgeKey: '',
+  telemetry: false, redact: true, curseforgeKey: '', isolation: 'full',
 }
 
 export interface Toast { id: string; text: string; kind: 'success' | 'info' | 'warning' | 'danger' }
@@ -240,7 +240,7 @@ function mapDesktopInstance(d: DesktopInstance, index: number): Instance {
     modsCount: 0,
     memoryMB: d.memory_mb,
     java: 'Java（自动匹配）',
-    isolation: true,
+    isolation: d.isolation === 'off' || d.isolation === 'saves' ? d.isolation : 'full',
     installed: d.installed,
   }
 }
@@ -303,20 +303,20 @@ export function diagnoseLog(log: string): { title: string; cause: string; sugges
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [page, setPage] = useState<Page>('home')
   const [detailId, setDetailId] = useState<string | null>(null)
-  const [instances, setInstances] = useState<Instance[]>(initialInstances)
-  const [currentId, setCurrentId] = useState('i1')
-  const [accounts, setAccounts] = useState<Account[]>(initialAccounts)
-  const [currentAccId, setCurrentAccId] = useState('a1')
-  const [mods, setMods] = useState<Record<string, Mod[]>>(initialMods)
-  const [packs, setPacks] = useState(initialPacks)
-  const [servers, setServers] = useState(initialServers)
-  const [saves] = useState(initialSaves)
+  const [instances, setInstances] = useState<Instance[]>([])
+  const [currentId, setCurrentId] = useState('')
+  const [accounts, setAccounts] = useState<Account[]>([])
+  const [currentAccId, setCurrentAccId] = useState('')
+  const [mods, setMods] = useState<Record<string, Mod[]>>({})
+  const [packs, setPacks] = useState<Record<string, { resourcepacks: PackItem[]; shaders: PackItem[] }>>({})
+  const [servers, setServers] = useState<Record<string, Server[]>>({})
+  const [saves] = useState<Record<string, Save[]>>({})
   const [settings, setSettingsState] = useState<Settings>(loadSettings)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [modal, setModal] = useState<ModalState>(null)
   const [wizardOpen, setWizardOpen] = useState(() => !isDesktop() && localStorage.getItem('pomelo-demo-wizard') !== 'done')
   const [installedIds, setInstalledIds] = useState<string[]>([])
-  const [sim, dispatch] = useReducer(simReducer, { launch: idleLaunch, downloads: initialDownloads })
+  const [sim, dispatch] = useReducer(simReducer, { launch: idleLaunch, downloads: [] })
 
   /* 桌面模式 */
   const desktopEnv = isDesktop()
@@ -552,7 +552,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         id, name: res.zhName, mcVersion: res.versions[0], loader,
         loaderVersion: loader === 'Fabric' ? '0.16.9' : loader === 'Forge' ? '47.3.0' : loader === 'NeoForge' ? '21.1.72' : loader === 'Quilt' ? '0.27.0' : undefined,
         icon: 'grass', tag: 'blue', favorite: false, lastPlayed: '从未', playTime: '0 小时',
-        modsCount: 0, memoryMB: settings.memory, java: 'Java 21（自动）', isolation: true, installed: false,
+        modsCount: 0, memoryMB: settings.memory, java: 'Java 21（自动）', isolation: 'full', installed: false,
       }, ...list])
       setMods(m => ({ ...m, [id]: [] }))
       toast(`整合包「${res.zhName}」将创建新实例，安装文件已加入队列`, 'success')
@@ -593,7 +593,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const backendLoader = loader.toLowerCase()
       ;(async () => {
         try {
-          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion)
+          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation)
           const list = await listDesktopInstances()
           const mapped = list.map(mapDesktopInstance)
           setInstances(mapped)
@@ -620,13 +620,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loaderVersion,
       icon: 'grass', tag: tags[list.length % tags.length], favorite: false,
       lastPlayed: '从未', playTime: '0 小时', modsCount: 0, memoryMB: settings.memory,
-      java: ver.startsWith('b') || ver.startsWith('a') ? 'Java 8（自动）' : 'Java 21（自动）', isolation: true, installed: false,
+      java: ver.startsWith('b') || ver.startsWith('a') ? 'Java 8（自动）' : 'Java 21（自动）', isolation: settings.isolation, installed: false,
     }, ...list])
     setMods(m => ({ ...m, [id]: [] }))
     setModal(null)
     setPage('instances')
     toast(`实例「${name}」已创建 · 游戏文件不会自动下载，请在实例页确认安装`, 'success')
-  }, [settings.memory, toast, desktop])
+  }, [settings.memory, settings.isolation, toast, desktop])
 
   const installGame = useCallback((id: string) => {
     const inst = instances.find(i => i.id === id)
@@ -763,7 +763,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toggleFavorite: id => setInstances(list => list.map(i => i.id === id ? { ...i, favorite: !i.favorite } : i)),
     updateInstance: (id, patch) => {
       if (desktop) {
-        updateDesktopInstance(id, patch.memoryMB, patch.java)
+        updateDesktopInstance(id, patch.memoryMB, patch.java, patch.isolation)
           .then(d => setInstances(list => list.map(i => i.id === id ? { ...i, ...patch, memoryMB: d.memory_mb } : i)))
           .catch(e => toast(`保存失败：${e}`, 'danger'))
         return

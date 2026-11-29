@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, LoaderChip, TagDot, Toggle, Empty, PingChip, PixelShot, Select, ResourceIcon } from '../ui'
 import { readLog, listInstanceContent, setModEnabled, deleteMod, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
-import { TAG_COLORS, TagColor } from '../mock'
+import { TAG_COLORS, TagColor, isolationLabel } from '../mock'
 
 export default function Instances() {
   const app = useApp()
@@ -29,7 +29,7 @@ function List() {
     <div>
       <div className="page-head">
         <h1>实例</h1>
-        <span className="muted small num">{app.instances.length} 个实例 · 版本隔离默认开启</span>
+        <span className="muted small num">{app.instances.length} 个实例 · 版本文件共用一份</span>
         <span className="spacer" />
         <button className="btn primary" onClick={() => app.openModal({ type: 'new-instance' })}><Icon name="plus" />新建实例</button>
       </div>
@@ -120,13 +120,14 @@ function Detail({ id }: { id: string }) {
           <div className="chips">
             <span className="chip outline num">{inst.mcVersion}</span>
             <LoaderChip loader={inst.loader} version={inst.loaderVersion} />
+            <span className="chip outline">{isolationLabel(inst.isolation)}</span>
             <span className="chip">{inst.java}</span>
           </div>
         </div>
         <span className="spacer" />
         <button className="btn ghost" onClick={() => {
           if (app.desktop) openInstanceDir(id).catch(e => app.toast(String(e), 'danger'))
-          else app.toast(`已打开目录：instances/${id}/.minecraft（演示）`)
+          else app.toast('演示模式没有实例目录')
         }}><Icon name="folder" />打开目录</button>
         {inst.installed === false && (
           <button className="btn primary" onClick={() => app.installGame(id)}><Icon name="download" />安装游戏文件</button>
@@ -500,23 +501,19 @@ function InstSettings({ id }: { id: string }) {
           ]} />}
         <span className="hint">按游戏版本自动匹配；手动覆盖不兼容版本时会在启动前检查中警告</span>
       </div>
-      {app.desktop ? (
-        <div className="field-inline">
-          <div className="txt">
-            <div className="t" style={{ fontWeight: 600 }}>版本隔离</div>
-            <div className="hint">桌面版实例固定使用独立 .minecraft 目录，模组与存档互不干扰</div>
-          </div>
-          <span className="chip success">已开启</span>
-        </div>
-      ) : (
-        <div className="field-inline">
-          <div className="txt">
-            <div className="t" style={{ fontWeight: 600 }}>版本隔离</div>
-            <div className="hint">每个实例独立 mods / config / saves，互不干扰</div>
-          </div>
-          <Toggle checked={inst.isolation} onChange={v => app.updateInstance(id, { isolation: v })} label="版本隔离" />
-        </div>
-      )}
+      <div className="field">
+        <label>版本隔离</label>
+        <Select ariaLabel="版本隔离" width={220} value={inst.isolation} onChange={v => app.updateInstance(id, { isolation: v as 'off' | 'saves' | 'full' })} options={[
+          { value: 'full', label: '完全隔离' },
+          { value: 'saves', label: '只隔离存档' },
+          { value: 'off', label: '不隔离' },
+        ]} />
+        <span className="hint">
+          {inst.isolation === 'off' && '模组、存档都放在公共 .minecraft。版本文件也在那里，所有实例共用。'}
+          {inst.isolation === 'saves' && '存档和日志按实例分开。模组、资源包、光影、配置仍用公共目录。版本文件不会复制。'}
+          {inst.isolation === 'full' && '模组、存档、资源包、光影和配置按实例分开，放在该实例的 minecraft 文件夹。versions、libraries、assets 只在公共 .minecraft 里保留一份。'}
+        </span>
+      </div>
       {!app.desktop && (
         <>
           <div className="field">

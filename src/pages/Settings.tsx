@@ -11,7 +11,7 @@ type CatId = 'look' | 'launch' | 'env' | 'download' | 'privacy' | 'about'
 
 const CATS: { id: CatId; label: string; icon: string; blurb: string; index: string }[] = [
   { id: 'look', label: '外观', icon: 'palette', blurb: '主题、颜色和界面怎么显示。', index: '主题模式 主题色 壁纸 界面动效 字号缩放 浅色 深色 系统' },
-  { id: 'launch', label: '启动', icon: 'play', blurb: '启动器窗口，以及新实例的默认参数。', index: '启动器可见性 托盘 内存 启动前检查 preflight' },
+  { id: 'launch', label: '启动', icon: 'play', blurb: '启动器窗口，以及新实例的默认参数。', index: '启动器可见性 托盘 内存 启动前检查 preflight 版本隔离 存档' },
   { id: 'env', label: '环境', icon: 'cpu', blurb: '本机 Java 和启动器的数据放在哪。', index: 'java 运行时 数据目录 扫描 桌面 演示' },
   { id: 'download', label: '下载', icon: 'download', blurb: '游戏文件从哪下，模组源和网络怎么走。', index: '下载源 bmclapi mojang 并发 curseforge api key 代理' },
   { id: 'privacy', label: '隐私', icon: 'shield', blurb: '统计和崩溃报告里会不会带上本机信息。', index: '使用情况统计 崩溃报告 脱敏' },
@@ -155,6 +155,13 @@ export default function Settings() {
                   </span>
                 } />
                 <Row q={q} t="启动前检查" hint="先看 Java、内存、前置模组和账户，有问题就拦住" ctl={<Toggle checked={s.preflight} onChange={v => app.setSettings({ preflight: v })} label="启动前检查" />} />
+                <Row q={q} t="新实例的版本隔离" hint="版本、库和资源始终只保留一份。这项决定新实例的模组、存档放在哪" ctl={
+                  <Select ariaLabel="新实例的版本隔离" width={210} value={s.isolation} onChange={v => app.setSettings({ isolation: v as 'off' | 'saves' | 'full' })} options={[
+                    { value: 'full', label: '完全隔离' },
+                    { value: 'saves', label: '只隔离存档' },
+                    { value: 'off', label: '不隔离' },
+                  ]} />
+                } />
               </Group>
             </>
           )}

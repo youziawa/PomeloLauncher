@@ -2,7 +2,8 @@
 import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, Skin3D, LoaderChip, Empty } from '../ui'
-import { PREFLIGHT_CHECKS, TIPS } from '../mock'
+import { PREFLIGHT_CHECKS, TIPS, isolationLabel } from '../mock'
+import { openInstanceDir } from '../desktop'
 
 export default function Home() {
   const app = useApp()
@@ -17,7 +18,7 @@ export default function Home() {
 
   const cycleInstance = (dir: number) => {
     if (app.instances.length < 2) return
-    const idx = app.instances.findIndex(i => i.id === inst.id)
+    const idx = app.instances.findIndex(i => i.id === inst?.id)
     const next = app.instances[(idx + dir + app.instances.length) % app.instances.length]
     app.setCurrentId(next.id)
   }
@@ -77,12 +78,15 @@ export default function Home() {
               <div className="hero-inst-config">
                 <span className="chip outline">{inst.java}</span>
                 <span className="chip outline num">内存 {inst.memoryMB / 1024} GB</span>
-                <span className="chip outline">{inst.isolation ? '版本隔离' : '全局目录'}</span>
+                <span className="chip outline">{isolationLabel(inst.isolation)}</span>
               </div>
             </div>
             <div className="inst-ops">
               <button className="btn ghost sm" onClick={() => app.go('instances')}><Icon name="grid" size={14} />切换</button>
-              <button className="btn quiet sm" onClick={() => app.toast(`已打开目录：instances/${inst.id}/.minecraft（演示）`)}><Icon name="folder" size={14} />目录</button>
+              <button className="btn quiet sm" onClick={() => {
+                if (!inst) return
+                openInstanceDir(inst.id).catch(e => app.toast(String(e), 'danger'))
+              }}><Icon name="folder" size={14} />目录</button>
             </div>
           </div>
 

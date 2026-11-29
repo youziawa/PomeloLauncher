@@ -81,7 +81,7 @@ export function Wizard() {
               <div className="it"><Icon name="check" />Minecraft 1.21.4 正式版（新实例安装需你确认，不会自动下载）</div>
               <div className="it"><Icon name="check" />Java 21 自动匹配与下载，无需手动安装</div>
               <div className="it"><Icon name="check" />内存智能分配 4 GB，BMCLAPI 镜像优先</div>
-              <div className="it"><Icon name="check" />版本隔离开启，模组与存档互不干扰</div>
+              <div className="it"><Icon name="check" />版本文件共用一份，新实例默认完全隔离模组和存档</div>
             </div>
             <button className="btn primary block lg" onClick={finish}><Icon name="play" />开始使用</button>
           </>

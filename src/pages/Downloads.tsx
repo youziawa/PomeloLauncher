@@ -70,9 +70,6 @@ export default function Downloads() {
           </div>
         ))}
       </div>
-      <p className="muted small" style={{ marginTop: 14 }}>
-        演示：进度为本地模拟。正式版由 pomelo-downloader（Rust）驱动：BMCLAPI 优先 → 失效自动回退 Mojang 官方 → 分片并发 + 断点续传 + SHA1 校验。
-      </p>
     </div>
   )
 }
