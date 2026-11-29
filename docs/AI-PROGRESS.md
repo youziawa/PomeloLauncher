@@ -126,7 +126,7 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-29 19:28 | Cursor(grok-4.7) | 资源中心接入 CurseForge：用户自己的 API key、按实例筛选搜索、选文件后走官方 download-url | curseforge 单测 3 项；tsc；release 编译 | 端到端搜索待用户填入自己的 key；整合包导入未做 |
 | 2026-11-29 20:15 | Cursor(grok-4.7) | CurseForge 空 key 时改用项目内置 key，设置里填了则覆盖 | tsc；release 编译 | 端到端搜索待用户在资源页点 CurseForge 目视 |
 | 2026-11-29 23:15 | Cursor(grok-4.7) | 实例模组列表可删除：只删 mods 里对应的 .jar / .jar.disabled，拒绝路径跳出 | content::deletes_named_jar_and_rejects_path_escape；tsc；release 编译 | 弹窗确认后点删除待用户目视 |
-| 2026-11-30 02:20 | Cursor(grok-4.7) | 设置页改成左侧分类：外观/启动/环境/下载/隐私/关于，右侧只显示一类，搜索会跳到匹配分类 | tsc；浏览器走查外观、下载分类和搜索「Java」 | 桌面版需重新打开后目视 |
+| 2026-11-30 02:20 | Cursor(grok-4.7) | 设置页改成左侧分类：外观/启动/环境/下载/隐私/关于，右侧只显示一类，搜索会跳到匹配分类 | tsc；浏览器走查外观、下载分类和搜索「Java」；release 编译，窗口标题 PomeloLauncher | 窄窗口时分类条改成横排 |
 
 ## 7. 归档
 
