@@ -17,6 +17,7 @@ md-5 = "0.10"
 sha2 = "0.10"
 getrandom = "0.2"
 flate2 = "1"
+zip = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-30 03:45 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-30 04:10 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-30 03:45 清掉构建中间产物和无用目录后空闲）。
+- **进行中**：无（Cursor 于 2026-11-30 04:10 接上 mrpack 导入和存档删除后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -95,8 +95,8 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 
 ## 5. Backlog（按建议顺序）
 
-- M1：Forge/NeoForge 安装器；下载分片+断点续传；令牌进系统密钥环（keyring）；Microsoft 登录端到端实测（需 Azure ID）；整合包导入/导出（mrpack/CF/MultiMC）；崩溃规则库外置 TOML + 社区贡献。
-- M2：CurseForge 搜索与指定文件下载已接（需用户自己的 API key）；整合包导入、中文译名缓存、资源包优先级真实写入、i18n、扩展系统、CLI 完善仍未做。
+- M1：下载分片+断点续传；令牌进系统密钥环；Microsoft 登录端到端实测；CurseForge/MultiMC 整合包；崩溃规则库外置 TOML。Modrinth .mrpack 导入已接。
+- M2：中文译名缓存、资源包优先级真实写入、i18n、扩展系统、CLI 完善仍未做。CurseForge 搜索与指定文件下载已接。
 - M3：P2P 联机评估、发现页、统计、多渠道分发、三平台 CI。
 
 ## 6. 代理变更日志（追加式）
@@ -132,6 +132,7 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-30 03:15 | Cursor(grok-4.7) | 删掉 src-tauri/target、app/target/debug 与 release 的 build/incremental；空的 launch-err/out | 删后 app/target 只留 release exe 与 WebView2Loader.dll；.m0-data 实例仍在 | 下次 cargo 全量重编 |
 | 2026-11-30 03:25 | Cursor(grok-4.7) | 去掉浏览器演示数据：假实例/假下载/内置模组目录/模拟登录；Modrinth 改为官方搜索；浏览器打开只提示用桌面版 | tsc；release 编译 | 窗口需重新打开后目视 |
 | 2026-11-30 03:45 | Cursor(grok-4.7) | 删掉 .impeccable、app/gen、release/build（约 1.4GB）、scripts/dev、.m0-data/help；release 只留 exe 和 dll | 目录列举确认 | node_modules、dist、.m0-data 实例保留 |
+| 2026-11-30 04:10 | Cursor(grok-4.7) | 按公开 mrpack 格式导入整合包（建实例、装加载器、解 overrides、下文件）；存档可删除 | mrpack 单测 2 项；tsc；release 编译 | 未用真实 mrpack 跑完一次下载；计划书其余 P0/P1 未做完 |
 
 ## 7. 归档
 

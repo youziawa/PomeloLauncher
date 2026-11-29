@@ -108,6 +108,8 @@ export const listCurseFiles = (apiKey: string, modId: number, gameVersion?: stri
   invoke<ModVersionChoice[]>('list_curse_files', { apiKey, modId, gameVersion, loader })
 export const installCurseFile = (instanceId: string, modId: number, fileId: number, category: string, apiKey: string) =>
   invoke<string>('install_curse_file', { instanceId, modId, fileId, category, apiKey })
+export const importMrpack = () => invoke<string>('import_mrpack')
+export const deleteSave = (id: string, folder: string) => invoke<void>('delete_save', { id, folder })
 export const launchInstance = (id: string, accountUuid: string, memory: number) =>
   invoke<number>('launch_instance', { id, accountUuid, memory })
 export const stopGame = () => invoke<void>('stop_game')

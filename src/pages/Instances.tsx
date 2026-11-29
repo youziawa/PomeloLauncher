@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, LoaderChip, TagDot, Toggle, Empty, PingChip, PixelShot, Select, ResourceIcon } from '../ui'
-import { readLog, listInstanceContent, setModEnabled, deleteMod, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
+import { readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
 import { TAG_COLORS, TagColor, isolationLabel } from '../mock'
 
 export default function Instances() {
@@ -31,6 +31,7 @@ function List() {
         <h1>实例</h1>
         <span className="muted small num">{app.instances.length} 个实例 · 版本文件共用一份</span>
         <span className="spacer" />
+        <button className="btn ghost" onClick={() => app.importPack()}><Icon name="layers" />导入整合包</button>
         <button className="btn primary" onClick={() => app.openModal({ type: 'new-instance' })}><Icon name="plus" />新建实例</button>
       </div>
       <div className="toolbar">
@@ -411,8 +412,13 @@ function RealNames({ id, kind, title, empty }: { id: string; kind: 'resourcepack
 }
 
 function RealSaves({ id }: { id: string }) {
+  const app = useApp()
   const { data, err, reload } = useContent(id)
   const saves = data?.saves ?? []
+  const remove = (folder: string, name: string) => {
+    if (!window.confirm(`删除存档「${name}」？世界文件夹会从磁盘去掉。`)) return
+    deleteSave(id, folder).then(() => { app.toast(`已删除存档 ${name}`, 'success'); reload() }).catch(e => app.toast(String(e), 'danger'))
+  }
   return (
     <div>
       <div className="toolbar">
@@ -428,6 +434,7 @@ function RealSaves({ id }: { id: string }) {
                 <div className="mod-name"><span className="title">{s.name}</span></div>
                 <div className="mod-meta"><span>{s.folder}</span></div>
               </div>
+              <button className="iconbtn danger" onClick={() => remove(s.folder, s.name)} aria-label={`删除存档 ${s.name}`}><Icon name="trash" /></button>
             </div>
           ))}
         </div>

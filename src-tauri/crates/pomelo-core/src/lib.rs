@@ -15,5 +15,6 @@ pub mod launch;
 pub mod loaders;
 pub mod meta;
 pub mod modrinth;
+pub mod mrpack;
 
 pub use error::{PomeloError, Result};

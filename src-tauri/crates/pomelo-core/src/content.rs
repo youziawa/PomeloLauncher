@@ -124,6 +124,15 @@ pub fn list_saves(game_dir: &Path) -> Vec<SaveInfo> {
     out
 }
 
+pub fn delete_save(game_dir: &Path, folder: &str) -> std::io::Result<()> {
+    let name = safe_file_name(folder).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法存档名"))?;
+    let path = game_dir.join("saves").join(name);
+    if !path.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "存档不存在"));
+    }
+    fs::remove_dir_all(path)
+}
+
 fn safe_file_name(name: &str) -> Option<&str> {
     let name = name.trim();
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {

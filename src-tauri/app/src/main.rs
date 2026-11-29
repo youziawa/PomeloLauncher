@@ -700,6 +700,56 @@ async fn install_curse_file(
     Ok(file.file_name)
 }
 
+#[tauri::command]
+async fn import_mrpack(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog()
+        .file()
+        .set_title("选择 Modrinth 整合包")
+        .add_filter("Modrinth", &["mrpack"])
+        .blocking_pick_file();
+    let Some(file) = picked else {
+        return Err("已取消".into());
+    };
+    let path = file.into_path().map_err(|_| "这个位置不能当作本地文件打开".to_string())?;
+    let index = pomelo_core::mrpack::read_index(&path).map_err(|e| e.to_string())?;
+    let store = store_of(&state);
+    let mut inst = store
+        .create(&index.name, &index.minecraft, &index.loader, "full")
+        .map_err(|e| e.to_string())?;
+    inst.loader_version = index.loader_version.clone();
+    store.save(&inst).map_err(|e| e.to_string())?;
+    if index.loader == "vanilla" {
+        install_chain(&app, &store, &inst, true).await?;
+    } else {
+        install_with_loader(&app, &store, &inst.id, true).await?;
+    }
+    let game = store.game_dir(&inst.id);
+    let overrides = pomelo_core::mrpack::extract_overrides(&path, &game).map_err(|e| e.to_string())?;
+    let total = index.files.len();
+    for (i, file) in index.files.iter().enumerate() {
+        let rel = pomelo_core::mrpack::safe_rel(&file.path).map_err(|e| e.to_string())?;
+        let dest = game.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let _ = app.emit("install-progress", InstallProgress {
+            phase: "download".into(),
+            current: i,
+            total,
+            message: format!("整合包文件 {}/{}", i + 1, total),
+        });
+        let item = DownloadItem {
+            url: file.url.clone(),
+            target: dest,
+            sha1: file.sha1.clone(),
+            size: file.size,
+        };
+        Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    }
+    Ok(format!("{}（覆盖 {} 个文件，下载 {} 个）", index.name, overrides, total))
+}
+
 /* ---------------- 启动 ---------------- */
 
 #[tauri::command]
@@ -1068,6 +1118,11 @@ fn delete_mod(state: State<AppState>, id: String, name: String) -> Result<(), St
 }
 
 #[tauri::command]
+fn delete_save(state: State<AppState>, id: String, folder: String) -> Result<(), String> {
+    pomelo_core::content::delete_save(&state.store.game_dir(&id), &folder).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn open_instance_dir(state: State<AppState>, id: String) -> Result<(), String> {
     let dir = state.store.game_dir(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1131,6 +1186,8 @@ fn main() {
             search_modrinth,
             list_curse_files,
             install_curse_file,
+            import_mrpack,
+            delete_save,
             launch_instance,
             list_accounts,
             add_offline_account,

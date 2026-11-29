@@ -8,7 +8,7 @@ import {
 import {
   isDesktop, getSystemInfo, listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
-  installMod as installDesktopMod, installCurseFile, readLog as readDesktopLog, exportHelpPack,
+  installMod as installDesktopMod, installCurseFile, importMrpack, readLog as readDesktopLog, exportHelpPack,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame, onInstallProgress, onGameExit,
   updateInstance as updateDesktopInstance, listVersions,
   createInstance as createDesktopInstance,
@@ -196,6 +196,7 @@ interface Ctx {
   installedIds: string[]
   installResource: (res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => void
   createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string) => void
+  importPack: () => void
   installGame: (id: string) => void
   toggleFavorite: (id: string) => void
   updateInstance: (id: string, patch: Partial<Instance>) => void
@@ -628,6 +629,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toast(`实例「${name}」已创建 · 游戏文件不会自动下载，请在实例页确认安装`, 'success')
   }, [settings.memory, settings.isolation, toast, desktop])
 
+  const importPack = useCallback(() => {
+    if (!desktop) { toast('导入整合包只在桌面版可用', 'warning'); return }
+    toast('选择一个 .mrpack 文件。导入会先装游戏，再下载整合包里的文件。', 'info')
+    importMrpack()
+      .then(async name => {
+        const list = await listDesktopInstances()
+        setInstances(list.map(mapDesktopInstance))
+        toast(`已导入：${name}`, 'success')
+      })
+      .catch(e => { if (String(e) !== '已取消') toast(String(e), 'danger') })
+  }, [desktop, toast])
+
   const installGame = useCallback((id: string) => {
     const inst = instances.find(i => i.id === id)
     if (!inst) return
@@ -758,7 +771,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     wizardOpen,
     closeWizard: () => { setWizardOpen(false); localStorage.setItem('pomelo-demo-wizard', 'done') },
     openWizard: () => setWizardOpen(true),
-    installedIds, installResource, createInstance, installGame,
+    installedIds, installResource, createInstance, importPack, installGame,
     desktop, versionOptions, dLaunch, crashReport, refreshAccounts,
     toggleFavorite: id => setInstances(list => list.map(i => i.id === id ? { ...i, favorite: !i.favorite } : i)),
     updateInstance: (id, patch) => {
