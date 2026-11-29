@@ -193,7 +193,7 @@ interface Ctx {
   modal: ModalState; openModal: (m: ModalState) => void; closeModal: () => void
   wizardOpen: boolean; closeWizard: () => void; openWizard: () => void
   installedIds: string[]
-  installResource: (res: ResourceItem, withDeps: boolean, targetId?: string) => void
+  installResource: (res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => void
   createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string) => void
   installGame: (id: string) => void
   toggleFavorite: (id: string) => void
@@ -506,7 +506,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .catch(e => console.warn('refresh accounts failed', e))
   }, [desktop])
 
-  const installResource = useCallback((res: ResourceItem, withDeps: boolean, targetId?: string) => {
+  const installResource = useCallback((res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => {
     if (desktop) {
       const target = instances.find(i => i.id === (targetId ?? currentId))
       setModal(null)
@@ -518,7 +518,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         { id: taskId, name: `${res.zhName}（${res.name}）→ ${target.name}`, kind: res.category === 'mod' ? 'mod' : 'pack', sizeMB: 0, progress: 5, speedMBs: 0, status: 'downloading', source: 'Modrinth', instanceName: target.name },
         ...ts.filter(t => t.id !== taskId),
       ])
-      installDesktopMod(target.id, res.slug, res.category)
+      installDesktopMod(target.id, res.slug, res.category, versionId)
         .then(fname => {
           setRealTasks(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', name: `${fname} → ${target.name}` } : t))
           toast(`已安装到 ${target.name}：${fname}`, 'success')

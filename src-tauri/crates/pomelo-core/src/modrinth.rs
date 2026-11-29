@@ -29,6 +29,10 @@ pub struct ModrinthVersion {
     pub game_versions: Vec<String>,
     #[serde(default)]
     pub loaders: Vec<String>,
+    #[serde(rename = "version_type", default)]
+    pub version_type: String,
+    #[serde(rename = "date_published", default)]
+    pub date_published: String,
 }
 
 impl ModrinthVersion {
@@ -45,18 +49,33 @@ fn client() -> Result<reqwest::Client> {
         .map_err(PomeloError::Http)
 }
 
-/// 查询项目兼容指定 MC 版本/加载器的最新版本列表（返回第一个）
-pub async fn latest_version(
+/// 列出项目版本。`game_version` / `loader` 为空则不过滤。最多返回 80 条，新的在前。
+pub async fn list_versions(
     slug: &str,
     game_version: Option<&str>,
     loader: Option<&str>,
-) -> Result<ModrinthVersion> {
+) -> Result<Vec<ModrinthVersion>> {
+    let list = fetch_versions(slug, game_version, loader).await?;
+    Ok(list.into_iter().take(80).collect())
+}
+
+pub async fn version_by_id(id: &str) -> Result<ModrinthVersion> {
+    let url = format!("{}/version/{}", MODRINTH_API, id);
+    let resp = client()?.get(&url).send().await?.error_for_status()?;
+    Ok(resp.json().await?)
+}
+
+async fn fetch_versions(
+    slug: &str,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Result<Vec<ModrinthVersion>> {
     let mut url = format!("{}/project/{}/version", MODRINTH_API, slug);
     let mut params: Vec<String> = Vec::new();
-    if let Some(gv) = game_version {
+    if let Some(gv) = game_version.filter(|s| !s.is_empty()) {
         params.push(format!("game_versions=[\"{}\"]", gv));
     }
-    if let Some(l) = loader {
+    if let Some(l) = loader.filter(|s| !s.is_empty()) {
         params.push(format!("loaders=[\"{}\"]", l));
     }
     if !params.is_empty() {
@@ -64,7 +83,16 @@ pub async fn latest_version(
         url.push_str(&params.join("&"));
     }
     let resp = client()?.get(&url).send().await?.error_for_status()?;
-    let list: Vec<ModrinthVersion> = resp.json().await?;
+    Ok(resp.json().await?)
+}
+
+/// 查询项目兼容指定 MC 版本/加载器的最新版本（列表第一项）
+pub async fn latest_version(
+    slug: &str,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+) -> Result<ModrinthVersion> {
+    let list = fetch_versions(slug, game_version, loader).await?;
     list.into_iter()
         .next()
         .ok_or_else(|| PomeloError::NotFound(format!("{} 没有兼容 {} 的版本", slug, game_version.unwrap_or("任意"))))

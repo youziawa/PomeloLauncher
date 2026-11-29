@@ -407,6 +407,9 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
   animation: popIn 200ms var(--ease);
 }
 .modal.wide { width: 620px; }
+.modal.mod-install { width: min(760px, calc(100vw - 48px)); }
+.modal.mod-install .modal-foot .spacer { flex: 1; }
+.mod-ver-list { max-height: 280px; flex: none; }
 .modal.new-inst {
   width: min(960px, calc(100vw - 48px));
   overflow: hidden;
@@ -445,6 +448,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 }
 .dl-item:hover { background: color-mix(in srgb, var(--primary) 10%, transparent); }
 .dl-item.active { background: color-mix(in srgb, var(--primary) 18%, transparent); }
+.dl-item .grow { flex: 1; min-width: 0; }
 .dl-empty { margin: 0; padding: 16px; color: var(--muted); font-size: 0.86rem; line-height: 1.5; }
 .dl-foot-note { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 760px) {

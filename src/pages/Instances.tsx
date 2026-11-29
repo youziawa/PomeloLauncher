@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, LoaderChip, TagDot, Toggle, Empty, PingChip, PixelShot, Select, ResourceIcon } from '../ui'
-import { readLog } from '../desktop'
+import { readLog, listInstanceContent, setModEnabled, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
 import { TAG_COLORS, TagColor } from '../mock'
 
 export default function Instances() {
@@ -124,7 +124,10 @@ function Detail({ id }: { id: string }) {
           </div>
         </div>
         <span className="spacer" />
-        <button className="btn ghost" onClick={() => app.toast(`已打开目录：instances/${id}/.minecraft（演示）`)}><Icon name="folder" />打开目录</button>
+        <button className="btn ghost" onClick={() => {
+          if (app.desktop) openInstanceDir(id).catch(e => app.toast(String(e), 'danger'))
+          else app.toast(`已打开目录：instances/${id}/.minecraft（演示）`)
+        }}><Icon name="folder" />打开目录</button>
         {inst.installed === false && (
           <button className="btn primary" onClick={() => app.installGame(id)}><Icon name="download" />安装游戏文件</button>
         )}
@@ -138,12 +141,12 @@ function Detail({ id }: { id: string }) {
         ))}
       </div>
       <div style={{ paddingTop: 14 }}>
-        {tab === '模组' && (app.desktop ? <DesktopSoon label="模组管理" /> : <ModsTab id={id} />)}
-        {tab === '资源包' && (app.desktop ? <DesktopSoon label="资源包管理" /> : <PacksTab id={id} kind="resourcepacks" items={packs.resourcepacks} />)}
-        {tab === '光影' && (app.desktop ? <DesktopSoon label="光影管理" /> : <PacksTab id={id} kind="shaders" items={packs.shaders} />)}
-        {tab === '存档' && (app.desktop ? <DesktopSoon label="存档管理" /> : <SavesTab id={id} />)}
+        {tab === '模组' && (app.desktop ? <RealMods id={id} /> : <ModsTab id={id} />)}
+        {tab === '资源包' && (app.desktop ? <RealNames id={id} kind="resourcepacks" title="资源包" empty="还没有资源包" /> : <PacksTab id={id} kind="resourcepacks" items={packs.resourcepacks} />)}
+        {tab === '光影' && (app.desktop ? <RealNames id={id} kind="shaders" title="光影包" empty="还没有光影包" /> : <PacksTab id={id} kind="shaders" items={packs.shaders} />)}
+        {tab === '存档' && (app.desktop ? <RealSaves id={id} /> : <SavesTab id={id} />)}
         {tab === '服务器' && (app.desktop ? <DesktopSoon label="服务器管理" /> : <ServersTab id={id} />)}
-        {tab === '截图' && (app.desktop ? <DesktopSoon label="截图管理" /> : <ShotsTab />)}
+        {tab === '截图' && (app.desktop ? <RealNames id={id} kind="screenshots" title="截图" empty="还没有截图" /> : <ShotsTab />)}
         {tab === '日志' && (app.desktop ? <RealLogs id={id} /> : <LogsTab id={id} />)}
         {tab === '设置' && <InstSettings id={id} />}
       </div>
@@ -327,6 +330,102 @@ function LogsTab({ id }: { id: string }) {
           </div>
         ))}
       </div>
+    </div>
+  )
+}
+
+function useContent(id: string) {
+  const [data, setData] = useState<InstanceContent | null>(null)
+  const [err, setErr] = useState('')
+  const reload = () => {
+    listInstanceContent(id).then(d => { setData(d); setErr('') }).catch(e => setErr(String(e)))
+  }
+  useEffect(() => { reload() }, [id])
+  return { data, err, reload }
+}
+
+function RealMods({ id }: { id: string }) {
+  const app = useApp()
+  const { data, err, reload } = useContent(id)
+  const [q, setQ] = useState('')
+  const mods = (data?.mods ?? []).filter(m => q === '' || m.name.toLowerCase().includes(q.toLowerCase()))
+  const enabled = (data?.mods ?? []).filter(m => m.enabled).length
+  const toggle = (m: DesktopModFile) => {
+    setModEnabled(id, m.name, !m.enabled).then(reload).catch(e => app.toast(String(e), 'danger'))
+  }
+  return (
+    <div>
+      <div className="toolbar">
+        <span className="muted small num">{enabled} / {data?.mods.length ?? 0} 已启用</span>
+        <span className="search-wrap">
+          <Icon name="search" />
+          <input className="input" style={{ width: 200 }} placeholder="搜索模组…" value={q} onChange={e => setQ(e.target.value)} />
+        </span>
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />刷新</button>
+      </div>
+      {err ? <div className="card pad muted small">{err}</div> : (
+        <div className="card list-card">
+          {mods.length === 0 ? (
+            <Empty icon="package" title={q ? '没有匹配的模组' : '这个实例还没有模组'} hint="把 .jar 放进 mods 文件夹，或到资源中心安装" />
+          ) : mods.map(m => (
+            <div key={m.name} className={`row ${m.enabled ? '' : 'mod-off'}`}>
+              <Toggle checked={m.enabled} onChange={() => toggle(m)} label={`启用 ${m.name}`} />
+              <div className="grow">
+                <div className="mod-name"><span className="title">{m.name.replace(/\.jar$/, '')}</span></div>
+                <div className="mod-meta"><span className="num">{(m.bytes / 1024 / 1024).toFixed(2)} MB</span></div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RealNames({ id, kind, title, empty }: { id: string; kind: 'resourcepacks' | 'shaders' | 'screenshots'; title: string; empty: string }) {
+  const { data, err, reload } = useContent(id)
+  const items = data?.[kind] ?? []
+  return (
+    <div>
+      <div className="toolbar">
+        <span className="muted small num">{items.length} 个{title}</span>
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />刷新</button>
+      </div>
+      {err ? <div className="card pad muted small">{err}</div> : (
+        <div className="card list-card">
+          {items.length === 0 ? <Empty icon="image" title={empty} hint="文件在实例目录对应的文件夹里" /> : items.map(name => (
+            <div key={name} className="row"><div className="grow"><div className="mod-name"><span className="title">{name}</span></div></div></div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RealSaves({ id }: { id: string }) {
+  const { data, err, reload } = useContent(id)
+  const saves = data?.saves ?? []
+  return (
+    <div>
+      <div className="toolbar">
+        <span className="muted small num">{saves.length} 个存档 · 名称来自 level.dat</span>
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />刷新</button>
+      </div>
+      {err ? <div className="card pad muted small">{err}</div> : (
+        <div className="card list-card">
+          {saves.length === 0 ? <Empty icon="globe" title="还没有存档" hint="进游戏创建世界后会出现在这里" /> : saves.map(s => (
+            <div key={s.folder} className="row">
+              <div className="grow">
+                <div className="mod-name"><span className="title">{s.name}</span></div>
+                <div className="mod-meta"><span>{s.folder}</span></div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

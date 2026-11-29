@@ -485,17 +485,27 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
 
 /// 从 Modrinth 安装模组/资源包/光影到指定实例（真实下载）
 #[tauri::command]
-async fn install_mod(state: State<'_, AppState>, instance_id: String, slug: String, category: String) -> Result<String, String> {
+async fn install_mod(
+    state: State<'_, AppState>,
+    instance_id: String,
+    slug: String,
+    category: String,
+    version_id: Option<String>,
+) -> Result<String, String> {
     let store = store_of(&state);
     let inst = store.load(&instance_id).map_err(|e| e.to_string())?;
-    let loader_filter = if category == "mod" && inst.loader != "vanilla" {
-        Some(inst.loader.as_str())
+    let version = if let Some(id) = version_id.filter(|s| !s.trim().is_empty()) {
+        pomelo_core::modrinth::version_by_id(id.trim()).await.map_err(|e| e.to_string())?
     } else {
-        None
+        let loader_filter = if category == "mod" && inst.loader != "vanilla" {
+            Some(inst.loader.as_str())
+        } else {
+            None
+        };
+        pomelo_core::modrinth::latest_version(&slug, Some(&inst.mc_version), loader_filter)
+            .await
+            .map_err(|e| e.to_string())?
     };
-    let version = pomelo_core::modrinth::latest_version(&slug, Some(&inst.mc_version), loader_filter)
-        .await
-        .map_err(|e| e.to_string())?;
     let file = version.primary_file().ok_or_else(|| "该版本没有可下载文件".to_string())?;
     let subdir = match category.as_str() {
         "resourcepack" => "resourcepacks",
@@ -511,6 +521,47 @@ async fn install_mod(state: State<'_, AppState>, instance_id: String, slug: Stri
     };
     Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
     Ok(file.filename.clone())
+}
+
+#[derive(Serialize)]
+struct ModVersionInfo {
+    id: String,
+    version_number: String,
+    version_type: String,
+    date: String,
+    game_versions: Vec<String>,
+    loaders: Vec<String>,
+    filename: String,
+}
+
+#[tauri::command]
+async fn list_mod_versions(
+    slug: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+) -> Result<Vec<ModVersionInfo>, String> {
+    let list = pomelo_core::modrinth::list_versions(
+        slug.trim(),
+        game_version.as_deref(),
+        loader.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(list
+        .into_iter()
+        .map(|v| {
+            let filename = v.primary_file().map(|f| f.filename.clone()).unwrap_or_default();
+            ModVersionInfo {
+                id: v.id,
+                version_number: v.version_number,
+                version_type: if v.version_type.is_empty() { "release".into() } else { v.version_type },
+                date: v.date_published.chars().take(10).collect(),
+                game_versions: v.game_versions,
+                loaders: v.loaders,
+                filename,
+            }
+        })
+        .collect())
 }
 
 /* ---------------- 启动 ---------------- */
@@ -821,6 +872,78 @@ fn remove_account(state: State<AppState>, uuid: String) -> Result<Vec<StoredAcco
     Ok(accounts)
 }
 
+/* ---------------- 实例内容 ---------------- */
+
+#[derive(Serialize)]
+struct ModInfo {
+    name: String,
+    enabled: bool,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+struct SaveInfo {
+    folder: String,
+    name: String,
+    modified_secs: u64,
+}
+
+#[derive(Serialize)]
+struct InstanceContent {
+    mods: Vec<ModInfo>,
+    resourcepacks: Vec<String>,
+    shaders: Vec<String>,
+    saves: Vec<SaveInfo>,
+    screenshots: Vec<String>,
+}
+
+#[tauri::command]
+fn list_instance_content(state: State<AppState>, id: String) -> Result<InstanceContent, String> {
+    let game = state.store.game_dir(&id);
+    Ok(InstanceContent {
+        mods: pomelo_core::content::list_mods(&game)
+            .into_iter()
+            .map(|m| ModInfo { name: m.name, enabled: m.enabled, bytes: m.bytes })
+            .collect(),
+        resourcepacks: pomelo_core::content::list_named_files(&game.join("resourcepacks")),
+        shaders: pomelo_core::content::list_named_files(&game.join("shaderpacks")),
+        saves: pomelo_core::content::list_saves(&game)
+            .into_iter()
+            .map(|s| SaveInfo { folder: s.folder, name: s.name, modified_secs: s.modified_secs })
+            .collect(),
+        screenshots: pomelo_core::content::list_named_files(&game.join("screenshots"))
+            .into_iter()
+            .filter(|n| {
+                let l = n.to_lowercase();
+                l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg")
+            })
+            .collect(),
+    })
+}
+
+#[tauri::command]
+fn set_mod_enabled(state: State<AppState>, id: String, name: String, enabled: bool) -> Result<(), String> {
+    pomelo_core::content::set_mod_enabled(&state.store.game_dir(&id), &name, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_instance_dir(state: State<AppState>, id: String) -> Result<(), String> {
+    let dir = state.store.game_dir(&id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
 /* ---------------- 日志 ---------------- */
 
 #[tauri::command]
@@ -856,8 +979,12 @@ fn main() {
             update_instance,
             delete_instance,
             open_data_dir,
+            open_instance_dir,
+            list_instance_content,
+            set_mod_enabled,
             install_instance,
             install_mod,
+            list_mod_versions,
             launch_instance,
             list_accounts,
             add_offline_account,

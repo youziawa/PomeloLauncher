@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from './store'
 import { Icon, Logo, Modal, Select } from './ui'
 import { CRASH_INFO, uid, LoaderType } from './mock'
-import { isDesktop, listLoaderVersions, listVersions, LoaderBuild, DesktopVersion } from './desktop'
+import { isDesktop, listLoaderVersions, listVersions, listModVersions, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
 import { blockForVersion } from './mcBlocks'
 import { chineseNameWarning } from './accountName'
 
@@ -394,33 +394,96 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
   const app = useApp()
   const [withDeps, setWithDeps] = useState(true)
   const [target, setTarget] = useState(app.currentId)
+  const [onlyFit, setOnlyFit] = useState(true)
+  const [channel, setChannel] = useState<'all' | 'release' | 'beta' | 'alpha'>('all')
+  const [versions, setVersions] = useState<ModVersionChoice[]>([])
+  const [picked, setPicked] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [err, setErr] = useState('')
   const isPack = res.category === 'modpack'
   const targetInst = app.instances.find(i => i.id === target)
+  const desktop = isDesktop()
+
+  useEffect(() => {
+    if (!desktop || !res.slug || isPack) return
+    let on = true
+    setLoading(true)
+    setErr('')
+    const game = onlyFit ? targetInst?.mcVersion : undefined
+    const loader = onlyFit && targetInst && targetInst.loader !== 'Vanilla' ? targetInst.loader.toLowerCase() : undefined
+    listModVersions(res.slug, game, loader)
+      .then(list => {
+        if (!on) return
+        setVersions(list)
+        setPicked(list[0]?.id ?? '')
+        setLoading(false)
+      })
+      .catch(e => { if (on) { setErr(String(e)); setVersions([]); setLoading(false) } })
+    return () => { on = false }
+  }, [desktop, res.slug, isPack, onlyFit, targetInst?.mcVersion, targetInst?.loader])
+
+  const shown = versions.filter(v => channel === 'all' || v.version_type === channel)
+  useEffect(() => {
+    if (shown.length && !shown.some(v => v.id === picked)) setPicked(shown[0].id)
+  }, [channel, versions, picked, shown])
+  const selected = versions.find(v => v.id === picked)
+  const typeLabel = (t: string) => t === 'beta' ? 'Beta' : t === 'alpha' ? 'Alpha' : '正式'
+
   return (
-    <Modal title={`安装 ${res.zhName}`} onClose={app.closeModal}
+    <Modal title={`安装 ${res.zhName}`} onClose={app.closeModal} className="mod-install"
       footer={<>
+        <span className="muted small dl-foot-note">{selected ? `${selected.version_number} · ${selected.filename}` : '先选择一个版本'}</span>
+        <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>取消</button>
-        <button className="btn primary" onClick={() => app.installResource(res, withDeps, isPack ? undefined : target)}><Icon name="download" />确认安装</button>
+        <button className="btn primary" disabled={desktop && !!res.slug && !isPack && !picked}
+          onClick={() => app.installResource(res, withDeps, isPack ? undefined : target, picked || undefined)}>
+          <Icon name="download" />安装所选版本
+        </button>
       </>}>
-      <p className="small muted" style={{ marginBottom: 12 }}>{res.name} · {isPack ? '将创建新实例并下载整合包' : '请选择安装到的实例'}</p>
+      <p className="small muted" style={{ marginBottom: 12 }}>{res.name} · {isPack ? '将创建新实例并下载整合包' : '选择实例和要下载的文件版本'}</p>
       {!isPack && (
         <div className="field" style={{ marginBottom: 12 }}>
           <label>安装到实例</label>
           <Select ariaLabel="安装到实例" width="100%" value={target} onChange={setTarget}
             options={app.instances.map(i => ({ value: i.id, label: `${i.name}（${i.mcVersion}${i.loader !== 'Vanilla' ? ' · ' + i.loader : ''}）` }))} />
           {targetInst?.installed === false && (
-            <span className="hint" style={{ color: 'var(--warning)' }}>该实例尚未安装游戏文件，需先在实例页完成安装才能启动。</span>
+            <span className="hint" style={{ color: 'var(--warning)' }}>该实例尚未安装游戏文件，模组可以先放进目录，装完游戏后再启动。</span>
           )}
         </div>
       )}
-      {isPack && (
-        <div className="card pad" style={{ background: 'var(--surface-2)', borderColor: 'transparent', marginBottom: 12 }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}><Icon name="layers" size={14} /> 将新建实例「{res.zhName}」</div>
-          <span className="muted small">{res.versions[0]} · {res.loader ?? 'Fabric'} · 下载完成后自动导入，原实例不受影响</span>
-        </div>
+      {desktop && res.slug && !isPack && (
+        <>
+          <div className="dl-tabs" style={{ marginBottom: 8 }}>
+            <button type="button" className={`chip ${onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(true)}>仅当前实例</button>
+            <button type="button" className={`chip ${!onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(false)}>全部版本</button>
+            {(['release', 'beta', 'alpha', 'all'] as const).map(c => (
+              <button key={c} type="button" className={`chip ${channel === c ? 'primary' : 'outline'}`} onClick={() => setChannel(c)}>
+                {c === 'all' ? '全部通道' : typeLabel(c)}
+              </button>
+            ))}
+          </div>
+          <div className="dl-list mod-ver-list" role="listbox" aria-label="模组版本">
+            {loading && <p className="dl-empty">正在获取 Modrinth 版本列表…</p>}
+            {err && <p className="dl-empty">{err}</p>}
+            {!loading && !err && shown.length === 0 && <p className="dl-empty">没有符合筛选的版本。可以关掉「仅当前实例」再看。</p>}
+            {shown.map(v => (
+              <button key={v.id} type="button" role="option" aria-selected={v.id === picked}
+                className={`dl-item${v.id === picked ? ' active' : ''}`} onClick={() => setPicked(v.id)}>
+                <span className="num" style={{ minWidth: 88 }}>{v.version_number}</span>
+                <span className={`chip ${v.version_type === 'release' ? 'success' : 'outline'}`}>{typeLabel(v.version_type)}</span>
+                <span className="muted small num">{v.date}</span>
+                <span className="muted small grow" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {v.game_versions.slice(0, 3).join(' / ')}{v.game_versions.length > 3 ? '…' : ''}
+                  {v.loaders.length ? ` · ${v.loaders.join('/')}` : ''}
+                </span>
+              </button>
+            ))}
+          </div>
+          {selected && <p className="hint" style={{ marginTop: 8 }}>{selected.filename}</p>}
+        </>
       )}
       {res.deps && (
-        <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent' }}>
+        <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent', marginTop: 12 }}>
           <div style={{ fontWeight: 600, marginBottom: 8 }}><Icon name="alert" size={14} /> 需要以下前置模组：</div>
           {res.deps.map(d => (
             <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '4px 0', cursor: 'pointer' }}>
@@ -428,7 +491,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
               <span>{d.name}</span>
             </label>
           ))}
-          <p className="muted small" style={{ marginTop: 8 }}>缺少前置会导致启动失败，建议一并安装（启动前检查也会拦截）。</p>
+          <p className="muted small" style={{ marginTop: 8 }}>缺少前置会导致启动失败，建议一并安装。</p>
         </div>
       )}
     </Modal>

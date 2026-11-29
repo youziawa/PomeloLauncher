@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-26 16:33 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-29 19:20 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-26 16:33 修好连点侧边栏闪终端后空闲）。
+- **进行中**：无（Cursor 于 2026-11-29 19:20 完成模组指定版本下载后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -120,6 +120,8 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-26 16:33 | Cursor(grok-4.7) | Java 探测改为无窗口、小堆，并缓存扫描结果；删掉 hs_err 日志 | release 编译成功 | 连点侧边栏不应再闪终端 |
 | 2026-11-26 16:40 | Cursor(grok-4.7) | 离线账户默认皮肤改为 Mojang 官方 Steve/Alex 模板，创建时可二选一 | 皮肤文件 PNG 签名；tsc 通过；release 编译 | Alex 使用 slim 模型 |
 | 2026-11-26 16:56 | Cursor(grok-4.7) | 离线游戏名不再预填中文；输入中文时提示并禁止创建 | 前后端同一规则 | — |
+| 2026-11-29 18:55 | Cursor(grok-4.7) | 实例详情接真实目录：模组 .jar 启停、资源包/光影/截图列表、存档读 level.dat、打开目录 | content::tests 读到「柚子小镇」；release 编译 | 服务器列表仍待接 servers.dat |
+| 2026-11-29 19:20 | Cursor(grok-4.7) | 安装模组可选指定版本：按实例游戏版本/加载器列出 Modrinth 文件，再下载所选版本 | tsc；release 编译；Sodium 1.21.1 Fabric 列表含 version_number/通道/日期/文件名；窗口标题 PomeloLauncher | 弹窗内点选待用户目视 |
 
 ## 7. 归档
 

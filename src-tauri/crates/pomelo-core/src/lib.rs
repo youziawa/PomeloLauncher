@@ -5,6 +5,7 @@
 //! 下载与解压 natives 见 `pomelo-downloader`。
 
 pub mod auth;
+pub mod content;
 pub mod error;
 pub mod fabric;
 pub mod instance;

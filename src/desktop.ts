@@ -75,8 +75,20 @@ export const updateInstance = (id: string, memoryMb?: number, javaPath?: string)
   invoke<DesktopInstance>('update_instance', { id, memoryMb, javaPath })
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id })
 export const installInstance = (id: string, mirror: boolean) => invoke<void>('install_instance', { id, mirror })
-export const installMod = (instanceId: string, slug: string, category: string) =>
-  invoke<string>('install_mod', { instanceId, slug, category })
+export const installMod = (instanceId: string, slug: string, category: string, versionId?: string) =>
+  invoke<string>('install_mod', { instanceId, slug, category, versionId })
+
+export interface ModVersionChoice {
+  id: string
+  version_number: string
+  version_type: string
+  date: string
+  game_versions: string[]
+  loaders: string[]
+  filename: string
+}
+export const listModVersions = (slug: string, gameVersion?: string, loader?: string) =>
+  invoke<ModVersionChoice[]>('list_mod_versions', { slug, gameVersion, loader })
 export const launchInstance = (id: string, accountUuid: string, memory: number) =>
   invoke<number>('launch_instance', { id, accountUuid, memory })
 export const stopGame = () => invoke<void>('stop_game')
@@ -115,6 +127,28 @@ export interface MsSession {
 }
 export const msBrowserLogin = () => invoke<MsSession>('ms_browser_login')
 export const openDataDir = () => invoke<void>('open_data_dir')
+export const openInstanceDir = (id: string) => invoke<void>('open_instance_dir', { id })
+
+export interface DesktopModFile {
+  name: string
+  enabled: boolean
+  bytes: number
+}
+export interface DesktopSave {
+  folder: string
+  name: string
+  modified_secs: number
+}
+export interface InstanceContent {
+  mods: DesktopModFile[]
+  resourcepacks: string[]
+  shaders: string[]
+  saves: DesktopSave[]
+  screenshots: string[]
+}
+export const listInstanceContent = (id: string) => invoke<InstanceContent>('list_instance_content', { id })
+export const setModEnabled = (id: string, name: string, enabled: boolean) =>
+  invoke<void>('set_mod_enabled', { id, name, enabled })
 
 /* 事件订阅（安装进度 / 游戏退出） */
 export async function onInstallProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
