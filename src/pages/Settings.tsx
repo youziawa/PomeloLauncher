@@ -117,9 +117,9 @@ export default function Settings() {
             <span className="num small" style={{ width: 28 }}>{s.concurrency}</span>
           </span>
         } />
-        <Row q={q} t="CurseForge API key" hint="到 console.curseforge.com 申请自己的 key。只保存在本机，下载走官方接口并计入下载次数" ctl={
+        <Row q={q} t="CurseForge API key" hint="留空就用启动器内置的 key。填了则只用这一把，下载仍走官方接口" ctl={
           <input className="input" type="password" autoComplete="off" spellCheck={false} style={{ width: 220 }}
-            placeholder="还没有 key" value={s.curseforgeKey} onChange={e => app.setSettings({ curseforgeKey: e.target.value })} />
+            placeholder="留空使用内置 key" value={s.curseforgeKey} onChange={e => app.setSettings({ curseforgeKey: e.target.value })} />
         } />
         <Row q={q} t="网络代理" hint="微软登录在国内网络不稳时，可尝试手动代理" ctl={
           <Select ariaLabel="网络代理" width={200} value={s.proxy} onChange={v => app.setSettings({ proxy: v })} options={[

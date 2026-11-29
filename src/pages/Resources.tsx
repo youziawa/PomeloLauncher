@@ -34,7 +34,7 @@ export default function Resources() {
   const key = app.settings.curseforgeKey.trim()
 
   useEffect(() => {
-    if (source !== 'curseforge' || !desktop || !key) return
+    if (source !== 'curseforge' || !desktop) return
     let on = true
     const timer = window.setTimeout(() => {
       setLoading(true)
@@ -102,25 +102,16 @@ export default function Resources() {
       {source === 'curseforge' && !desktop && (
         <div className="card"><Empty icon="globe" title="CurseForge 只在桌面版可用" hint="浏览器演示不能代你保管 API key，也不能替官方接口计数。" /></div>
       )}
-      {source === 'curseforge' && desktop && !key && (
-        <div className="card pad">
-          <div style={{ fontWeight: 600, marginBottom: 8 }}>填写 CurseForge API key</div>
-          <p className="small muted" style={{ marginBottom: 10 }}>到 console.curseforge.com 申请自己的 key。它只保存在本机设置里，下载走官方接口，会计入下载次数。</p>
-          <input className="input" type="password" autoComplete="off" spellCheck={false} style={{ width: 'min(420px, 100%)' }}
-            placeholder="粘贴 API key" value={app.settings.curseforgeKey}
-            onChange={e => app.setSettings({ curseforgeKey: e.target.value })} />
-        </div>
-      )}
-      {source === 'curseforge' && desktop && key && loading && <p className="muted small">正在搜索 CurseForge…</p>}
-      {source === 'curseforge' && desktop && key && err && (
+      {source === 'curseforge' && desktop && loading && <p className="muted small">正在搜索 CurseForge…</p>}
+      {source === 'curseforge' && desktop && err && (
         <div className="card"><Empty icon="alert" title="CurseForge 搜索失败" hint={err} /></div>
       )}
-      {!(source === 'curseforge' && (!desktop || !key)) && !err && list.length === 0 && !loading ? (
+      {!(source === 'curseforge' && !desktop) && !err && list.length === 0 && !loading ? (
         <div className="card">
           <Empty icon="search" title={q ? `没有找到与「${q}」相关的资源` : '没有符合条件的资源'} hint="换个关键词，或关掉「仅当前实例」再搜"
             action={<button className="btn soft sm" onClick={() => { setQ(''); setCat('all'); setFitInstance(false) }}>清除筛选</button>} />
         </div>
-      ) : !(source === 'curseforge' && (!desktop || !key || err)) && (
+      ) : !(source === 'curseforge' && (!desktop || err)) && (
         <div className="res-list">
           {list.map(r => {
             const installed = app.installedIds.includes(r.id)

@@ -421,14 +421,13 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
     }
     const fail = (e: unknown) => { if (on) { setErr(String(e)); setVersions([]); setLoading(false) } }
     if (curse) {
-      const key = app.settings.curseforgeKey.trim()
-      if (!key || !res.curseId) {
-        setErr('先在设置 → 下载里填写 CurseForge API key')
+      if (!res.curseId) {
+        setErr('这个结果没有 CurseForge 项目编号')
         setVersions([])
         setLoading(false)
         return
       }
-      listCurseFiles(key, res.curseId, game, loader).then(done).catch(fail)
+      listCurseFiles(app.settings.curseforgeKey.trim(), res.curseId, game, loader).then(done).catch(fail)
     } else if (res.slug) {
       listModVersions(res.slug, game, loader).then(done).catch(fail)
     } else {

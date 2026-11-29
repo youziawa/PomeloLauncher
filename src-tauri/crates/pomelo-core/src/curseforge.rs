@@ -9,6 +9,9 @@ use serde::Deserialize;
 pub const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
 pub const MINECRAFT_GAME_ID: i32 = 432;
 
+/// 本项目自己的 key。调用方传入空字符串时使用；设置里填了别的 key 则覆盖。
+const BUNDLED_API_KEY: &str = "$2a$10$Ce9QL4RXZPGRwnlkbfP3quAWSpZjQue9t.YJZlRLBWh0fUjmvnIL6";
+
 #[derive(Debug, Clone)]
 pub struct CurseProject {
     pub id: i64,
@@ -157,10 +160,11 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     url: &str,
     query: &[(String, String)],
 ) -> Result<T> {
-    let api_key = api_key.trim();
-    if api_key.is_empty() {
-        return Err(PomeloError::Auth("还没有填写 CurseForge API key".into()));
-    }
+    let owned = {
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() { BUNDLED_API_KEY.to_string() } else { trimmed.to_string() }
+    };
+    let api_key = owned.as_str();
     let resp = client()?
         .get(url)
         .header("x-api-key", api_key)
@@ -171,7 +175,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     let status = resp.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
         return Err(PomeloError::Auth(
-            "CurseForge 拒绝了这把 API key。请到 console.curseforge.com 申请，并填到设置的下载一栏。".into(),
+            "CurseForge 拒绝了当前 API key。可以在设置 → 下载里换成另一把。".into(),
         ));
     }
     if !status.is_success() {
