@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, LoaderChip, TagDot, Toggle, Empty, PingChip, PixelShot, Select, ResourceIcon } from '../ui'
-import { readLog, listInstanceContent, setModEnabled, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
+import { readLog, listInstanceContent, setModEnabled, deleteMod, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
 import { TAG_COLORS, TagColor } from '../mock'
 
 export default function Instances() {
@@ -353,6 +353,10 @@ function RealMods({ id }: { id: string }) {
   const toggle = (m: DesktopModFile) => {
     setModEnabled(id, m.name, !m.enabled).then(reload).catch(e => app.toast(String(e), 'danger'))
   }
+  const remove = (m: DesktopModFile) => {
+    if (!window.confirm(`删除模组「${m.name}」？文件会从 mods 文件夹去掉。`)) return
+    deleteMod(id, m.name).then(() => { app.toast(`已删除 ${m.name}`, 'success'); reload() }).catch(e => app.toast(String(e), 'danger'))
+  }
   return (
     <div>
       <div className="toolbar">
@@ -375,6 +379,7 @@ function RealMods({ id }: { id: string }) {
                 <div className="mod-name"><span className="title">{m.name.replace(/\.jar$/, '')}</span></div>
                 <div className="mod-meta"><span className="num">{(m.bytes / 1024 / 1024).toFixed(2)} MB</span></div>
               </div>
+              <button className="iconbtn danger" onClick={() => remove(m)} aria-label={`删除 ${m.name}`}><Icon name="trash" /></button>
             </div>
           ))}
         </div>

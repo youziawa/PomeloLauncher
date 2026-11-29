@@ -1031,6 +1031,11 @@ fn set_mod_enabled(state: State<AppState>, id: String, name: String, enabled: bo
 }
 
 #[tauri::command]
+fn delete_mod(state: State<AppState>, id: String, name: String) -> Result<(), String> {
+    pomelo_core::content::delete_mod(&state.store.game_dir(&id), &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn open_instance_dir(state: State<AppState>, id: String) -> Result<(), String> {
     let dir = state.store.game_dir(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -1086,6 +1091,7 @@ fn main() {
             open_instance_dir,
             list_instance_content,
             set_mod_enabled,
+            delete_mod,
             install_instance,
             install_mod,
             list_mod_versions,

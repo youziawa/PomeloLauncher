@@ -66,6 +66,30 @@ pub fn set_mod_enabled(game_dir: &Path, name: &str, enabled: bool) -> std::io::R
     Ok(())
 }
 
+/// 删除 mods 目录里的这一个模组（启用中的 `.jar` 和禁用中的 `.jar.disabled`）。
+pub fn delete_mod(game_dir: &Path, name: &str) -> std::io::Result<()> {
+    let file = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法文件名"))?;
+    let jar = if let Some(base) = file.strip_suffix(".disabled") {
+        base.to_string()
+    } else if file.ends_with(".jar") {
+        file.to_string()
+    } else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "只能删除 .jar 模组"));
+    };
+    let mods = game_dir.join("mods");
+    let mut removed = false;
+    for path in [mods.join(&jar), mods.join(format!("{jar}.disabled"))] {
+        if path.is_file() {
+            fs::remove_file(&path)?;
+            removed = true;
+        }
+    }
+    if !removed {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "模组文件不存在"));
+    }
+    Ok(())
+}
+
 pub fn list_named_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else { return out };
@@ -230,5 +254,21 @@ mod tests {
         nbt.push(0);
         nbt.push(0);
         assert_eq!(level_name_from_nbt(&nbt).as_deref(), Some("柚子小镇"));
+    }
+
+    #[test]
+    fn deletes_named_jar_and_rejects_path_escape() {
+        let dir = std::env::temp_dir().join(format!("pomelo-mod-del-{}", std::process::id()));
+        let mods = dir.join("mods");
+        fs::create_dir_all(&mods).unwrap();
+        fs::write(mods.join("keep.jar"), b"a").unwrap();
+        fs::write(mods.join("gone.jar.disabled"), b"b").unwrap();
+        delete_mod(&dir, "gone.jar").unwrap();
+        assert!(!mods.join("gone.jar").exists());
+        assert!(!mods.join("gone.jar.disabled").exists());
+        assert!(mods.join("keep.jar").is_file());
+        assert!(delete_mod(&dir, "../keep.jar").is_err());
+        assert!(mods.join("keep.jar").is_file());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

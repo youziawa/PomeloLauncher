@@ -165,6 +165,8 @@ export interface InstanceContent {
 export const listInstanceContent = (id: string) => invoke<InstanceContent>('list_instance_content', { id })
 export const setModEnabled = (id: string, name: string, enabled: boolean) =>
   invoke<void>('set_mod_enabled', { id, name, enabled })
+export const deleteMod = (id: string, name: string) =>
+  invoke<void>('delete_mod', { id, name })
 
 /* 事件订阅（安装进度 / 游戏退出） */
 export async function onInstallProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
