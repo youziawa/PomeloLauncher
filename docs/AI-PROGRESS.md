@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-29 20:15 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-30 02:20 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：Cursor (grok-4.7) 给实例模组列表加删除（2026-11-29）。
+- **进行中**：无（Cursor 于 2026-11-30 02:20 重排设置页分类后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -125,6 +125,8 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-29 19:20 | Cursor(grok-4.7) | 安装模组可选指定版本：按实例游戏版本/加载器列出 Modrinth 文件，再下载所选版本 | tsc；release 编译；Sodium 1.21.1 Fabric 列表含 version_number/通道/日期/文件名；窗口标题 PomeloLauncher | 弹窗内点选待用户目视 |
 | 2026-11-29 19:28 | Cursor(grok-4.7) | 资源中心接入 CurseForge：用户自己的 API key、按实例筛选搜索、选文件后走官方 download-url | curseforge 单测 3 项；tsc；release 编译 | 端到端搜索待用户填入自己的 key；整合包导入未做 |
 | 2026-11-29 20:15 | Cursor(grok-4.7) | CurseForge 空 key 时改用项目内置 key，设置里填了则覆盖 | tsc；release 编译 | 端到端搜索待用户在资源页点 CurseForge 目视 |
+| 2026-11-29 23:15 | Cursor(grok-4.7) | 实例模组列表可删除：只删 mods 里对应的 .jar / .jar.disabled，拒绝路径跳出 | content::deletes_named_jar_and_rejects_path_escape；tsc；release 编译 | 弹窗确认后点删除待用户目视 |
+| 2026-11-30 02:20 | Cursor(grok-4.7) | 设置页改成左侧分类：外观/启动/环境/下载/隐私/关于，右侧只显示一类，搜索会跳到匹配分类 | tsc；浏览器走查外观、下载分类和搜索「Java」 | 桌面版需重新打开后目视 |
 
 ## 7. 归档
 
