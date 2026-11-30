@@ -248,7 +248,6 @@ export default function Settings() {
                   <Select ariaLabel="网络代理" width={200} value={s.proxy} onChange={v => app.setSettings({ proxy: v })} options={[
                     { value: 'system', label: '跟随系统代理' },
                     { value: 'direct', label: '直连' },
-                    { value: 'manual', label: '手动 HTTP / SOCKS5…' },
                   ]} />
                 } />
               </Group>

@@ -56,7 +56,7 @@ export default function Downloads() {
                   <div className="progress" style={{ marginTop: 6 }}><i style={{ width: `${d.progress}%` }} /></div>
                   <div className="nums">
                     <span>{d.status === 'done' ? '已完成 · 校验通过' : d.status === 'paused' ? '已暂停' : `${d.speedMBs.toFixed(1)} MB/s`}</span>
-                    <span>{(d.sizeMB * d.progress / 100).toFixed(1)} / {d.sizeMB.toFixed(1)} MB · {Math.floor(d.progress)}%</span>
+                    <span>{d.receivedMB != null ? `${d.receivedMB.toFixed(1)} MB 已下载 · ${Math.floor(d.progress)}%` : `${(d.sizeMB * d.progress / 100).toFixed(1)} / ${d.sizeMB.toFixed(1)} MB · ${Math.floor(d.progress)}%`}</span>
                   </div>
                 </>
               )}

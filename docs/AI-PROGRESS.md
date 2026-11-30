@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-30 04:10 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-11-30 09:40 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -22,7 +22,7 @@
 ## 1. 当前状态
 
 - **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-30 04:10 接上 mrpack 导入和存档删除后空闲）。
+- **进行中**：无（Cursor 于 2026-11-30 09:40 做完企划书 P0 四波后空闲）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
@@ -92,10 +92,12 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 14. **探测 Java 禁止弹控制台**：`probe_java` 必须 `CREATE_NO_WINDOW`，并限制堆（`-Xmx32m`）。否则从 GUI 拉起 `java.exe` 会闪终端；连点设置页会并行拉起多个 JVM，在 exe 目录写出 `hs_err_pid*.log`。扫描结果进程内缓存。
 15. **CurseForge**：内置 key 在 `curseforge.rs` 的 `BUNDLED_API_KEY`，设置里留空就用它，填了则覆盖。不要换成别的启动器公开转载的 key。下载只走官方 `download-url`。
 16. **版本隔离**：`versions` / `libraries` / `assets` 只在数据根的 `.minecraft`。实例游戏目录是 `instances/<id>/minecraft`，不是第二份 `.minecraft`。`saves` 档用目录联接共享 mods 等；删实例必须先拆联接（`remove_instance`），不能直接 `remove_dir_all`。旧的每实例 `.minecraft` 会在列出实例时把版本文件收进公共目录。
+17. **Java 自动下载**：本机没有够用的大版本时，按版本 JSON 的 `javaVersion.component`（没有则按大版本映射）拉 Mojang `java-runtime` 清单到数据目录 `java/`。清单失败再下 Foojay 的 JRE zip。`scan_java` 有进程内缓存，新下的运行时下次启动靠目录里的 `javaw.exe`，不靠这次缓存。
+18. **微软令牌**：`CredWrite` 成功后 `accounts.json` 里只留 `keyring`。写失败则文件仍是原文，读失败时用文件里的值。占位已经写上之后，凭据被系统删掉就读不回令牌。外置登录密码不落盘。
 
 ## 5. Backlog（按建议顺序）
 
-- M1：下载分片+断点续传；令牌进系统密钥环；Microsoft 登录端到端实测；CurseForge/MultiMC 整合包；崩溃规则库外置 TOML。Modrinth .mrpack 导入已接。
+- M1：单连接 `.part` 续传已接，多段分片未做。令牌进 Windows 凭据管理器已接。Microsoft 登录端到端仍要用户在登录窗口点一次。CurseForge `manifest.json` 与 MultiMC `mmc-pack.json` 导入已接。崩溃规则库外置 TOML 未做。Modrinth .mrpack 导入已接。
 - M2：中文译名缓存、资源包优先级真实写入、i18n、扩展系统、CLI 完善仍未做。CurseForge 搜索与指定文件下载已接。
 - M3：P2P 联机评估、发现页、统计、多渠道分发、三平台 CI。
 
@@ -133,6 +135,7 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-30 03:25 | Cursor(grok-4.7) | 去掉浏览器演示数据：假实例/假下载/内置模组目录/模拟登录；Modrinth 改为官方搜索；浏览器打开只提示用桌面版 | tsc；release 编译 | 窗口需重新打开后目视 |
 | 2026-11-30 03:45 | Cursor(grok-4.7) | 删掉 .impeccable、app/gen、release/build（约 1.4GB）、scripts/dev、.m0-data/help；release 只留 exe 和 dll | 目录列举确认 | node_modules、dist、.m0-data 实例保留 |
 | 2026-11-30 04:10 | Cursor(grok-4.7) | 按公开 mrpack 格式导入整合包（建实例、装加载器、解 overrides、下文件）；存档可删除 | mrpack 单测 2 项；tsc；release 编译 | 未用真实 mrpack 跑完一次下载；计划书其余 P0/P1 未做完 |
+| 2026-11-30 09:40 | Cursor(grok-4.7) | P0 四波：servers.dat 增删与 TCP 延迟、存档备份、启动前检查；.part 单连接续传、下载字节/速度、系统代理或直连；authlib-injector 与 Yggdrasil 登录、Mojang Java 运行时（Foojay 兜底）、微软令牌进凭据管理器；CurseForge/MultiMC 整合包、Modrinth required 前置、Fabric API/QSL 勾选 | pomelo-core 单测 servers_dat_roundtrip、maps_major_to_mojang_component、rejects_runtime_path_escape、parses_curse_forge_loader、parses_mmc_fabric、dashes_a_compact_uuid；tsc；cargo check；release 编译 | 未在线跑完 Java 清单下载、皮肤站登录和真实整合包；手动 SOCKS 仍无输入框 |
 
 ## 7. 归档
 

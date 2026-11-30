@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from './store'
 import { Icon, Logo, Modal, Select } from './ui'
 import { CRASH_INFO, uid, LoaderType } from './mock'
-import { isDesktop, listLoaderVersions, listVersions, listModVersions, listCurseFiles, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
+import { isDesktop, listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
 import { blockForVersion } from './mcBlocks'
 import { chineseNameWarning } from './accountName'
 
@@ -206,6 +206,7 @@ export function NewInstanceModal() {
   const [builds, setBuilds] = useState<LoaderBuild[]>([])
   const [buildState, setBuildState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [loaderVer, setLoaderVer] = useState('')
+  const [withApi, setWithApi] = useState(true)
 
   useEffect(() => {
     let on = true
@@ -314,7 +315,7 @@ export function NewInstanceModal() {
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>取消</button>
         <button className="btn primary" disabled={!canCreate}
-          onClick={() => app.createInstance(name.trim(), ver, loader, needsBuild ? loaderVer : undefined)}>
+          onClick={() => app.createInstance(name.trim(), ver, loader, needsBuild ? loaderVer : undefined, (loader === 'Fabric' || loader === 'Quilt') && withApi)}>
           {actionLabel}
         </button>
       </>}>
@@ -381,7 +382,13 @@ export function NewInstanceModal() {
             <span className="hint">会下载官方安装器并用本机 Java 执行，时间可能比原版安装更长。</span>
           )}
           {(loader === 'Fabric' || loader === 'Quilt') && (
-            <span className="hint">点「创建并安装」会下载所选加载器和游戏文件，请保持网络可用。</span>
+            <>
+              <span className="hint">点「创建并安装」会下载所选加载器和游戏文件，请保持网络可用。</span>
+              <label className="hint" style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input type="checkbox" checked={withApi} onChange={e => setWithApi(e.target.checked)} style={{ accentColor: 'var(--primary)', width: 15, height: 15 }} />
+                {loader === 'Quilt' ? '附带 QSL' : '附带 Fabric API'}
+              </label>
+            </>
           )}
         </div>
       </div>
@@ -400,6 +407,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
   const [picked, setPicked] = useState('')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
+  const [liveDeps, setLiveDeps] = useState<{ id: string; name: string }[]>([])
   const isPack = res.category === 'modpack'
   const curse = res.source === 'curseforge'
   const blocked = curse && (isPack || res.category === 'world')
@@ -436,6 +444,18 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
     return () => { on = false }
   }, [desktop, res.slug, res.curseId, curse, isPack, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
 
+  useEffect(() => {
+    if (!desktop || curse || !picked) {
+      setLiveDeps([])
+      return
+    }
+    let on = true
+    listModDeps(picked)
+      .then(list => { if (on) setLiveDeps(list.map(d => ({ id: d.slug, name: d.title }))) })
+      .catch(() => { if (on) setLiveDeps([]) })
+    return () => { on = false }
+  }, [desktop, curse, picked])
+
   const shown = versions.filter(v => channel === 'all' || v.version_type === channel)
   useEffect(() => {
     if (shown.length && !shown.some(v => v.id === picked)) setPicked(shown[0].id)
@@ -450,7 +470,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>取消</button>
         <button className="btn primary" disabled={blocked || (desktop && (curse || !!res.slug) && !isPack && !picked)}
-          onClick={() => app.installResource(res, withDeps, isPack ? undefined : target, picked || undefined)}>
+          onClick={() => app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && liveDeps.length > 0, isPack ? undefined : target, picked || undefined)}>
           <Icon name="download" />安装所选版本
         </button>
       </>}>
@@ -497,7 +517,19 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
           {selected && <p className="hint" style={{ marginTop: 8 }}>{selected.filename}</p>}
         </>
       )}
-      {res.deps && (
+      {liveDeps.length > 0 && (
+        <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent', marginTop: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 8 }}><Icon name="alert" size={14} /> 需要以下前置模组：</div>
+          {liveDeps.map(d => (
+            <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '4px 0', cursor: 'pointer' }}>
+              <input type="checkbox" checked={withDeps} onChange={e => setWithDeps(e.target.checked)} style={{ accentColor: 'var(--primary)', width: 15, height: 15 }} />
+              <span>{d.name}</span>
+            </label>
+          ))}
+          <p className="muted small" style={{ marginTop: 8 }}>缺少前置会导致启动失败，建议一并安装。</p>
+        </div>
+      )}
+      {res.deps && liveDeps.length === 0 && (
         <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent', marginTop: 12 }}>
           <div style={{ fontWeight: 600, marginBottom: 8 }}><Icon name="alert" size={14} /> 需要以下前置模组：</div>
           {res.deps.map(d => (

@@ -391,6 +391,14 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .empty .t { font-weight: 600; color: var(--text); }
 
 /* 弹层 */
+.ygg-drop {
+  position: fixed; inset: 12px; z-index: 70; pointer-events: none;
+  border: 2px dashed var(--primary); border-radius: 18px;
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  display: grid; place-items: center; text-align: center;
+}
+.ygg-drop strong { display: block; font-size: 1.15rem; margin-bottom: 6px; }
+
 .scrim {
   position: fixed; inset: 0; z-index: 60;
   background: var(--scrim);

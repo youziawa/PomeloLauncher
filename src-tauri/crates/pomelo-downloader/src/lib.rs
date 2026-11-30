@@ -163,7 +163,19 @@ impl Downloader {
             req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
         let resp = req.send().await?;
-        let status = resp.status();
+        let mut status = resp.status();
+        if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
+            let _ = std::fs::remove_file(&part);
+            let again = self.client.get(url).send().await?;
+            status = again.status();
+            if !status.is_success() {
+                return Err(DlError::Verify(format!("HTTP {}", status.as_u16())));
+            }
+            let chunk = again.bytes().await?;
+            std::fs::write(&part, &chunk)?;
+            bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            return self.finish_part(&part, item);
+        }
         if !status.is_success() {
             return Err(DlError::Verify(format!("HTTP {}", status.as_u16())));
         }
@@ -177,10 +189,14 @@ impl Downloader {
             std::fs::write(&part, &chunk)?;
         }
         bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        self.finish_part(&part, item)
+    }
+
+    fn finish_part(&self, part: &std::path::Path, item: &DownloadItem) -> DlResult<()> {
         if let Some(expected) = &item.sha1 {
-            let actual = sha1_file(&part)?;
+            let actual = sha1_file(part)?;
             if actual != *expected {
-                let _ = std::fs::remove_file(&part);
+                let _ = std::fs::remove_file(part);
                 return Err(DlError::Verify(format!(
                     "{} 校验失败：期望 {}，实际 {}",
                     item.target.display(),
@@ -192,7 +208,7 @@ impl Downloader {
         if item.target.exists() {
             let _ = std::fs::remove_file(&item.target);
         }
-        std::fs::rename(&part, &item.target)?;
+        std::fs::rename(part, &item.target)?;
         Ok(())
     }
 

@@ -34,6 +34,7 @@ export interface DesktopAccount {
   access_token: string
   refresh_token?: string
   skin?: string
+  yggdrasil?: string
 }
 
 export interface DesktopVersion {
@@ -71,8 +72,8 @@ export const listVersions = (limit = 30, kind = 'release') =>
   invoke<DesktopVersion[]>('list_versions', { limit, kind })
 export const listLoaderVersions = (gameVersion: string, loader: string) =>
   invoke<LoaderBuild[]>('list_loader_versions', { gameVersion, loader })
-export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string) =>
-  invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation })
+export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string, withApi?: boolean) =>
+  invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation, withApi })
 export const updateInstance = (id: string, memoryMb?: number, javaPath?: string, isolation?: string) =>
   invoke<DesktopInstance>('update_instance', { id, memoryMb, javaPath, isolation })
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id })
@@ -116,7 +117,17 @@ export const addGameServer = (id: string, name: string, address: string) =>
   invoke<void>('add_game_server', { id, name, address })
 export const removeGameServer = (id: string, address: string) =>
   invoke<void>('remove_game_server', { id, address })
+export const probeGameServer = (address: string) => invoke<number>('probe_game_server', { address })
 export const setNetDirect = (direct: boolean) => invoke<void>('set_net_direct', { direct })
+export const listModDeps = (versionId: string) => invoke<{ slug: string; title: string }[]>('list_mod_deps', { versionId })
+export const yggdrasilLogin = (api: string, username: string, password: string) =>
+  invoke<DesktopAccount>('yggdrasil_login', { api, username, password })
+export interface YggServer { name: string; url: string }
+export interface YggPreview { name: string; url: string; insecure: boolean }
+export const previewYggdrasilDrop = (text: string) => invoke<YggPreview>('preview_yggdrasil_drop', { text })
+export const listYggdrasilServers = () => invoke<YggServer[]>('list_yggdrasil_servers')
+export const rememberYggdrasilServer = (name: string, url: string) =>
+  invoke<YggServer[]>('remember_yggdrasil_server', { name, url })
 export const launchInstance = (id: string, accountUuid: string, memory: number, preflight = true) =>
   invoke<number>('launch_instance', { id, accountUuid, memory, preflight })
 export const stopGame = () => invoke<void>('stop_game')

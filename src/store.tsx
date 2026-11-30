@@ -45,7 +45,7 @@ const defaultSettings: Settings = {
 export interface Toast { id: string; text: string; kind: 'success' | 'info' | 'warning' | 'danger' }
 export type ModalState =
   | null
-  | { type: 'add-account' }
+  | { type: 'add-account'; yggdrasil?: string }
   | { type: 'install'; res: ResourceItem }
   | { type: 'new-instance' }
   | { type: 'crash' }
@@ -195,7 +195,7 @@ interface Ctx {
   wizardOpen: boolean; closeWizard: () => void; openWizard: () => void
   installedIds: string[]
   installResource: (res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => void
-  createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string) => void
+  createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => void
   importPack: () => void
   installGame: (id: string) => void
   toggleFavorite: (id: string) => void
@@ -246,12 +246,16 @@ function mapDesktopInstance(d: DesktopInstance, index: number): Instance {
   }
 }
 
+function safeHost(url: string) {
+  try { return new URL(url).host } catch { return url }
+}
+
 function mapDesktopAccount(a: DesktopAccount): Account {
   return {
     id: a.uuid,
     name: a.name,
     kind: a.kind === 'microsoft' ? 'microsoft' : a.kind === 'authlib' ? 'authlib' : 'offline',
-    server: a.kind === 'authlib' ? '皮肤站' : undefined,
+    server: a.yggdrasil ? safeHost(a.yggdrasil) : undefined,
     skin: a.skin === 'alex' ? 'alex' : 'steve',
   }
 }
@@ -528,11 +532,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         { id: taskId, name: `${res.zhName}（${res.name}）→ ${target.name}`, kind: res.category === 'mod' ? 'mod' : 'pack', sizeMB: 0, progress: 5, speedMBs: 0, status: 'downloading', source: fromCurse ? 'CurseForge' : 'Modrinth', instanceName: target.name },
         ...ts.filter(t => t.id !== taskId),
       ])
-      const job = fromCurse
-        ? installCurseFile(target.id, res.curseId ?? 0, Number(versionId), res.category, settings.curseforgeKey)
-        : res.slug
-          ? installDesktopMod(target.id, res.slug, res.category, versionId)
-          : Promise.reject(new Error('该资源没有可下载的来源'))
+      const job = (async () => {
+        if (withDeps && res.deps) {
+          for (const dep of res.deps) {
+            await installDesktopMod(target.id, dep.id, 'mod')
+          }
+        }
+        if (fromCurse) return installCurseFile(target.id, res.curseId ?? 0, Number(versionId), res.category, settings.curseforgeKey)
+        if (res.slug) return installDesktopMod(target.id, res.slug, res.category, versionId)
+        throw new Error('该资源没有可下载的来源')
+      })()
       job
         .then(fname => {
           setRealTasks(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', name: `${fname} → ${target.name}` } : t))
@@ -594,12 +603,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setModal(null)
   }, [addTask, instances, currentId, settings.memory, settings.curseforgeKey, toast, desktop])
 
-  const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string) => {
+  const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => {
     if (desktop) {
       const backendLoader = loader.toLowerCase()
       ;(async () => {
         try {
-          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation)
+          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation, withApi)
           const list = await listDesktopInstances()
           const mapped = list.map(mapDesktopInstance)
           setInstances(mapped)
@@ -607,10 +616,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setModal(null)
           setPage('instances')
           const verNote = loaderVersion ? ` ${loaderVersion}` : ''
+          const apiNote = withApi && (loader === 'Fabric' || loader === 'Quilt') ? (loader === 'Quilt' ? '，并附带 QSL' : '，并附带 Fabric API') : ''
           toast(
             loader === 'Vanilla'
               ? `实例「${name}」已创建 · 游戏文件需在实例页确认安装`
-              : `实例「${name}」已创建，${loader}${verNote} 与游戏文件安装完成`,
+              : `实例「${name}」已创建，${loader}${verNote} 与游戏文件安装完成${apiNote}`,
             'success',
           )
         } catch (e) {
@@ -636,7 +646,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const importPack = useCallback(() => {
     if (!desktop) { toast('导入整合包只在桌面版可用', 'warning'); return }
-    toast('选择一个 .mrpack 文件。导入会先装游戏，再下载整合包里的文件。', 'info')
+    toast('选择 .mrpack、CurseForge 或 MultiMC 整合包。导入会先装游戏，再补齐包里的文件。', 'info')
     importMrpack()
       .then(async name => {
         const list = await listDesktopInstances()
@@ -659,10 +669,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ])
         let off: (() => void) | undefined
         try {
+          const sample = { t: performance.now(), bytes: 0, speed: 0 }
           off = await onInstallProgress(p => {
+            const now = performance.now()
+            const dt = (now - sample.t) / 1000
+            const got = p.bytes ?? 0
+            if (dt >= 0.4 && got >= sample.bytes) {
+              sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
+              sample.t = now
+              sample.bytes = got
+            }
             setRealTasks(ts => ts.map(t => t.id === taskId ? {
               ...t,
               progress: p.total ? Math.min(99, (p.current / p.total) * 100) : 2,
+              speedMBs: sample.speed,
+              receivedMB: got / (1024 * 1024),
               name: `${inst.mcVersion} 游戏文件（${p.message}）`,
             } : t))
           })

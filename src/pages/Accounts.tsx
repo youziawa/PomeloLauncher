@@ -1,8 +1,8 @@
 /* 账户页 + 添加账户向导（微软浏览器登录 / 离线 / authlib-injector 皮肤站） */
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, SkinHead, Modal, PlayerHead } from '../ui'
-import { msBrowserLogin, saveAccount } from '../desktop'
+import { listYggdrasilServers, msBrowserLogin, saveAccount, yggdrasilLogin, YggServer } from '../desktop'
 import { uid } from '../mock'
 import { ClassicFace, type ClassicSkin } from '../officialSkins'
 import { chineseNameWarning } from '../accountName'
@@ -13,7 +13,7 @@ export default function Accounts() {
     <div>
       <div className="page-head">
         <h1>账户</h1>
-        <span className="muted small">账户保存在本机数据目录</span>
+        <span className="muted small">微软令牌在 Windows 凭据管理器里，外置登录不保存密码</span>
         <span className="spacer" />
         <button className="btn primary" onClick={() => app.openModal({ type: 'add-account' })}><Icon name="plus" />添加账户</button>
       </div>
@@ -54,11 +54,22 @@ export default function Accounts() {
 /* 桌面版添加账户：Microsoft 浏览器登录 / 离线 */
 function DesktopAddAccount() {
   const app = useApp()
-  const [tab, setTab] = useState<'ms' | 'offline'>('ms')
+  const preset = app.modal?.type === 'add-account' ? app.modal.yggdrasil : undefined
+  const [tab, setTab] = useState<'ms' | 'offline' | 'authlib'>(preset ? 'authlib' : 'ms')
   const [phase, setPhase] = useState<'idle' | 'waiting' | 'error'>('idle')
   const [msg, setMsg] = useState('')
   const [nick, setNick] = useState('')
   const [classic, setClassic] = useState<ClassicSkin>('steve')
+  const [api, setApi] = useState(preset || 'https://littleskin.cn/api/yggdrasil')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [known, setKnown] = useState<YggServer[]>([])
+  useEffect(() => {
+    if (tab !== 'authlib') return
+    let on = true
+    listYggdrasilServers().then(list => { if (on) setKnown(list) }).catch(() => { /* 旧核心没有这份名单时忽略 */ })
+    return () => { on = false }
+  }, [tab])
   const nickWarning = chineseNameWarning(nick)
 
   const start = async () => {
@@ -82,6 +93,7 @@ function DesktopAddAccount() {
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button className={`tab ${tab === 'ms' ? 'active' : ''}`} onClick={() => setTab('ms')}>Microsoft 正版</button>
         <button className={`tab ${tab === 'offline' ? 'active' : ''}`} onClick={() => setTab('offline')}>离线账户</button>
+        <button className={`tab ${tab === 'authlib' ? 'active' : ''}`} onClick={() => setTab('authlib')}>外置登录</button>
       </div>
       {tab === 'ms' && (
         <div>
@@ -116,6 +128,53 @@ function DesktopAddAccount() {
             onClick={() => { app.addAccount({ id: uid('a'), name: nick.trim(), kind: 'offline', skin: classic }); app.closeModal() }}>
             创建离线账户
           </button>
+        </div>
+      )}
+      {tab === 'authlib' && (
+        <div>
+          <div className="field" style={{ marginBottom: 10 }}>
+            <label>皮肤站 API 根</label>
+            {known.length > 0 && (
+              <div className="dl-tabs" style={{ marginBottom: 8 }}>
+                {known.map(s => (
+                  <button key={s.url} type="button" className={`chip ${api.replace(/\/$/, '') === s.url.replace(/\/$/, '') ? 'primary' : 'outline'}`}
+                    onClick={() => setApi(s.url)}>{s.name}</button>
+                ))}
+              </div>
+            )}
+            <input className="input" value={api} onChange={e => setApi(e.target.value)} placeholder="https://littleskin.cn/api/yggdrasil" />
+            <span className="hint">可以从皮肤站仪表盘把「拖到启动器」拖进窗口，也可以直接填 Yggdrasil 根地址。密码只用于这一次登录，不会写进实例。</span>
+            {api.trim().startsWith('http://') && <span className="hint" style={{ color: 'var(--danger)' }}>明文 HTTP 会把密码直接发到网络上。</span>}
+          </div>
+          <div className="field" style={{ marginBottom: 10 }}>
+            <label>邮箱或用户名</label>
+            <input className="input" value={email} onChange={e => setEmail(e.target.value)} autoComplete="username" />
+          </div>
+          <div className="field" style={{ marginBottom: 12 }}>
+            <label>密码</label>
+            <input className="input" type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" />
+          </div>
+          <button className="btn primary block" disabled={phase === 'waiting' || !api.trim() || !email.trim() || !password}
+            onClick={async () => {
+              setMsg('')
+              setPhase('waiting')
+              try {
+                const r = await yggdrasilLogin(api.trim(), email.trim(), password)
+                setPassword('')
+                await saveAccount(r)
+                app.refreshAccounts()
+                app.setCurrentAccId(r.uuid)
+                app.toast(`外置登录「${r.name}」成功`, 'success')
+                app.closeModal()
+              } catch (e) {
+                setPassword('')
+                setPhase('error')
+                setMsg(String(e))
+              }
+            }}>
+            {phase === 'waiting' ? <><span className="spinner" />正在登录皮肤站…</> : '登录皮肤站'}
+          </button>
+          {phase === 'error' && <p className="small" style={{ color: 'var(--danger)', marginTop: 8 }}>{msg}</p>}
         </div>
       )}
     </Modal>

@@ -1,7 +1,7 @@
 /* PomeloLauncher DEMO — 应用外壳：标题栏 / 边栏 / 路由 / 弹层 */
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { AppProvider, useApp, Page } from './store'
-import { Icon, Logo, Toasts } from './ui'
+import { Icon, Logo, Modal, Toasts } from './ui'
 import Home from './pages/Home'
 import Instances from './pages/Instances'
 import Resources from './pages/Resources'
@@ -9,7 +9,7 @@ import Downloads from './pages/Downloads'
 import Accounts, { AddAccountModal } from './pages/Accounts'
 import Settings from './pages/Settings'
 import { Wizard, CrashModal, NewInstanceModal, InstallModal } from './overlays'
-import { isDesktop, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize } from './desktop'
+import { isDesktop, previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
 
 const NAV: { key: Page; label: string; icon: string }[] = [
   { key: 'home', label: '首页', icon: 'home' },
@@ -43,8 +43,66 @@ const WALLPAPER = 'data:image/svg+xml,' + encodeURIComponent(
 
 function Shell() {
   const app = useApp()
+  const appRef = useRef(app)
+  appRef.current = app
   const [maximized, setMaximized] = useState(false)
+  const [dragHot, setDragHot] = useState(false)
+  const [yggAsk, setYggAsk] = useState<YggPreview | null>(null)
   const activeDl = app.downloads.filter(d => d.status === 'downloading').length
+
+  useEffect(() => {
+    const interesting = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? [])
+      return types.some(t => t === 'text/plain' || t === 'text' || t === 'text/uri-list' || t === 'Files')
+    }
+    let depth = 0
+    const enter = (e: DragEvent) => {
+      if (!interesting(e)) return
+      depth += 1
+      setDragHot(true)
+    }
+    const over = (e: DragEvent) => {
+      if (!interesting(e)) return
+      e.preventDefault()
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
+      setDragHot(true)
+    }
+    const leave = () => {
+      depth = Math.max(0, depth - 1)
+      if (depth === 0) setDragHot(false)
+    }
+    const drop = (e: DragEvent) => {
+      if (!interesting(e)) return
+      e.preventDefault()
+      depth = 0
+      setDragHot(false)
+      const transfer = e.dataTransfer
+      const read = async () => {
+        let text = transfer?.getData('text/plain') || transfer?.getData('text') || transfer?.getData('text/uri-list') || ''
+        const file = transfer?.files?.[0]
+        if (!text.includes('authlib-injector:yggdrasil-server:') && file && file.size < 256 * 1024) {
+          text = await file.text()
+        }
+        if (!text.includes('authlib-injector:yggdrasil-server:')) return
+        try {
+          setYggAsk(await previewYggdrasilDrop(text))
+        } catch (err) {
+          appRef.current.toast(String(err), 'warning')
+        }
+      }
+      void read()
+    }
+    window.addEventListener('dragenter', enter, true)
+    window.addEventListener('dragover', over, true)
+    window.addEventListener('dragleave', leave, true)
+    window.addEventListener('drop', drop, true)
+    return () => {
+      window.removeEventListener('dragenter', enter, true)
+      window.removeEventListener('dragover', over, true)
+      window.removeEventListener('dragleave', leave, true)
+      window.removeEventListener('drop', drop, true)
+    }
+  }, [])
 
   const pages: Record<Page, React.ReactNode> = {
     home: <Home />, instances: <Instances />, resources: <Resources />,
@@ -111,6 +169,35 @@ function Shell() {
       {app.modal?.type === 'install' && <InstallModal res={app.modal.res} />}
       {app.modal?.type === 'crash' && <CrashModal />}
       {app.wizardOpen && <Wizard />}
+      {dragHot && (
+        <div className="ygg-drop" aria-hidden>
+          <div>
+            <strong>松开以添加皮肤站</strong>
+            <p className="muted small">把仪表盘上的「拖到启动器」放在这个窗口里</p>
+          </div>
+        </div>
+      )}
+      {yggAsk && (
+        <Modal title="添加认证服务器" onClose={() => setYggAsk(null)}
+          footer={<>
+            <button className="btn ghost" onClick={() => setYggAsk(null)}>取消</button>
+            <button className="btn primary" onClick={() => {
+              const ask = yggAsk
+              void rememberYggdrasilServer(ask.name, ask.url)
+                .then(() => {
+                  setYggAsk(null)
+                  app.openModal({ type: 'add-account', yggdrasil: ask.url })
+                  app.toast(`已记下「${ask.name}」。接着填写邮箱和密码。`, 'success')
+                })
+                .catch(e => app.toast(String(e), 'danger'))
+            }}>使用这个皮肤站</button>
+          </>}>
+          <p style={{ marginTop: 0 }}>要把 <b>{yggAsk.name}</b> 加进外置登录吗？</p>
+          <p className="mono small" style={{ wordBreak: 'break-all' }}>{yggAsk.url}</p>
+          {yggAsk.insecure && <p className="small" style={{ color: 'var(--danger)' }}>这个地址是明文 HTTP，密码会直接在网络上传输。</p>}
+          <p className="muted small">确认后仍要输入邮箱和密码。密码不会保存。</p>
+        </Modal>
+      )}
       <Toasts items={app.toasts} />
     </div>
   )

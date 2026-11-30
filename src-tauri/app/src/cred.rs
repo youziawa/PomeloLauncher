@@ -35,29 +35,58 @@ pub fn hydrate(account: &mut StoredAccount) {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct CredentialW {
+    flags: u32,
+    kind: u32,
+    target_name: *mut u16,
+    comment: *mut u16,
+    last_low: u32,
+    last_high: u32,
+    blob_size: u32,
+    blob: *mut u8,
+    persist: u32,
+    attribute_count: u32,
+    attributes: *mut std::ffi::c_void,
+    target_alias: *mut u16,
+    user_name: *mut u16,
+}
+
+#[cfg(windows)]
+const CRED_TYPE_GENERIC: u32 = 1;
+#[cfg(windows)]
+const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
+
+#[cfg(windows)]
+#[link(name = "advapi32")]
+extern "system" {
+    fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
+    fn CredReadW(target: *const u16, kind: u32, flags: u32, credential: *mut *mut CredentialW) -> i32;
+    fn CredFree(buffer: *mut std::ffi::c_void);
+}
+
+#[cfg(windows)]
 fn write_secret(target: &str, secret: &str) -> bool {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Security::Credentials::{
-        CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
-    };
     let mut name: Vec<u16> = std::ffi::OsStr::new(target).encode_wide().chain(std::iter::once(0)).collect();
     let mut blob = secret.as_bytes().to_vec();
     if blob.is_empty() {
         return false;
     }
-    let cred = CREDENTIALW {
-        Flags: 0,
-        Type: CRED_TYPE_GENERIC,
-        TargetName: name.as_mut_ptr(),
-        Comment: std::ptr::null_mut(),
-        LastWritten: windows_sys::Win32::Foundation::FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
-        CredentialBlobSize: blob.len() as u32,
-        CredentialBlob: blob.as_mut_ptr(),
-        Persist: CRED_PERSIST_LOCAL_MACHINE,
-        AttributeCount: 0,
-        Attributes: std::ptr::null_mut(),
-        TargetAlias: std::ptr::null_mut(),
-        UserName: std::ptr::null_mut(),
+    let cred = CredentialW {
+        flags: 0,
+        kind: CRED_TYPE_GENERIC,
+        target_name: name.as_mut_ptr(),
+        comment: std::ptr::null_mut(),
+        last_low: 0,
+        last_high: 0,
+        blob_size: blob.len() as u32,
+        blob: blob.as_mut_ptr(),
+        persist: CRED_PERSIST_LOCAL_MACHINE,
+        attribute_count: 0,
+        attributes: std::ptr::null_mut(),
+        target_alias: std::ptr::null_mut(),
+        user_name: std::ptr::null_mut(),
     };
     unsafe { CredWriteW(&cred, 0) != 0 }
 }
@@ -65,17 +94,16 @@ fn write_secret(target: &str, secret: &str) -> bool {
 #[cfg(windows)]
 fn read_secret(target: &str) -> Option<String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
     let name: Vec<u16> = std::ffi::OsStr::new(target).encode_wide().chain(std::iter::once(0)).collect();
-    let mut out: *mut CREDENTIALW = std::ptr::null_mut();
+    let mut out: *mut CredentialW = std::ptr::null_mut();
     let ok = unsafe { CredReadW(name.as_ptr(), CRED_TYPE_GENERIC, 0, &mut out) != 0 };
     if !ok || out.is_null() {
         return None;
     }
     let cred = unsafe { &*out };
-    let slice = unsafe { std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize) };
+    let slice = unsafe { std::slice::from_raw_parts(cred.blob, cred.blob_size as usize) };
     let text = String::from_utf8(slice.to_vec()).ok();
-    unsafe { CredFree(out as *const std::ffi::c_void) };
+    unsafe { CredFree(out.cast()) };
     text.filter(|s| !s.is_empty())
 }
 

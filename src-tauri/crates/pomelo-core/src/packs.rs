@@ -181,6 +181,19 @@ struct RawCurseFile {
 
 fn yes() -> bool { true }
 
+#[derive(Deserialize)]
+struct RawMulti {
+    #[serde(default)]
+    components: Vec<RawComponent>,
+}
+
+#[derive(Deserialize)]
+struct RawComponent {
+    uid: String,
+    #[serde(default)]
+    version: String,
+}
+
 pub fn parse_multi(json: &str) -> Result<MultiPack> {
     let raw: RawMulti = serde_json::from_str(json)?;
     let mut minecraft = String::new();

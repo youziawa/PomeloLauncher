@@ -85,6 +85,7 @@ export interface DownloadTask {
   source: 'BMCLAPI' | 'Mojang' | 'Modrinth' | 'CurseForge'
   error?: string
   instanceName?: string
+  receivedMB?: number
 }
 
 export interface LogLine { t: string; level: 'INFO' | 'WARN' | 'ERROR'; text: string }
