@@ -51,30 +51,22 @@ function Shell() {
   const activeDl = app.downloads.filter(d => d.status === 'downloading').length
 
   useEffect(() => {
-    const interesting = (e: DragEvent) => {
+    const textDrag = (e: DragEvent) => {
       const types = Array.from(e.dataTransfer?.types ?? [])
-      return types.some(t => t === 'text/plain' || t === 'text' || t === 'text/uri-list' || t === 'Files')
-    }
-    let depth = 0
-    const enter = (e: DragEvent) => {
-      if (!interesting(e)) return
-      depth += 1
-      setDragHot(true)
+      return types.some(t => t === 'text/plain' || t === 'text' || t === 'text/uri-list')
     }
     const over = (e: DragEvent) => {
-      if (!interesting(e)) return
+      if (!textDrag(e)) return
       e.preventDefault()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
       setDragHot(true)
     }
-    const leave = () => {
-      depth = Math.max(0, depth - 1)
-      if (depth === 0) setDragHot(false)
+    const leave = (e: DragEvent) => {
+      if (e.relatedTarget == null) setDragHot(false)
     }
     const drop = (e: DragEvent) => {
-      if (!interesting(e)) return
+      if (!textDrag(e) && !e.dataTransfer?.files?.length) return
       e.preventDefault()
-      depth = 0
       setDragHot(false)
       const transfer = e.dataTransfer
       const read = async () => {
@@ -92,12 +84,10 @@ function Shell() {
       }
       void read()
     }
-    window.addEventListener('dragenter', enter, true)
     window.addEventListener('dragover', over, true)
     window.addEventListener('dragleave', leave, true)
     window.addEventListener('drop', drop, true)
     return () => {
-      window.removeEventListener('dragenter', enter, true)
       window.removeEventListener('dragover', over, true)
       window.removeEventListener('dragleave', leave, true)
       window.removeEventListener('drop', drop, true)
