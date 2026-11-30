@@ -492,16 +492,72 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => {
     const backendLoader = loader.toLowerCase()
+    const isModded = loader !== 'Vanilla'
+    const verNote = loaderVersion ? ` ${loaderVersion}` : ''
+    const taskId = `real-create-${Date.now()}`
+
+    setModal(null)
+    if (isModded) {
+      setPage('downloads')
+      toast(`开始创建「${name}」，正在后台安装 ${loader}${verNote} 与游戏文件…`, 'info')
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: `${name}（准备 ${loader}${verNote}…）`,
+          kind: 'game',
+          sizeMB: 0,
+          progress: 2,
+          speedMBs: 0,
+          status: 'downloading',
+          source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
+          instanceName: name,
+        },
+        ...ts.filter(t => t.id !== taskId),
+      ])
+    } else {
+      toast(`正在创建实例「${name}」…`, 'info')
+    }
+
     ;(async () => {
+      let off: (() => void) | undefined
       try {
+        if (isModded) {
+          const sample = { t: performance.now(), bytes: 0, speed: 0 }
+          off = await onInstallProgress(p => {
+            const now = performance.now()
+            const dt = (now - sample.t) / 1000
+            const got = p.bytes ?? 0
+            if (dt >= 0.4 && got >= sample.bytes) {
+              sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
+              sample.t = now
+              sample.bytes = got
+            }
+            setDownloads(ts => ts.map(t => t.id === taskId ? {
+              ...t,
+              progress: p.total ? Math.min(99, (p.current / p.total) * 100) : 2,
+              speedMBs: sample.speed,
+              receivedMB: got / (1024 * 1024),
+              name: `${name}（${p.message}）`,
+            } : t))
+          })
+        }
+
         const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation, withApi)
         const list = await listDesktopInstances()
         const mapped = list.map(mapDesktopInstance)
         setInstances(mapped)
         setCurrentId(created.id)
-        setModal(null)
-        setPage('instances')
-        const verNote = loaderVersion ? ` ${loaderVersion}` : ''
+        if (isModded) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? {
+            ...t,
+            progress: 100,
+            status: 'done',
+            speedMBs: 0,
+            name: `${name}（${loader}${verNote}）`,
+          } : t))
+        } else {
+          setPage('instances')
+        }
         const apiNote = withApi && (loader === 'Fabric' || loader === 'Quilt') ? (loader === 'Quilt' ? '，并附带 QSL' : '，并附带 Fabric API') : ''
         toast(
           loader === 'Vanilla'
@@ -510,10 +566,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           'success',
         )
       } catch (e) {
+        if (isModded) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? {
+            ...t,
+            status: 'error',
+            speedMBs: 0,
+            error: String(e),
+            name: `${name}（${loader}${verNote}）`,
+          } : t))
+        }
         toast(`创建失败：${e}`, 'danger')
+      } finally {
+        off?.()
       }
     })()
-  }, [settings.isolation, toast])
+  }, [settings.isolation, settings.source, toast])
 
   const importPack = useCallback(() => {
     toast('选择 .mrpack、CurseForge 或 MultiMC 整合包。导入会先装游戏，再补齐包里的文件。', 'info')

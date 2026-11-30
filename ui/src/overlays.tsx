@@ -113,6 +113,7 @@ export function NewInstanceModal() {
   const [buildState, setBuildState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const [loaderVer, setLoaderVer] = useState('')
   const [withApi, setWithApi] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
     let on = true
@@ -164,8 +165,8 @@ export function NewInstanceModal() {
 
   const loaderMeta = LOADERS.find(l => l.id === loader)!
   const needsBuild = loader !== 'Vanilla'
-  const canCreate = name.trim().length > 0 && !!ver && (!needsBuild || !!loaderVer) && buildState !== 'loading' && buildState !== 'error'
-  const actionLabel = loader === 'Vanilla' ? '创建实例' : '创建并安装'
+  const canCreate = !submitting && name.trim().length > 0 && !!ver && (!needsBuild || !!loaderVer) && buildState !== 'loading' && buildState !== 'error'
+  const actionLabel = submitting ? '创建中…' : loader === 'Vanilla' ? '创建实例' : '创建并安装'
 
   return (
     <Modal title="新建实例" onClose={app.closeModal} className="new-inst"
@@ -176,7 +177,11 @@ export function NewInstanceModal() {
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>取消</button>
         <button className="btn primary" disabled={!canCreate}
-          onClick={() => app.createInstance(name.trim(), ver, loader, needsBuild ? loaderVer : undefined, (loader === 'Fabric' || loader === 'Quilt') && withApi)}>
+          onClick={() => {
+            if (submitting) return
+            setSubmitting(true)
+            app.createInstance(name.trim(), ver, loader, needsBuild ? loaderVer : undefined, (loader === 'Fabric' || loader === 'Quilt') && withApi)
+          }}>
           {actionLabel}
         </button>
       </>}>

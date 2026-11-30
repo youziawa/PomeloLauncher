@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-12-01 01:38 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Neon)
+> 最后更新：2026-12-01 02:02 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Neon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -154,6 +154,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 | 2026-11-30 22:40 | Cursor(grok-4.7) | 桌面版不再自动挂上官方启动器目录，也不再显示占位游玩记录、颜色标签、假更新检查和欢迎向导里的演示授权 | tsc；MSVC release；双击同一 exe 时当前文件夹是 exe 旁的空 .minecraft | 游玩时长和收藏还没记，所以界面上不出现 |
 | 2026-12-01 00:40 | Antigravity(Gemini 4 Carbon) | 各级目录整理与清理：前端收拢至 `ui/` 并彻底删除浏览器假启动器（`mock.ts`/`simReducer`/假向导/`vite-plugin-singlefile`/非桌面分支）；删 `PRODUCT.md`、`.m0-data`（659MB）、`target-msvc` 及编译中间缓存（释放约 7GB）；`DESIGN.md` 移入 `docs/`，M0 报告与旧截图归档 `docs/archive/`；修复 `folders::tests` 并行临时目录竞争与无用 `dirs` 依赖警告 | `pnpm --dir ui typecheck`、`pnpm --dir ui build`、`cargo test --workspace` 45 项全过、MSVC release 重编（15.87MB，PE subsystem=2） | 继续推进 M1 剩余项与实机验证 |
 | 2026-12-01 01:38 | Antigravity(Gemini 4 Neon) | 完成 M1/M2 全阶段交付与安全审计：`pomelo-downloader` `.part` 覆盖修复+4段Range分片+自定义镜像+HTTP/SOCKS5代理；`.minecraft/versions/<id>/pomelo.json` 标准布局接轨HMCL/SJMCL与智能认领；`rules/crash/default.toml`（16规则）+禁用罪魁模组重跑+AI诊断摘要；90+模组中英词典、资源包`options.txt`/光影`iris.properties`、截图缩略图灯箱、实时`game-log`流、GC/JVM/窗口/直连、实例克隆改名校验修复与`.mrpack`/脱敏脚本导出、`AppConfig`导入导出与缓存清理；UI动效细节与Pomelo Garden一致打磨 | `pnpm --dir ui typecheck` 0错、`pnpm --dir ui build` 通过、`cargo test --workspace` 55 项全过（core 42+core_tests 10+downloader 3）、MSVC release `pomelo-launcher.exe` 编译通过（19.11 MB，PE subsystem=2）；已清理中间构建缓存 | 桌面UI端到端交互目视与 M3 联机/多语言扩展 |
+| 2026-12-01 02:02 | Antigravity(Gemini 4 Neon) | 修复「新建实例」无反馈/重复提交问题：`NewInstanceModal` 增加防连点锁与提交态按钮、`store.tsx::createInstance` 点击即关闭弹窗并用加载器安装时自动创建下载任务跳转下载页订阅 `onInstallProgress` 实时展示进度与速率 | `pnpm --dir ui typecheck`、`pnpm --dir ui build`、MSVC release `pomelo-launcher.exe` 重编（19.11 MB，PE subsystem=2） | 可视化启动实机测试新建实例流程 |
 
 ## 7. 归档
 
