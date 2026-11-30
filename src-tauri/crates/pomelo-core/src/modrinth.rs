@@ -33,6 +33,15 @@ pub struct ModrinthVersion {
     pub version_type: String,
     #[serde(rename = "date_published", default)]
     pub date_published: String,
+    #[serde(default)]
+    pub dependencies: Vec<ModDependency>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ModDependency {
+    pub project_id: String,
+    #[serde(default)]
+    pub dependency_type: String,
 }
 
 impl ModrinthVersion {
@@ -42,9 +51,9 @@ impl ModrinthVersion {
 }
 
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    crate::http_client(reqwest::Client::builder()
         .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(30)))
         .build()
         .map_err(PomeloError::Http)
 }
@@ -96,6 +105,44 @@ pub async fn latest_version(
     list.into_iter()
         .next()
         .ok_or_else(|| PomeloError::NotFound(format!("{} 没有兼容 {} 的版本", slug, game_version.unwrap_or("任意"))))
+}
+
+#[derive(Debug, Clone)]
+pub struct RequiredProject {
+    pub slug: String,
+    pub title: String,
+}
+
+/// 某个版本声明的 required 前置，换成可安装的项目 slug。
+pub async fn required_projects(version_id: &str) -> Result<Vec<RequiredProject>> {
+    let version = version_by_id(version_id).await?;
+    let ids: Vec<String> = version
+        .dependencies
+        .into_iter()
+        .filter(|d| d.dependency_type == "required" && !d.project_id.is_empty())
+        .map(|d| d.project_id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let packed = serde_json::to_string(&ids)?;
+    let resp = client()?
+        .get(format!("{MODRINTH_API}/projects"))
+        .query(&[("ids", packed)])
+        .send()
+        .await?
+        .error_for_status()?;
+    let projects: Vec<ProjectBrief> = resp.json().await?;
+    Ok(projects
+        .into_iter()
+        .map(|p| RequiredProject { slug: p.slug, title: p.title })
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct ProjectBrief {
+    slug: String,
+    title: String,
 }
 
 #[derive(Debug, Clone)]

@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod cred;
+
 //! PomeloLauncher 桌面外壳（Tauri 2）
 //!
 //! 业务逻辑全部在 `pomelo-core` / `pomelo-downloader`，本层只做薄封装与事件桥接：
@@ -39,6 +41,8 @@ struct InstallProgress {
     phase: String,
     current: usize,
     total: usize,
+    #[serde(default)]
+    bytes: u64,
     message: String,
 }
 
@@ -116,18 +120,36 @@ async fn create_instance(
     loader: String,
     loader_version: Option<String>,
     isolation: Option<String>,
+    with_api: Option<bool>,
 ) -> Result<Instance, String> {
     let store = store_of(&state);
     let mut inst = store
         .create(&name, &version, &loader, isolation.as_deref().unwrap_or("full"))
         .map_err(|e| e.to_string())?;
-    let want = loader_version.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    inst.loader_version = loader_version.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    if loader != "vanilla" {
+        materialize_loader(&app, &store, &mut inst, true).await?;
+    }
+    if with_api.unwrap_or(false) && (loader == "fabric" || loader == "quilt") {
+        let slug = if loader == "quilt" { "qsl" } else { "fabric-api" };
+        install_slug(&store, &inst, slug, &loader).await.map_err(|e| format!("实例已创建，但前置库下载失败：{e}"))?;
+    }
+    Ok(store.load(&inst.id).unwrap_or(inst))
+}
+
+async fn materialize_loader(
+    app: &tauri::AppHandle,
+    store: &InstanceStore,
+    inst: &mut Instance,
+    mirror: bool,
+) -> Result<(), String> {
+    let loader = inst.loader.clone();
+    let want = inst.loader_version.clone().filter(|s| !s.is_empty());
     if loader == "forge" || loader == "neoforge" {
-        inst.loader_version = want.map(|s| s.to_string());
-        store.save(&inst).map_err(|e| e.to_string())?;
-        install_with_loader(&app, &store, &inst.id, true).await?;
-        inst = store.load(&inst.id).map_err(|e| e.to_string())?;
-        return Ok(inst);
+        store.save(inst).map_err(|e| e.to_string())?;
+        install_with_loader(app, store, &inst.id, mirror).await?;
+        *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
+        return Ok(());
     }
     if loader == "fabric" || loader == "quilt" {
         let base = if loader == "quilt" {
@@ -135,13 +157,13 @@ async fn create_instance(
         } else {
             pomelo_core::loaders::FABRIC_META
         };
-        let (profile_id, profile) = pomelo_core::loaders::meta_profile(base, &version, want)
+        let (profile_id, profile) = pomelo_core::loaders::meta_profile(base, &inst.mc_version, want.as_deref())
             .await
             .map_err(|e| e.to_string())?;
         let dir = store.versions_dir().join(&profile_id);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(
-            dir.join(format!("{}.json", profile_id)),
+            dir.join(format!("{profile_id}.json")),
             serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
@@ -157,12 +179,29 @@ async fn create_instance(
             } else {
                 None
             }
-        }).or_else(|| want.map(|s| s.to_string()));
-        store.save(&inst).map_err(|e| e.to_string())?;
-        install_chain(&app, &store, &inst, true).await?;
-        inst = store.load(&inst.id).map_err(|e| e.to_string())?;
+        }).or_else(|| want);
+        store.save(inst).map_err(|e| e.to_string())?;
+        install_chain(app, store, inst, mirror).await?;
+        *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
+        return Ok(());
     }
-    Ok(inst)
+    install_chain(app, store, inst, mirror).await
+}
+
+async fn install_slug(store: &InstanceStore, inst: &Instance, slug: &str, loader: &str) -> Result<(), String> {
+    let version = pomelo_core::modrinth::latest_version(slug, Some(&inst.mc_version), Some(loader))
+        .await
+        .map_err(|e| e.to_string())?;
+    let file = version.primary_file().ok_or_else(|| format!("{slug} 没有可下载文件"))?;
+    let target = store.game_dir(&inst.id).join("mods").join(&file.filename);
+    let item = DownloadItem {
+        url: file.url.clone(),
+        target,
+        sha1: file.hashes.get("sha1").cloned(),
+        size: Some(file.size),
+    };
+    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -267,7 +306,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
     let launch_id = pomelo_core::instance::launch_id(inst);
     let _ = app.emit(
         "install-progress",
-        InstallProgress { phase: "resolve".into(), current: 0, total: 0, message: format!("解析版本 {}", launch_id) },
+        InstallProgress { phase: "resolve".into(), current: 0, total: 0, bytes: 0, message: format!("解析版本 {}", launch_id) },
     );
     let chain = pomelo_core::meta::load_version_chain(&store.versions_dir(), &launch_id, manifest_url)
         .await
@@ -338,12 +377,12 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
     let total = items.len();
     let _ = app.emit(
         "install-progress",
-        InstallProgress { phase: "download".into(), current: 0, total, message: format!("下载 {} 个文件", total) },
+        InstallProgress { phase: "download".into(), current: 0, total, bytes: 0, message: format!("下载 {} 个文件", total) },
     );
     let ah = app.clone();
     let ticks = Arc::new(AtomicUsize::new(0));
     let summary = Downloader::new(mirror, 8)
-        .download_all_with_progress(items, move |cur, total| {
+        .download_all_with_progress(items, move |cur, total, bytes| {
             let n = ticks.fetch_add(1, Ordering::SeqCst);
             if n % 20 == 0 || cur == total {
                 let _ = ah.emit(
@@ -352,7 +391,8 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
                         phase: "download".into(),
                         current: cur,
                         total,
-                        message: format!("下载中 {}/{}", cur, total),
+                        bytes,
+                        message: format!("下载中 {}/{} · {} MB", cur, total, bytes / 1_048_576),
                     },
                 );
             }
@@ -376,6 +416,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
             phase: "done".into(),
             current: summary.downloaded + summary.skipped,
             total: summary.total,
+            bytes: 0,
             message: format!("完成：新增 {}，跳过 {}，失败 {}", summary.downloaded, summary.skipped, summary.failed),
         },
     );
@@ -410,7 +451,7 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
     }
     let jar_path = store.instance_dir(&inst.id).join(format!("{}-{}-installer.jar", inst.loader, loader_version));
     let _ = app.emit("install-progress", InstallProgress {
-        phase: "download".into(), current: 0, total: 1,
+        phase: "download".into(), current: 0, total: 1, bytes: 0,
         message: format!("下载 {} {} 安装器", inst.loader, loader_version),
     });
     let mut last_err = String::from("安装器下载失败");
@@ -433,7 +474,7 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
     let game_dir = store.shared_dir();
     std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
     let _ = app.emit("install-progress", InstallProgress {
-        phase: "resolve".into(), current: 0, total: 1,
+        phase: "resolve".into(), current: 0, total: 1, bytes: 0,
         message: format!("运行 {} 官方安装器（Java {}）", inst.loader, java.major),
     });
     let jar_path2 = jar_path.clone();
@@ -737,6 +778,7 @@ async fn import_mrpack(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
             phase: "download".into(),
             current: i,
             total,
+            bytes: 0,
             message: format!("整合包文件 {}/{}", i + 1, total),
         });
         let item = DownloadItem {
@@ -759,6 +801,7 @@ async fn launch_instance(
     id: String,
     account_uuid: String,
     memory: u32,
+    preflight: Option<bool>,
 ) -> Result<u32, String> {
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -798,6 +841,21 @@ async fn launch_instance(
     };
     if !paths.client_jar.exists() {
         return Err(format!("客户端文件不存在，请先安装 {}", inst.mc_version));
+    }
+    if preflight.unwrap_or(true) {
+        if memory < 512 {
+            return Err("内存低于 512MB，请在实例设置里调高后再启动".into());
+        }
+        let required = resolved
+            .java_version
+            .as_ref()
+            .map(|j| j.major_version)
+            .unwrap_or_else(|| pomelo_core::java::required_java_major(&inst.mc_version));
+        if let Some(rt) = scan_java().into_iter().find(|j| j.path == java_path) {
+            if rt.major < required {
+                return Err(format!("这个版本需要 Java {required}，当前是 Java {}", rt.major));
+            }
+        }
     }
     for (_, art) in pomelo_core::meta::native_artifacts(&resolved, &env) {
         if let Some(rel) = art.path.clone() {
@@ -1074,6 +1132,11 @@ struct SaveInfo {
     modified_secs: u64,
 }
 
+struct ServerInfo {
+    name: String,
+    ip: String,
+}
+
 #[derive(Serialize)]
 struct InstanceContent {
     mods: Vec<ModInfo>,
@@ -1081,6 +1144,7 @@ struct InstanceContent {
     shaders: Vec<String>,
     saves: Vec<SaveInfo>,
     screenshots: Vec<String>,
+    servers: Vec<ServerInfo>,
 }
 
 #[tauri::command]
@@ -1104,6 +1168,10 @@ fn list_instance_content(state: State<AppState>, id: String) -> Result<InstanceC
                 l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg")
             })
             .collect(),
+        servers: pomelo_core::content::list_servers(&game)
+            .into_iter()
+            .map(|s| ServerInfo { name: s.name, ip: s.ip })
+            .collect(),
     })
 }
 
@@ -1120,6 +1188,68 @@ fn delete_mod(state: State<AppState>, id: String, name: String) -> Result<(), St
 #[tauri::command]
 fn delete_save(state: State<AppState>, id: String, folder: String) -> Result<(), String> {
     pomelo_core::content::delete_save(&state.store.game_dir(&id), &folder).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn backup_save(state: State<AppState>, id: String, folder: String) -> Result<String, String> {
+    let dest = pomelo_core::content::backup_save(
+        &state.store.instance_dir(&id),
+        &state.store.game_dir(&id),
+        &folder,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(dest.display().to_string())
+}
+
+#[tauri::command]
+fn add_game_server(state: State<AppState>, id: String, name: String, address: String) -> Result<(), String> {
+    let game = state.store.game_dir(&id);
+    let mut list = pomelo_core::content::list_servers(&game);
+    let address = address.trim().to_string();
+    if address.is_empty() {
+        return Err("地址不能为空".into());
+    }
+    list.push(pomelo_core::content::ServerEntry { name: name.trim().to_string(), ip: address });
+    pomelo_core::content::save_servers(&game, &list).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn remove_game_server(state: State<AppState>, id: String, address: String) -> Result<(), String> {
+    let game = state.store.game_dir(&id);
+    let list: Vec<_> = pomelo_core::content::list_servers(&game)
+        .into_iter()
+        .filter(|s| s.ip != address)
+        .collect();
+    pomelo_core::content::save_servers(&game, &list).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_net_direct(direct: bool) {
+    pomelo_downloader::set_direct(direct);
+    pomelo_core::set_direct(direct);
+}
+
+#[tauri::command]
+fn probe_game_server(address: String) -> Result<u64, String> {
+    let addr = parse_server_addr(&address)?;
+    let start = std::time::Instant::now();
+    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+        .map_err(|e| format!("连不上 {address}：{e}"))?;
+    Ok(start.elapsed().as_millis() as u64)
+}
+
+fn parse_server_addr(address: &str) -> Result<std::net::SocketAddr, String> {
+    use std::net::ToSocketAddrs;
+    let address = address.trim();
+    if let Ok(sock) = address.parse::<std::net::SocketAddr>() {
+        return Ok(sock);
+    }
+    let (host, port) = match address.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse::<u16>().unwrap()),
+        _ => (address, 25565),
+    };
+    let mut iter = (host, port).to_socket_addrs().map_err(|e| e.to_string())?;
+    iter.next().ok_or_else(|| format!("无法解析 {address}"))
 }
 
 #[tauri::command]
@@ -1188,6 +1318,11 @@ fn main() {
             install_curse_file,
             import_mrpack,
             delete_save,
+            backup_save,
+            add_game_server,
+            remove_game_server,
+            probe_game_server,
+            set_net_direct,
             launch_instance,
             list_accounts,
             add_offline_account,

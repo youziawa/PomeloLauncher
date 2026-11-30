@@ -16,5 +16,24 @@ pub mod loaders;
 pub mod meta;
 pub mod modrinth;
 pub mod mrpack;
+pub mod packs;
+pub mod runtime;
+pub mod yggdrasil;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static DIRECT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_direct(direct: bool) {
+    DIRECT.store(if direct { 1 } else { 0 }, Ordering::Relaxed);
+}
+
+pub fn http_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    if DIRECT.load(Ordering::Relaxed) == 1 {
+        builder.no_proxy()
+    } else {
+        builder
+    }
+}
 
 pub use error::{PomeloError, Result};

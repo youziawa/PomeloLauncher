@@ -148,9 +148,9 @@ pub async fn resolve_download(api_key: &str, mod_id: i64, file_id: i64) -> Resul
 }
 
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+    crate::http_client(reqwest::Client::builder()
         .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(30)))
         .build()
         .map_err(PomeloError::Http)
 }

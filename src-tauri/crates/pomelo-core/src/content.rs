@@ -133,6 +133,169 @@ pub fn delete_save(game_dir: &Path, folder: &str) -> std::io::Result<()> {
     fs::remove_dir_all(path)
 }
 
+/// 把存档目录复制到实例的 `backups/`，目录名带时间。
+pub fn backup_save(instance_dir: &Path, game_dir: &Path, folder: &str) -> std::io::Result<PathBuf> {
+    let name = safe_file_name(folder).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法存档名"))?;
+    let src = game_dir.join("saves").join(name);
+    if !src.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "存档不存在"));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let dest = instance_dir.join("backups").join(format!("{name}-{stamp}"));
+    copy_dir(&src, &dest)?;
+    Ok(dest)
+}
+
+fn copy_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dest.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEntry {
+    pub name: String,
+    pub ip: String,
+}
+
+pub fn list_servers(game_dir: &Path) -> Vec<ServerEntry> {
+    let path = game_dir.join("servers.dat");
+    let Ok(file) = fs::File::open(path) else { return Vec::new() };
+    let mut dec = flate2::read::GzDecoder::new(file);
+    let mut data = Vec::new();
+    if dec.read_to_end(&mut data).is_err() {
+        return Vec::new();
+    }
+    servers_from_nbt(&data).unwrap_or_default()
+}
+
+pub fn save_servers(game_dir: &Path, servers: &[ServerEntry]) -> std::io::Result<()> {
+    let raw = servers_to_nbt(servers);
+    let path = game_dir.join("servers.dat");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::File::create(path)?;
+    let mut enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    std::io::Write::write_all(&mut enc, &raw)?;
+    enc.finish()?;
+    Ok(())
+}
+
+pub fn servers_to_nbt(servers: &[ServerEntry]) -> Vec<u8> {
+    let mut buf = vec![10, 0, 0];
+    buf.push(9);
+    write_nbt_str(&mut buf, "servers");
+    buf.push(10);
+    buf.extend_from_slice(&(servers.len() as i32).to_be_bytes());
+    for server in servers {
+        write_string_tag(&mut buf, "name", &server.name);
+        write_string_tag(&mut buf, "ip", &server.ip);
+        buf.push(0);
+    }
+    buf.push(0);
+    buf
+}
+
+pub fn servers_from_nbt(data: &[u8]) -> Option<Vec<ServerEntry>> {
+    if data.first().copied() != Some(10) {
+        return None;
+    }
+    let mut i = 1usize;
+    let _ = read_string(data, &mut i)?;
+    find_server_list(data, &mut i)
+}
+
+fn find_server_list(data: &[u8], i: &mut usize) -> Option<Vec<ServerEntry>> {
+    loop {
+        if *i >= data.len() {
+            return None;
+        }
+        let tag = data[*i];
+        *i += 1;
+        if tag == 0 {
+            return None;
+        }
+        let name = read_string(data, i)?;
+        if tag == 9 && name == "servers" {
+            let elem = *data.get(*i)?;
+            *i += 1;
+            let n = read_i32(data, i)?;
+            if elem != 10 {
+                return None;
+            }
+            let mut out = Vec::new();
+            for _ in 0..n {
+                out.push(read_server_compound(data, i)?);
+            }
+            return Some(out);
+        }
+        if tag == 10 {
+            if let Some(found) = find_server_list(data, i) {
+                return Some(found);
+            }
+            continue;
+        }
+        skip_payload(tag, data, i)?;
+    }
+}
+
+fn read_server_compound(data: &[u8], i: &mut usize) -> Option<ServerEntry> {
+    let mut name = String::new();
+    let mut ip = String::new();
+    loop {
+        let tag = *data.get(*i)?;
+        *i += 1;
+        if tag == 0 {
+            break;
+        }
+        let key = read_string(data, i)?;
+        if tag == 8 {
+            let value = read_string(data, i)?;
+            if key == "name" {
+                name = value;
+            } else if key == "ip" {
+                ip = value;
+            }
+        } else if tag == 10 {
+            let _ = find_server_list(data, i);
+        } else {
+            skip_payload(tag, data, i)?;
+        }
+    }
+    if ip.is_empty() {
+        None
+    } else {
+        if name.is_empty() {
+            name = ip.clone();
+        }
+        Some(ServerEntry { name, ip })
+    }
+}
+
+fn write_nbt_str(buf: &mut Vec<u8>, s: &str) {
+    let bytes = s.as_bytes();
+    buf.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+fn write_string_tag(buf: &mut Vec<u8>, name: &str, value: &str) {
+    buf.push(8);
+    write_nbt_str(buf, name);
+    write_nbt_str(buf, value);
+}
+
 fn safe_file_name(name: &str) -> Option<&str> {
     let name = name.trim();
     if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
@@ -279,5 +442,17 @@ mod tests {
         assert!(delete_mod(&dir, "../keep.jar").is_err());
         assert!(mods.join("keep.jar").is_file());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn servers_dat_roundtrip() {
+        let raw = servers_to_nbt(&[
+            ServerEntry { name: "柚子".into(), ip: "mc.example:25565".into() },
+            ServerEntry { name: "本地".into(), ip: "127.0.0.1".into() },
+        ]);
+        let list = servers_from_nbt(&raw).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].name, "柚子");
+        assert_eq!(list[1].ip, "127.0.0.1");
     }
 }

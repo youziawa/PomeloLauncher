@@ -6,9 +6,9 @@ import {
   uid, nowTime, TagColor, LoaderType,
 } from './mock'
 import {
-  isDesktop, getSystemInfo, listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
+  isDesktop,   getSystemInfo, listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
-  installMod as installDesktopMod, installCurseFile, importMrpack, readLog as readDesktopLog, exportHelpPack,
+  installMod as installDesktopMod, installCurseFile, importMrpack, setNetDirect, readLog as readDesktopLog, exportHelpPack,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame, onInstallProgress, onGameExit,
   updateInstance as updateDesktopInstance, listVersions,
   createInstance as createDesktopInstance,
@@ -393,6 +393,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => { alive = false }
   }, [desktopEnv])
 
+  useEffect(() => {
+    if (!desktop) return
+    void setNetDirect(settings.proxy === 'direct').catch(() => { /* 旧核心没有这条命令时忽略 */ })
+  }, [desktop, settings.proxy])
+
   /* 游戏退出事件：非零退出码 → 真实崩溃诊断 */
   useEffect(() => {
     if (!desktop) return
@@ -447,7 +452,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setCurrentId(inst.id)
       setPage('home')
       setDetailId(null)
-      launchDesktopInstance(inst.id, acc.id, inst.memoryMB)
+      launchDesktopInstance(inst.id, acc.id, inst.memoryMB, settings.preflight)
         .then(pid => {
           setDLaunch({ instanceId: inst.id, pid, startedAt: Date.now() })
           toast('游戏已启动，正在加载资源…', 'success')
@@ -462,7 +467,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setPage('home')
     setDetailId(null)
     dispatch({ type: 'start', instanceId: instId, crashDemo: !!inst.crashDemo, now: Date.now() })
-  }, [currentId, instances, desktop, accounts, currentAccId, toast])
+  }, [currentId, instances, desktop, accounts, currentAccId, toast, settings.preflight])
 
   const stopLaunch = useCallback(() => {
     if (desktop) {

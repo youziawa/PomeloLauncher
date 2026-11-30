@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, LoaderChip, TagDot, Toggle, Empty, PingChip, PixelShot, Select, ResourceIcon } from '../ui'
-import { readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
+import { readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, backupSave, addGameServer, removeGameServer, probeGameServer, openInstanceDir, InstanceContent, DesktopModFile } from '../desktop'
 import { TAG_COLORS, TagColor, isolationLabel } from '../mock'
 
 export default function Instances() {
@@ -147,7 +147,7 @@ function Detail({ id }: { id: string }) {
         {tab === '资源包' && (app.desktop ? <RealNames id={id} kind="resourcepacks" title="资源包" empty="还没有资源包" /> : <PacksTab id={id} kind="resourcepacks" items={packs.resourcepacks} />)}
         {tab === '光影' && (app.desktop ? <RealNames id={id} kind="shaders" title="光影包" empty="还没有光影包" /> : <PacksTab id={id} kind="shaders" items={packs.shaders} />)}
         {tab === '存档' && (app.desktop ? <RealSaves id={id} /> : <SavesTab id={id} />)}
-        {tab === '服务器' && (app.desktop ? <DesktopSoon label="服务器管理" /> : <ServersTab id={id} />)}
+        {tab === '服务器' && (app.desktop ? <RealServers id={id} /> : <ServersTab id={id} />)}
         {tab === '截图' && (app.desktop ? <RealNames id={id} kind="screenshots" title="截图" empty="还没有截图" /> : <ShotsTab />)}
         {tab === '日志' && (app.desktop ? <RealLogs id={id} /> : <LogsTab id={id} />)}
         {tab === '设置' && <InstSettings id={id} />}
@@ -434,7 +434,56 @@ function RealSaves({ id }: { id: string }) {
                 <div className="mod-name"><span className="title">{s.name}</span></div>
                 <div className="mod-meta"><span>{s.folder}</span></div>
               </div>
+              <button className="iconbtn" onClick={() => backupSave(id, s.folder).then(path => app.toast(`已备份到 ${path}`, 'success')).catch(e => app.toast(String(e), 'danger'))} aria-label={`备份存档 ${s.name}`}><Icon name="copy" /></button>
               <button className="iconbtn danger" onClick={() => remove(s.folder, s.name)} aria-label={`删除存档 ${s.name}`}><Icon name="trash" /></button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function RealServers({ id }: { id: string }) {
+  const app = useApp()
+  const { data, err, reload } = useContent(id)
+  const [name, setName] = useState('')
+  const [address, setAddress] = useState('')
+  const [pings, setPings] = useState<Record<string, string>>({})
+  const servers = data?.servers ?? []
+  const add = () => {
+    addGameServer(id, name.trim() || address.trim(), address.trim())
+      .then(() => { setName(''); setAddress(''); reload() })
+      .catch(e => app.toast(String(e), 'danger'))
+  }
+  const probe = (ip: string) => {
+    setPings(p => ({ ...p, [ip]: '…' }))
+    probeGameServer(ip)
+      .then(ms => setPings(p => ({ ...p, [ip]: `${ms} ms` })))
+      .catch(() => setPings(p => ({ ...p, [ip]: '不通' })))
+  }
+  return (
+    <div>
+      <div className="toolbar">
+        <span className="muted small num">{servers.length} 个服务器 · 写在 servers.dat</span>
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />刷新</button>
+      </div>
+      <div className="card pad" style={{ marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input className="input" style={{ width: 160 }} placeholder="名称" value={name} onChange={e => setName(e.target.value)} />
+        <input className="input" style={{ width: 220 }} placeholder="地址，如 mc.example 或 host:25565" value={address} onChange={e => setAddress(e.target.value)} />
+        <button className="btn soft sm" disabled={!address.trim()} onClick={add}><Icon name="plus" size={13} />添加</button>
+      </div>
+      {err ? <div className="card pad muted small">{err}</div> : (
+        <div className="card list-card">
+          {servers.length === 0 ? <Empty icon="globe" title="还没有服务器" hint="添加后会写入这个实例的 servers.dat" /> : servers.map(s => (
+            <div key={s.ip + s.name} className="row">
+              <div className="grow">
+                <div className="mod-name"><span className="title">{s.name}</span></div>
+                <div className="mod-meta"><span className="mono">{s.ip}</span>{pings[s.ip] && <span> · {pings[s.ip]}</span>}</div>
+              </div>
+              <button className="btn ghost sm" onClick={() => probe(s.ip)}>测延迟</button>
+              <button className="iconbtn danger" onClick={() => removeGameServer(id, s.ip).then(reload).catch(e => app.toast(String(e), 'danger'))} aria-label={`删除 ${s.name}`}><Icon name="trash" /></button>
             </div>
           ))}
         </div>

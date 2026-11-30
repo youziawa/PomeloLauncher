@@ -52,6 +52,7 @@ export interface InstallProgress {
   phase: 'resolve' | 'download' | 'done'
   current: number
   total: number
+  bytes?: number
   message: string
 }
 
@@ -110,8 +111,14 @@ export const installCurseFile = (instanceId: string, modId: number, fileId: numb
   invoke<string>('install_curse_file', { instanceId, modId, fileId, category, apiKey })
 export const importMrpack = () => invoke<string>('import_mrpack')
 export const deleteSave = (id: string, folder: string) => invoke<void>('delete_save', { id, folder })
-export const launchInstance = (id: string, accountUuid: string, memory: number) =>
-  invoke<number>('launch_instance', { id, accountUuid, memory })
+export const backupSave = (id: string, folder: string) => invoke<string>('backup_save', { id, folder })
+export const addGameServer = (id: string, name: string, address: string) =>
+  invoke<void>('add_game_server', { id, name, address })
+export const removeGameServer = (id: string, address: string) =>
+  invoke<void>('remove_game_server', { id, address })
+export const setNetDirect = (direct: boolean) => invoke<void>('set_net_direct', { direct })
+export const launchInstance = (id: string, accountUuid: string, memory: number, preflight = true) =>
+  invoke<number>('launch_instance', { id, accountUuid, memory, preflight })
 export const stopGame = () => invoke<void>('stop_game')
 export const gameRunning = () => invoke<number | null>('game_running')
 export const readLog = (id: string, maxLines = 400) => invoke<string>('read_log', { id, maxLines })
@@ -166,6 +173,7 @@ export interface InstanceContent {
   shaders: string[]
   saves: DesktopSave[]
   screenshots: string[]
+  servers: { name: string; ip: string }[]
 }
 export const listInstanceContent = (id: string) => invoke<InstanceContent>('list_instance_content', { id })
 export const setModEnabled = (id: string, name: string, enabled: boolean) =>
