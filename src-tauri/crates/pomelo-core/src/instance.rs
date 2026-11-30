@@ -235,6 +235,52 @@ impl InstanceStore {
         }
     }
 
+    pub fn icon_path(&self, id: &str) -> PathBuf {
+        self.instance_dir(id).join("icon.png")
+    }
+
+    pub fn read_icon_data_url(&self, id: &str) -> Option<String> {
+        use base64::Engine as _;
+        if validate_instance_id(id).is_err() {
+            return None;
+        }
+        let path = self.icon_path(id);
+        let bytes = std::fs::read(&path).ok()?;
+        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "image/png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "image/jpeg"
+        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+            "image/webp"
+        } else {
+            "image/png"
+        };
+        Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
+    pub fn set_custom_icon(&self, id: &str, src: &Path) -> Result<()> {
+        validate_instance_id(id)?;
+        let meta = std::fs::metadata(src)?;
+        if meta.len() > 10 * 1024 * 1024 {
+            return Err(PomeloError::Verify("图标文件不能超过 10MB".into()));
+        }
+        let dst = self.icon_path(id);
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(src, dst)?;
+        Ok(())
+    }
+
+    pub fn clear_custom_icon(&self, id: &str) -> Result<()> {
+        validate_instance_id(id)?;
+        let path = self.icon_path(id);
+        if path.is_file() {
+            std::fs::remove_file(path)?;
+        }
+        Ok(())
+    }
+
     pub fn load(&self, id: &str) -> Result<Instance> {
         validate_instance_id(id)?;
         let modern = self.versions_dir().join(id).join("pomelo.json");
@@ -561,21 +607,92 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-/// 校验实例目录结构是否完整（供 UI 显示“已安装”）
+/// 校验实例目录结构是否完整（供 UI 显示“已安装”）。
+/// 注意：非原版实例必须拥有 `launch_version` 且对应加载器 JSON 存在，否则不能误判为已安装而回退原版。
 pub fn is_installed(store: &InstanceStore, inst: &Instance) -> bool {
-    let jar = store
+    let base_jar = store
         .versions_dir()
         .join(&inst.mc_version)
         .join(format!("{}.jar", inst.mc_version));
-    let json = store
+    let base_json = store
         .versions_dir()
         .join(&inst.mc_version)
         .join(format!("{}.json", inst.mc_version));
-    let base_ok = jar.exists() && json.exists();
-    match &inst.launch_version {
-        Some(lv) => base_ok && store.versions_dir().join(lv).join(format!("{}.json", lv)).exists(),
-        None => base_ok,
+    if inst.loader != "vanilla" {
+        let Some(lv) = inst.launch_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let lv_json = store.versions_dir().join(lv).join(format!("{lv}.json"));
+        let lv_jar = store.versions_dir().join(lv).join(format!("{lv}.jar"));
+        return lv_json.is_file() && (lv_jar.is_file() || (base_jar.is_file() && base_json.is_file()));
     }
+    let lv = launch_id(inst);
+    let lv_json = store.versions_dir().join(&lv).join(format!("{lv}.json"));
+    let lv_jar = store.versions_dir().join(&lv).join(format!("{lv}.jar"));
+    lv_json.is_file() && (lv_jar.is_file() || (base_jar.is_file() && base_json.is_file()))
+}
+
+/// 跨游戏目录复制或迁移实例（含游戏内容、`pomelo.json` 与关联版本文件）。
+pub fn migrate_instance(
+    src: &InstanceStore,
+    dst: &InstanceStore,
+    id: &str,
+    move_files: bool,
+) -> Result<Instance> {
+    let mut inst = src.load(id)?;
+    let new_id = dst.unique_id(&inst.name);
+    inst.id = new_id.clone();
+    inst.version_isolated_layout = true;
+    dst.save(&inst)?;
+    dst.ensure_layout(&inst)?;
+
+    // 复制游戏内容（跳过联接点）
+    if normalize_isolation(&inst.isolation) != "off" {
+        let src_game = src.game_dir_of(&src.load(id)?);
+        let dst_game = dst.game_dir_of(&inst);
+        for sub in ["mods", "saves", "resourcepacks", "shaderpacks", "config", "screenshots"] {
+            let s = src_game.join(sub);
+            let d = dst_game.join(sub);
+            if s.is_dir() && !is_reparse(&s) && !is_reparse(&d) {
+                let _ = copy_tree_skip_links(&s, &d);
+            }
+        }
+        for file in ["options.txt", "servers.dat", "optionsshaders.txt"] {
+            let f = src_game.join(file);
+            if f.is_file() {
+                let _ = std::fs::copy(&f, dst_game.join(file));
+            }
+        }
+    }
+    let icon = src.icon_path(id);
+    if icon.is_file() {
+        let _ = std::fs::copy(&icon, dst.icon_path(&new_id));
+    }
+
+    // 复制关联版本 json/jar（若目标目录尚无）
+    let lv = launch_id(&inst);
+    for ver in [lv.as_str(), inst.mc_version.as_str()] {
+        if validate_instance_id(ver).is_err() {
+            continue;
+        }
+        let sdir = src.versions_dir().join(ver);
+        let ddir = dst.versions_dir().join(ver);
+        let _ = std::fs::create_dir_all(&ddir);
+        for ext in ["json", "jar"] {
+            let sf = sdir.join(format!("{ver}.{ext}"));
+            let df = ddir.join(format!("{ver}.{ext}"));
+            if sf.is_file() && !df.exists() {
+                let _ = std::fs::copy(&sf, &df);
+            }
+        }
+    }
+
+    inst.installed = is_installed(dst, &inst);
+    dst.save(&inst)?;
+    if move_files {
+        let _ = src.delete_version(id);
+    }
+    Ok(inst)
 }
 
 /// 实例实际启动的版本 id
@@ -776,5 +893,41 @@ mod tests {
         assert!(store.delete_version(&keep.id).unwrap());
         assert!(!ver.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn modded_without_launch_version_is_not_installed_and_migration_copies_files() {
+        let (src, root_src) = temp_store("mig-src");
+        let (dst, root_dst) = temp_store("mig-dst");
+
+        let mut fab = src.create("模组服", "1.21.1", "fabric", "full").unwrap();
+        let vbase = src.versions_dir().join("1.21.1");
+        std::fs::create_dir_all(&vbase).unwrap();
+        std::fs::write(vbase.join("1.21.1.json"), b"{}").unwrap();
+        std::fs::write(vbase.join("1.21.1.jar"), b"jar").unwrap();
+        // 没有 launch_version 时，绝不能判为已安装
+        assert!(!is_installed(&src, &fab));
+
+        let flv = src.versions_dir().join("fabric-loader-0.16.9-1.21.1");
+        std::fs::create_dir_all(&flv).unwrap();
+        std::fs::write(flv.join("fabric-loader-0.16.9-1.21.1.json"), b"{}").unwrap();
+        fab.launch_version = Some("fabric-loader-0.16.9-1.21.1".into());
+        src.save(&fab).unwrap();
+        assert!(is_installed(&src, &fab));
+
+        let mod_file = src.game_dir(&fab.id).join("mods").join("sodium.jar");
+        std::fs::write(&mod_file, b"mod").unwrap();
+
+        let migrated = migrate_instance(&src, &dst, &fab.id, false).unwrap();
+        assert!(migrated.installed);
+        assert!(dst.game_dir(&migrated.id).join("mods").join("sodium.jar").is_file());
+        assert!(src.load(&fab.id).is_ok());
+
+        let moved = migrate_instance(&src, &dst, &fab.id, true).unwrap();
+        assert!(dst.game_dir(&moved.id).join("mods").join("sodium.jar").is_file());
+        assert!(src.load(&fab.id).is_err());
+
+        let _ = std::fs::remove_dir_all(&root_src);
+        let _ = std::fs::remove_dir_all(&root_dst);
     }
 }

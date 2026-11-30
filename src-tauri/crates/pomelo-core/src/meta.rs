@@ -33,6 +33,21 @@ pub struct VersionSummary {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct VersionPatch {
+    pub id: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(rename = "mainClass", default)]
+    pub main_class: Option<String>,
+    #[serde(default)]
+    pub libraries: Vec<Library>,
+    #[serde(default)]
+    pub arguments: Option<Arguments>,
+    #[serde(rename = "minecraftArguments", default)]
+    pub minecraft_arguments: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct VersionJson {
     pub id: String,
     #[serde(rename = "inheritsFrom", default)]
@@ -59,6 +74,8 @@ pub struct VersionJson {
     pub kind: Option<String>,
     #[serde(rename = "releaseTime", default)]
     pub release_time: Option<String>,
+    #[serde(default)]
+    pub patches: Vec<VersionPatch>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -118,13 +135,13 @@ pub fn artifact_of(lib: &Library) -> Option<Artifact> {
     if let Some(a) = lib.downloads.as_ref().and_then(|d| d.artifact.as_ref()) {
         return Some(a.clone());
     }
-    let base = lib.url.as_ref()?;
+    let base = lib.url.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
     let path = library_path(&lib.name)?;
     Some(Artifact {
         path: Some(path.clone()),
         sha1: lib.sha1.clone(),
         size: lib.size,
-        url: format!("{}{}", base.trim_end_matches('/'), format!("/{}", path)),
+        url: format!("{}/{}", base.trim_end_matches('/'), path),
     })
 }
 
@@ -283,23 +300,41 @@ pub fn resolve_chain(chain: &[VersionJson]) -> Result<ResolvedVersion> {
     let root = chain.last().unwrap();
     let main_class = chain
         .iter()
-        .find_map(|v| v.main_class.clone())
+        .find_map(|v| {
+            v.main_class
+                .clone()
+                .or_else(|| v.patches.iter().rev().find_map(|p| p.main_class.clone()))
+        })
         .ok_or_else(|| PomeloError::Launch(format!("版本 {} 缺少 mainClass", first.id)))?;
     let assets = chain.iter().find_map(|v| v.assets.clone()).unwrap_or_else(|| "legacy".into());
     let asset_index = chain.iter().find_map(|v| v.asset_index.clone());
     let downloads = chain.iter().find_map(|v| v.downloads.clone());
     let java_version = chain.iter().find_map(|v| v.java_version.clone());
     let logging = chain.iter().find_map(|v| v.logging.clone());
-    let minecraft_arguments = chain.iter().find_map(|v| v.minecraft_arguments.clone());
+    let minecraft_arguments = chain.iter().find_map(|v| {
+        v.minecraft_arguments
+            .clone()
+            .or_else(|| v.patches.iter().rev().find_map(|p| p.minecraft_arguments.clone()))
+    });
 
-    // 库：根版本在前，子版本覆盖同 group:artifact 的条目
+    // 库：根版本在前，子版本（及 HMCL patches）覆盖同 group:artifact[:classifier] 的条目
     let mut libs: Vec<Library> = Vec::new();
+    let mut push_lib = |lib: &Library| {
+        let key = library_key(&lib.name);
+        match libs.iter().position(|l| library_key(&l.name) == key) {
+            Some(pos) => libs[pos] = lib.clone(),
+            None => libs.push(lib.clone()),
+        }
+    };
     for v in chain.iter().rev() {
         for lib in &v.libraries {
-            let key = library_key(&lib.name);
-            match libs.iter().position(|l| library_key(&l.name) == key) {
-                Some(pos) => libs[pos] = lib.clone(),
-                None => libs.push(lib.clone()),
+            push_lib(lib);
+        }
+        if v.libraries.is_empty() && !v.patches.is_empty() {
+            for patch in &v.patches {
+                for lib in &patch.libraries {
+                    push_lib(lib);
+                }
             }
         }
     }
@@ -310,6 +345,13 @@ pub fn resolve_chain(chain: &[VersionJson]) -> Result<ResolvedVersion> {
         if let Some(a) = &v.arguments {
             arguments.game.extend(a.game.iter().cloned());
             arguments.jvm.extend(a.jvm.iter().cloned());
+        } else if !v.patches.is_empty() {
+            for patch in &v.patches {
+                if let Some(a) = &patch.arguments {
+                    arguments.game.extend(a.game.iter().cloned());
+                    arguments.jvm.extend(a.jvm.iter().cloned());
+                }
+            }
         }
     }
 
@@ -329,19 +371,33 @@ pub fn resolve_chain(chain: &[VersionJson]) -> Result<ResolvedVersion> {
     })
 }
 
-/// maven 坐标 key：group:artifact[:classifier]（用于去重；不同 classifier 是不同文件）
-pub fn library_key(name: &str) -> String {
-    let parts: Vec<&str> = name.split(':').collect();
-    match parts.len() {
-        n if n >= 4 => format!("{}:{}:{}", parts[0], parts[1], parts[3]),
-        n if n >= 2 => format!("{}:{}", parts[0], parts[1]),
-        _ => name.to_string(),
+/// 剥离 Maven 坐标末尾可选的 `@ext` 后缀，返回 `(坐标, 扩展名)`
+fn split_maven_ext(name: &str) -> (&str, &str) {
+    match name.rsplit_once('@') {
+        Some((coord, ext)) if !ext.is_empty() && !ext.contains(':') => (coord, ext),
+        _ => (name, "jar"),
     }
 }
 
-/// 取 maven 坐标的 classifier（第 4 段）
+/// maven 坐标 key：group:artifact[:classifier][@ext]（用于去重；不同 classifier/ext 是不同文件）
+pub fn library_key(name: &str) -> String {
+    let (coord, ext) = split_maven_ext(name);
+    let parts: Vec<&str> = coord.split(':').collect();
+    let base = match parts.len() {
+        n if n >= 4 => format!("{}:{}:{}", parts[0], parts[1], parts[3]),
+        n if n >= 2 => format!("{}:{}", parts[0], parts[1]),
+        _ => coord.to_string(),
+    };
+    if ext == "jar" {
+        base
+    } else {
+        format!("{base}@{ext}")
+    }
+}
+
+/// 取 maven 坐标的 classifier（第 4 段，不含 @ext）
 pub fn classifier_of(name: &str) -> Option<&str> {
-    name.split(':').nth(3)
+    split_maven_ext(name).0.split(':').nth(3)
 }
 
 /// 现代版本 JSON 的 natives 变体按架构后缀区分：natives-windows / -arm64 / -x86
@@ -370,9 +426,10 @@ pub fn library_usable(lib: &Library, env: &Env) -> bool {
     }
 }
 
-/// 从 maven 坐标推导 jar 相对路径
+/// 从 maven 坐标推导相对路径（支持 `@ext`，默认 `.jar`）
 pub fn library_path(name: &str) -> Option<String> {
-    let parts: Vec<&str> = name.split(':').collect();
+    let (coord, ext) = split_maven_ext(name);
+    let parts: Vec<&str> = coord.split(':').collect();
     if parts.len() < 3 {
         return None;
     }
@@ -381,13 +438,14 @@ pub fn library_path(name: &str) -> Option<String> {
     let version = parts[2];
     let classifier = parts.get(3).map(|s| format!("-{}", s)).unwrap_or_default();
     Some(format!(
-        "{}/{}/{}/{}-{}{}.jar",
+        "{}/{}/{}/{}-{}{}.{}",
         group.replace('.', "/"),
         artifact,
         version,
         artifact,
         version,
-        classifier
+        classifier,
+        ext
     ))
 }
 
@@ -467,6 +525,7 @@ pub async fn fetch_version_json(url: &str) -> Result<VersionJson> {
 }
 
 /// 拉取（或读取缓存）版本完整链：versions/<id>/<id>.json + inheritsFrom 父级。
+/// 本地已存在全部 JSON 时完全离线读取，不触发清单网络请求。
 pub async fn load_version_chain(
     versions_dir: &Path,
     version_id: &str,
@@ -474,14 +533,19 @@ pub async fn load_version_chain(
 ) -> Result<Vec<VersionJson>> {
     let mut chain = Vec::new();
     let mut current = version_id.to_string();
-    let manifest = fetch_manifest_fallback(&[manifest_url, OFFICIAL_MANIFEST]).await?;
+    let mut manifest: Option<VersionManifest> = None;
     loop {
         let dir = versions_dir.join(&current);
         let path = dir.join(format!("{}.json", current));
         let json: VersionJson = if path.exists() {
             serde_json::from_str(&std::fs::read_to_string(&path)?)?
         } else {
+            if manifest.is_none() {
+                manifest = Some(fetch_manifest_fallback(&[manifest_url, OFFICIAL_MANIFEST]).await?);
+            }
             let summary = manifest
+                .as_ref()
+                .unwrap()
                 .versions
                 .iter()
                 .find(|v| v.id == current)

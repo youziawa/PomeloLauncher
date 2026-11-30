@@ -1,16 +1,18 @@
 /* 实例页：多游戏目录 + 筛选排序列表 + 真实目录详情（模组/资源包/光影/存档/服务器/截图/日志/设置） */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store'
-import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, Modal, TagDot, PingChip } from '../ui'
+import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, Modal, TagDot, PingChip, invalidateInstanceIcon } from '../ui'
 import {
   readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, backupSave,
-  addGameServer, removeGameServer, probeGameServer, openInstanceDir, deleteInstance,
+  addGameServer, removeGameServer, probeGameServer, openInstanceSubdir, deleteInstance,
   listGameFolders, pickGameFolder, addGameFolder, removeGameFolder, selectGameFolder,
+  renameGameFolder, openGameFolder, rescanGameFolder, listLoaderVersions, migrateInstance,
+  pickInstanceIcon, clearInstanceIcon, createDesktopShortcut,
   detectOfficialFolder, listJava, pickAndInstallMods, checkModUpdates, updateInstanceMod,
   setResourcepacks, setActiveShader, readScreenshot, deleteScreenshot,
-  InstanceContent, DesktopModFile, DesktopResourcePack, GameFolderInfo, JavaInfo, ModUpdateInfo, VerifyReport,
+  InstanceContent, DesktopModFile, DesktopResourcePack, GameFolderInfo, JavaInfo, LoaderBuild, ModUpdateInfo, VerifyReport,
 } from '../desktop'
-import { Instance, TagColor, TAG_COLORS, formatPlayTime, isolationLabel } from '../types'
+import { Instance, LoaderType, TagColor, TAG_COLORS, formatPlayTime, isolationLabel } from '../types'
 
 export default function Instances() {
   const app = useApp()
@@ -86,9 +88,12 @@ function GameFolderRail({ onSwitched }: { onSwitched?: () => void }) {
   const [folders, setFolders] = useState<GameFolderInfo[]>([])
   const [draft, setDraft] = useState<string | null>(null)
   const [name, setName] = useState('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editName, setEditName] = useState('')
   const [switching, setSwitching] = useState<string | null>(null)
+  const [rescanning, setRescanning] = useState(false)
   const load = () => { listGameFolders().then(setFolders).catch(e => app.toast(String(e), 'danger')) }
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [app.instances.length])
   const useFolder = (id: string) => {
     if (folders.some(f => f.id === id && f.active) || switching) return
     setSwitching(id)
@@ -101,7 +106,7 @@ function GameFolderRail({ onSwitched }: { onSwitched?: () => void }) {
   const linkOfficial = () => {
     detectOfficialFolder()
       .then(path => {
-        if (!path) { app.toast('未在本机检测到官方 .minecraft 目录', 'info'); return }
+        if (!path) { app.toast('未在本机检测到新的官方 .minecraft 目录', 'info'); return }
         return addGameFolder(path, '官方 .minecraft')
           .then(async list => {
             setFolders(list)
@@ -112,22 +117,61 @@ function GameFolderRail({ onSwitched }: { onSwitched?: () => void }) {
       })
       .catch(e => app.toast(String(e), 'danger'))
   }
+  const rescan = () => {
+    setRescanning(true)
+    rescanGameFolder()
+      .then(async added => {
+        await app.reloadInstances()
+        load()
+        app.toast(added > 0 ? `新扫描并认领 ${added} 个版本/实例` : '目录已是最新，未发现未认领版本', added > 0 ? 'success' : 'info')
+      })
+      .catch(e => app.toast(String(e), 'danger'))
+      .finally(() => setRescanning(false))
+  }
+  const submitRename = (id: string) => {
+    const trimmed = editName.trim()
+    setEditingId(null)
+    if (!trimmed) return
+    renameGameFolder(id, trimmed)
+      .then(setFolders)
+      .catch(e => app.toast(String(e), 'danger'))
+  }
   return (
     <aside className="game-folders" aria-label="游戏文件夹">
       {folders.map(f => (
         <div key={f.id} className={`gf-item${f.active ? ' active' : ''}`}>
-          <button type="button" className="gf-main" onClick={() => useFolder(f.id)} aria-current={f.active ? 'true' : undefined}>
-            <Icon name="folder" size={16} />
-            <span className="gf-text">
-              <span className="gf-name">{f.name}</span>
-              <span className="gf-path" title={f.path}>{f.path}</span>
-            </span>
-          </button>
-          {!f.builtin && (
-            <button type="button" className="iconbtn" aria-label={`移除 ${f.name}`}
-              onClick={() => removeGameFolder(f.id).then(async list => { setFolders(list); await app.reloadInstances() }).catch(e => app.toast(String(e), 'danger'))}>
-              <Icon name="x" size={13} />
-            </button>
+          {editingId === f.id ? (
+            <form style={{ display: 'flex', gap: 4, flex: 1, padding: '4px 6px' }} onSubmit={e => { e.preventDefault(); submitRename(f.id) }}>
+              <input className="input" style={{ height: 28, fontSize: '0.8rem' }} value={editName} autoFocus
+                onChange={e => setEditName(e.target.value)} onBlur={() => submitRename(f.id)} />
+            </form>
+          ) : (
+            <>
+              <button type="button" className="gf-main" onClick={() => useFolder(f.id)} aria-current={f.active ? 'true' : undefined}>
+                <Icon name="folder" size={16} />
+                <span className="gf-text">
+                  <span className="gf-name" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.name}</span>
+                    <span className="chip outline num" style={{ fontSize: '0.68rem', padding: '0 5px', height: 17 }}>{f.instance_count}</span>
+                  </span>
+                  <span className="gf-path" title={f.path}>{f.path}</span>
+                </span>
+              </button>
+              <button type="button" className="iconbtn" title="在资源管理器中打开" aria-label={`打开 ${f.name}`}
+                onClick={e => { e.stopPropagation(); openGameFolder(f.id).catch(err => app.toast(String(err), 'danger')) }}>
+                <Icon name="external" size={12} />
+              </button>
+              <button type="button" className="iconbtn" title="重命名文件夹" aria-label={`重命名 ${f.name}`}
+                onClick={e => { e.stopPropagation(); setEditingId(f.id); setEditName(f.name) }}>
+                <Icon name="edit" size={12} />
+              </button>
+              {!f.builtin && (
+                <button type="button" className="iconbtn" title="从列表移除（不删文件）" aria-label={`移除 ${f.name}`}
+                  onClick={e => { e.stopPropagation(); removeGameFolder(f.id).then(async list => { setFolders(list); await app.reloadInstances() }).catch(err => app.toast(String(err), 'danger')) }}>
+                  <Icon name="x" size={13} />
+                </button>
+              )}
+            </>
           )}
         </div>
       ))}
@@ -156,18 +200,23 @@ function GameFolderRail({ onSwitched }: { onSwitched?: () => void }) {
       <button type="button" className="gf-add" onClick={linkOfficial} title="自动探测 %APPDATA%/.minecraft 或 ~/.minecraft">
         <Icon name="globe" size={14} />挂接官方 .minecraft
       </button>
+      <button type="button" className="gf-add" onClick={rescan} disabled={rescanning} title="重新扫描当前目录 versions/ 下新增或 HMCL/SJMCL 版本">
+        <Icon name="refresh" size={14} />{rescanning ? '扫描中…' : '扫描目录版本'}
+      </button>
     </aside>
   )
 }
 
-/* ---------------- 实例列表（收藏 / 标签筛选 / 排序） ---------------- */
+/* ---------------- 实例列表（收藏 / 标签 / 加载器筛选 / 排序） ---------------- */
 type FilterKey = 'all' | 'fav' | TagColor
+type LoaderFilter = 'all' | LoaderType
 type SortKey = 'default' | 'recent' | 'playtime' | 'name'
 
 function List() {
   const app = useApp()
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<FilterKey>('all')
+  const [loaderFilter, setLoaderFilter] = useState<LoaderFilter>('all')
   const [sort, setSort] = useState<SortKey>('default')
   const [listGen, setListGen] = useState(0)
 
@@ -175,6 +224,7 @@ function List() {
     const lq = q.trim().toLowerCase()
     const filtered = app.instances.filter(i => {
       if (lq && !i.name.toLowerCase().includes(lq) && !i.mcVersion.toLowerCase().includes(lq)) return false
+      if (loaderFilter !== 'all' && i.loader !== loaderFilter) return false
       if (filter === 'fav') return i.favorite
       if (filter !== 'all') return i.tag === filter
       return true
@@ -188,7 +238,7 @@ function List() {
       if (sort === 'playtime') return (b.playTimeSecs || 0) - (a.playTimeSecs || 0)
       return a.name.localeCompare(b.name)
     })
-  }, [app.instances, q, filter, sort])
+  }, [app.instances, q, filter, loaderFilter, sort])
 
   return (
     <div>
@@ -221,6 +271,14 @@ function List() {
                 ))}
               </div>
               <span className="grow" />
+              <Select ariaLabel="加载器筛选" width={118} value={loaderFilter} onChange={v => setLoaderFilter(v as LoaderFilter)} options={[
+                { value: 'all', label: '全部加载器' },
+                { value: 'Vanilla', label: '原版' },
+                { value: 'Fabric', label: 'Fabric' },
+                { value: 'Forge', label: 'Forge' },
+                { value: 'NeoForge', label: 'NeoForge' },
+                { value: 'Quilt', label: 'Quilt' },
+              ]} />
               <Select ariaLabel="排序方式" width={132} value={sort} onChange={v => setSort(v as SortKey)} options={[
                 { value: 'default', label: '收藏优先' },
                 { value: 'recent', label: '最近游玩' },
@@ -245,7 +303,7 @@ function List() {
                   <div key={i.id} className="card inst-tile" onClick={() => app.openDetail(i.id)} role="button" tabIndex={0}
                     onKeyDown={e => { if (e.key === 'Enter') app.openDetail(i.id) }}>
                     <div className="top">
-                      <InstanceIcon kind={i.icon} version={i.mcVersion} size="sm" />
+                      <InstanceIcon kind={i.icon} version={i.mcVersion} size="sm" instanceId={i.id} hasCustomIcon={i.hasCustomIcon} />
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                           <TagDot tag={i.tag} />
@@ -297,13 +355,28 @@ function Detail({ id }: { id: string }) {
   const app = useApp()
   const inst = app.instances.find(i => i.id === id)
   const [tab, setTab] = useState<Tab>('模组')
+  const [dirMenuOpen, setDirMenuOpen] = useState(false)
+  const dirMenuRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!dirMenuOpen) return
+    const h = (e: MouseEvent) => {
+      if (dirMenuRef.current && !dirMenuRef.current.contains(e.target as Node)) setDirMenuOpen(false)
+    }
+    window.addEventListener('mousedown', h)
+    return () => window.removeEventListener('mousedown', h)
+  }, [dirMenuOpen])
   if (!inst) return <Empty title="实例不存在" action={<button className="btn soft" onClick={() => app.openDetail(null)}>返回列表</button>} />
+
+  const openSub = (sub: string) => {
+    setDirMenuOpen(false)
+    openInstanceSubdir(id, sub).catch(e => app.toast(String(e), 'danger'))
+  }
 
   return (
     <div>
       <div className="detail-head">
         <button className="iconbtn" onClick={() => app.openDetail(null)} aria-label="返回实例列表"><Icon name="chevron-left" /></button>
-        <InstanceIcon kind={inst.icon} version={inst.mcVersion} size="sm" />
+        <InstanceIcon kind={inst.icon} version={inst.mcVersion} size="sm" instanceId={inst.id} hasCustomIcon={inst.hasCustomIcon} />
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <TagDot tag={inst.tag} />
@@ -319,9 +392,27 @@ function Detail({ id }: { id: string }) {
           </div>
         </div>
         <span className="spacer" />
-        <button className="btn ghost" onClick={() => {
-          openInstanceDir(id).catch(e => app.toast(String(e), 'danger'))
-        }}><Icon name="folder" />打开目录</button>
+        <div ref={dirMenuRef} style={{ position: 'relative' }}>
+          <button className="btn ghost" onClick={() => setDirMenuOpen(v => !v)}>
+            <Icon name="folder" />打开目录 <Icon name="chevron-down" size={14} />
+          </button>
+          {dirMenuOpen && (
+            <div className="select-menu" style={{ right: 0, left: 'auto', minWidth: 168, top: 'calc(100% + 4px)' }}>
+              {[
+                ['root', '游戏根目录'],
+                ['mods', '模组 (mods)'],
+                ['saves', '世界存档 (saves)'],
+                ['resourcepacks', '资源包 (resourcepacks)'],
+                ['shaderpacks', '光影包 (shaderpacks)'],
+                ['config', '配置 (config)'],
+                ['logs', '日志 (logs)'],
+                ['screenshots', '截图 (screenshots)'],
+              ].map(([key, label]) => (
+                <button key={key} type="button" className="select-opt" onClick={() => openSub(key)}>{label}</button>
+              ))}
+            </div>
+          )}
+        </div>
         {inst.installed === false && (
           <button className="btn primary" onClick={() => app.installGame(id)}><Icon name="download" />安装游戏文件</button>
         )}
@@ -335,7 +426,7 @@ function Detail({ id }: { id: string }) {
         ))}
       </div>
       <div style={{ paddingTop: 14 }}>
-        {tab === '模组' && <RealMods id={id} />}
+        {tab === '模组' && <RealMods id={id} inst={inst} onGoSettings={() => setTab('设置')} />}
         {tab === '资源包' && <RealResourcePacks id={id} />}
         {tab === '光影' && <RealShaders id={id} />}
         {tab === '存档' && <RealSaves id={id} />}
@@ -358,8 +449,8 @@ function useContent(id: string) {
   return { data, err, reload }
 }
 
-/* Tab 1: 模组（启停 / 批量启停 / 本地导入 / Modrinth SHA-1 检查更新） */
-function RealMods({ id }: { id: string }) {
+/* Tab 1: 模组（启停 / 元信息解析 / 兼容检查 / 批量启停 / 本地导入 / Modrinth SHA-1 检查更新） */
+function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGoSettings: () => void }) {
   const app = useApp()
   const { data, err, reload } = useContent(id)
   const [q, setQ] = useState('')
@@ -431,21 +522,44 @@ function RealMods({ id }: { id: string }) {
         </button>
         <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />刷新</button>
       </div>
+      {inst.loader === 'Vanilla' && allMods.length > 0 && (
+        <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent', marginBottom: 12, display: 'flex', alignItems: 'center', gap: 12 }}>
+          <Icon name="alert" size={18} />
+          <div className="grow small">
+            <b>当前实例为原版（Vanilla）</b>，放入 <span className="mono">mods/</span> 的模组不会被游戏加载。请在「设置」中为该实例安装 Fabric / Forge / NeoForge / Quilt 加载器。
+          </div>
+          <button className="btn primary sm" onClick={onGoSettings}>去安装加载器</button>
+        </div>
+      )}
       {err ? <div className="card pad muted small">{err}</div> : (
         <div className="card list-card">
           {mods.length === 0 ? (
             <Empty icon="package" title={q ? '没有匹配的模组' : '这个实例还没有模组'} hint="点击右上角「导入 .jar」，或到资源中心下载安装" />
           ) : mods.map(m => {
             const u = updates[m.name]
+            const instLoader = inst.loader.toLowerCase()
+            const modLoaders = m.loaders ?? []
+            const mismatch = inst.loader !== 'Vanilla' && modLoaders.length > 0 && !modLoaders.includes(instLoader)
             return (
               <div key={m.name} className={`row ${m.enabled ? '' : 'mod-off'}`}>
                 <Toggle checked={m.enabled} onChange={() => toggle(m)} label={`启用 ${m.name}`} />
-                <div className="grow">
+                <div className="grow" style={{ minWidth: 0 }}>
                   <div className="mod-name">
-                    <span className="title">{m.name.replace(/\.jar$/, '')}</span>
+                    <span className="title">{m.display_name || m.name.replace(/\.jar$/, '')}</span>
+                    {m.version && <span className="chip outline num">{m.version}</span>}
+                    {modLoaders.map(l => (
+                      <span key={l} className="chip">{l}</span>
+                    ))}
+                    {mismatch && <span className="chip accent">加载器不匹配</span>}
                     {u && <span className="chip accent">可更新至 {u.latest_version_number}</span>}
                   </div>
-                  <div className="mod-meta"><span className="num">{(m.bytes / 1024 / 1024).toFixed(2)} MB</span></div>
+                  <div className="mod-meta">
+                    <span className="num">{(m.bytes / 1024 / 1024).toFixed(2)} MB</span>
+                    {m.mod_id && <span className="mono">{m.mod_id}</span>}
+                    <span className="muted" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {m.description || m.name}
+                    </span>
+                  </div>
                 </div>
                 {u && (
                   <button className="btn soft sm" disabled={updatingName === m.name} onClick={() => applyUpdate(m, u)}>
@@ -820,6 +934,17 @@ function InstSettings({ id }: { id: string }) {
   const [cloneName, setCloneName] = useState('')
   const [cloneSaves, setCloneSaves] = useState(false)
   const [cloneOpen, setCloneOpen] = useState(false)
+  const [nextLoader, setNextLoader] = useState<LoaderType>(inst.loader)
+  const [loaderBuilds, setLoaderBuilds] = useState<LoaderBuild[]>([])
+  const [nextLoaderVer, setNextLoaderVer] = useState(inst.loaderVersion ?? '')
+  const [loadingBuilds, setLoadingBuilds] = useState(false)
+  const [withApi, setWithApi] = useState(false)
+  const [applyingLoader, setApplyingLoader] = useState(false)
+  const [migrateOpen, setMigrateOpen] = useState(false)
+  const [folders, setFolders] = useState<GameFolderInfo[]>([])
+  const [targetFolderId, setTargetFolderId] = useState('')
+  const [moveFiles, setMoveFiles] = useState(false)
+  const [migrating, setMigrating] = useState(false)
 
   useEffect(() => {
     setNameInput(inst.name)
@@ -827,7 +952,32 @@ function InstSettings({ id }: { id: string }) {
     setWinW(inst.windowWidth ? String(inst.windowWidth) : '')
     setWinH(inst.windowHeight ? String(inst.windowHeight) : '')
     setAutoServer(inst.autoServer ?? '')
-  }, [inst.id])
+    setNextLoader(inst.loader)
+    setNextLoaderVer(inst.loaderVersion ?? '')
+  }, [inst.id, inst.loader, inst.loaderVersion])
+
+  useEffect(() => {
+    if (nextLoader === 'Vanilla') {
+      setLoaderBuilds([])
+      setNextLoaderVer('')
+      return
+    }
+    let alive = true
+    setLoadingBuilds(true)
+    listLoaderVersions(inst.mcVersion, nextLoader.toLowerCase())
+      .then(list => {
+        if (!alive) return
+        setLoaderBuilds(list)
+        if (nextLoader === inst.loader && inst.loaderVersion && list.some(b => b.version === inst.loaderVersion)) {
+          setNextLoaderVer(inst.loaderVersion)
+        } else {
+          setNextLoaderVer((list.find(b => b.stable) ?? list[0])?.version ?? '')
+        }
+      })
+      .catch(() => { if (alive) setLoaderBuilds([]) })
+      .finally(() => { if (alive) setLoadingBuilds(false) })
+    return () => { alive = false }
+  }, [inst.mcVersion, nextLoader])
 
   useEffect(() => {
     listJava().then(setJavas).catch(() => {})
@@ -858,6 +1008,59 @@ function InstSettings({ id }: { id: string }) {
     if (!t) return
     setCloneOpen(false)
     app.cloneInstance(id, t, cloneSaves)
+  }
+  const applyLoader = () => {
+    if (applyingLoader) return
+    setApplyingLoader(true)
+    app.changeLoader(id, nextLoader, nextLoader === 'Vanilla' ? undefined : nextLoaderVer || undefined, withApi)
+      .catch(() => {})
+      .finally(() => setApplyingLoader(false))
+  }
+  const openMigrate = () => {
+    listGameFolders()
+      .then(list => {
+        const others = list.filter(f => !f.active)
+        setFolders(others)
+        setTargetFolderId(others[0]?.id ?? '')
+        setMoveFiles(false)
+        setMigrateOpen(true)
+      })
+      .catch(e => app.toast(String(e), 'danger'))
+  }
+  const doMigrate = () => {
+    if (!targetFolderId || migrating) return
+    setMigrating(true)
+    migrateInstance(id, targetFolderId, moveFiles)
+      .then(async res => {
+        setMigrateOpen(false)
+        await app.reloadInstances()
+        app.toast(moveFiles ? `已将「${res.name}」迁移到目标目录` : `已复制「${res.name}」到目标目录`, 'success')
+      })
+      .catch(e => app.toast(`迁移失败：${e}`, 'danger'))
+      .finally(() => setMigrating(false))
+  }
+  const pickIcon = () => {
+    pickInstanceIcon(id)
+      .then(async () => {
+        invalidateInstanceIcon(id)
+        await app.reloadInstances()
+        app.toast('已更新实例图标', 'success')
+      })
+      .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+  }
+  const resetIcon = () => {
+    clearInstanceIcon(id)
+      .then(async () => {
+        invalidateInstanceIcon(id)
+        await app.reloadInstances()
+        app.toast('已恢复默认方块图标', 'info')
+      })
+      .catch(e => app.toast(String(e), 'danger'))
+  }
+  const makeShortcut = () => {
+    createDesktopShortcut(id)
+      .then(path => app.toast(`已创建桌面快捷方式：${path}`, 'success'))
+      .catch(e => app.toast(String(e), 'danger'))
   }
 
   return (
@@ -954,7 +1157,43 @@ function InstSettings({ id }: { id: string }) {
 
       <div className="card pad settings-form" style={{ maxWidth: 680 }}>
         <div className="field">
-          <label>完整性检查、克隆与导出</label>
+          <label>模组加载器管理（安装 / 切换 / 升级 / 卸载）</label>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Select ariaLabel="选择加载器" width={145} value={nextLoader} onChange={v => setNextLoader(v as LoaderType)} options={[
+              { value: 'Vanilla', label: '原版（无加载器）' },
+              { value: 'Fabric', label: 'Fabric' },
+              { value: 'Quilt', label: 'Quilt' },
+              { value: 'Forge', label: 'Forge' },
+              { value: 'NeoForge', label: 'NeoForge' },
+            ]} />
+            {nextLoader !== 'Vanilla' && (
+              <Select ariaLabel="加载器版本" width={230} value={nextLoaderVer} onChange={setNextLoaderVer}
+                options={loadingBuilds
+                  ? [{ value: '', label: '正在获取版本…' }]
+                  : loaderBuilds.length === 0
+                    ? [{ value: '', label: `无可用 ${nextLoader} 版本` }]
+                    : loaderBuilds.slice(0, 80).map(b => ({
+                      value: b.version,
+                      label: `${b.version}${b.stable ? '（推荐）' : ''}`,
+                    }))} />
+            )}
+            <button className="btn primary sm" disabled={applyingLoader || loadingBuilds || (nextLoader !== 'Vanilla' && !nextLoaderVer)} onClick={applyLoader}>
+              <Icon name="layers" size={14} />{applyingLoader ? '正在配置…' : nextLoader === 'Vanilla' ? '还原为原版' : '安装 / 切换加载器'}
+            </button>
+          </div>
+          {(nextLoader === 'Fabric' || nextLoader === 'Quilt') && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: '0.84rem', cursor: 'pointer' }}>
+              <input type="checkbox" checked={withApi} onChange={e => setWithApi(e.target.checked)} style={{ accentColor: 'var(--primary)' }} />
+              <span>同时下载 {nextLoader === 'Quilt' ? 'QSL' : 'Fabric API'} 前置库</span>
+            </label>
+          )}
+          <span className="hint">当前：{inst.mcVersion} · {inst.loader}{inst.loaderVersion ? ` ${inst.loaderVersion}` : ''}。支持为原版实例直接追加加载器，或切换/升级已有加载器版本。</span>
+        </div>
+      </div>
+
+      <div className="card pad settings-form" style={{ maxWidth: 680 }}>
+        <div className="field">
+          <label>完整性检查、自定义图标、迁移与导出</label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button className="btn soft sm" disabled={checking} onClick={checkFiles}>
               <Icon name="shield" size={14} />{checking ? '校验中…' : '完整性检查'}
@@ -964,8 +1203,20 @@ function InstSettings({ id }: { id: string }) {
                 <Icon name="download" size={14} />一键补齐 {verifyRes.missing} 个缺失文件
               </button>
             )}
+            <button className="btn ghost sm" onClick={pickIcon}>
+              <Icon name="image" size={14} />自定义图标
+            </button>
+            {inst.hasCustomIcon && (
+              <button className="btn ghost sm" onClick={resetIcon}>恢复默认图标</button>
+            )}
             <button className="btn ghost sm" onClick={() => { setCloneName(`${inst.name} - 副本`); setCloneOpen(true) }}>
               <Icon name="copy" size={14} />复制实例
+            </button>
+            <button className="btn ghost sm" onClick={openMigrate}>
+              <Icon name="folder" size={14} />迁移到其他目录
+            </button>
+            <button className="btn ghost sm" onClick={makeShortcut}>
+              <Icon name="external" size={14} />创建桌面快捷方式
             </button>
             <button className="btn ghost sm" onClick={() => app.exportScript(id)}>
               <Icon name="terminal" size={14} />导出启动脚本
@@ -999,6 +1250,32 @@ function InstSettings({ id }: { id: string }) {
             <input type="checkbox" checked={cloneSaves} onChange={e => setCloneSaves(e.target.checked)} />
             <span>同时复制世界存档 (saves/)</span>
           </label>
+        </Modal>
+      )}
+
+      {migrateOpen && (
+        <Modal title={`跨目录迁移 · ${inst.name}`} onClose={() => setMigrateOpen(false)}
+          footer={<>
+            <button className="btn ghost" onClick={() => setMigrateOpen(false)}>取消</button>
+            <button className="btn primary" disabled={!targetFolderId || migrating} onClick={doMigrate}>
+              {migrating ? '正在处理…' : moveFiles ? '迁移实例' : '复制到目标目录'}
+            </button>
+          </>}>
+          {folders.length === 0 ? (
+            <p className="muted small">当前只有一个游戏文件夹，请先在实例列表左侧添加另一个游戏文件夹后再迁移。</p>
+          ) : (
+            <>
+              <div className="field">
+                <label>目标游戏文件夹</label>
+                <Select ariaLabel="目标游戏文件夹" width="100%" value={targetFolderId} onChange={setTargetFolderId}
+                  options={folders.map(f => ({ value: f.id, label: `${f.name}（${f.path}）` }))} />
+              </div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, cursor: 'pointer' }}>
+                <input type="checkbox" checked={moveFiles} onChange={e => setMoveFiles(e.target.checked)} />
+                <span>移动后删除源目录中的该实例（不勾选则为安全复制）</span>
+              </label>
+            </>
+          )}
         </Modal>
       )}
     </div>

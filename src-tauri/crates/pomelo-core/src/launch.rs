@@ -53,9 +53,10 @@ pub fn classpath_separator() -> char {
     }
 }
 
-/// 组装 classpath：规则允许的库 + 客户端 jar
+/// 组装 classpath：规则允许的库 + 客户端 jar（保持顺序并去重）
 pub fn build_classpath(version: &ResolvedVersion, env: &Env, paths: &LaunchPaths) -> String {
     let mut entries: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for lib in classpath_libraries(version, env) {
         let rel = lib
             .downloads
@@ -64,16 +65,20 @@ pub fn build_classpath(version: &ResolvedVersion, env: &Env, paths: &LaunchPaths
             .and_then(|a| a.path.clone())
             .or_else(|| library_path(&lib.name));
         if let Some(rel) = rel {
-            entries.push(
-                paths
-                    .libraries_dir
-                    .join(rel)
-                    .to_string_lossy()
-                    .replace('\\', "/"),
-            );
+            let entry = paths
+                .libraries_dir
+                .join(rel)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if seen.insert(entry.clone()) {
+                entries.push(entry);
+            }
         }
     }
-    entries.push(paths.client_jar.to_string_lossy().replace('\\', "/"));
+    let client = paths.client_jar.to_string_lossy().replace('\\', "/");
+    if seen.insert(client.clone()) {
+        entries.push(client);
+    }
     entries.join(&classpath_separator().to_string())
 }
 
@@ -189,19 +194,30 @@ pub fn build_arguments_with_server(
     server_override: Option<&str>,
 ) -> Result<Vec<String>> {
     let cp = build_classpath(version, env, paths);
+    let client_jar_name = paths
+        .client_jar
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("client.jar")
+        .to_string();
     let mut vars: HashMap<&str, String> = HashMap::new();
     vars.insert("natives_directory", paths.natives_dir.to_string_lossy().replace('\\', "/"));
     vars.insert("launcher_name", "PomeloLauncher".into());
     vars.insert("launcher_version", env!("CARGO_PKG_VERSION").into());
     vars.insert("classpath", cp);
+    vars.insert("classpath_separator", classpath_separator().to_string());
+    vars.insert("primary_jar_name", client_jar_name.clone());
     vars.insert("library_directory", paths.libraries_dir.to_string_lossy().replace('\\', "/"));
     vars.insert("version_name", version.id.clone());
     vars.insert("game_directory", paths.game_dir.to_string_lossy().replace('\\', "/"));
     vars.insert("assets_root", paths.assets_dir.to_string_lossy().replace('\\', "/"));
+    vars.insert("game_assets", paths.assets_dir.to_string_lossy().replace('\\', "/"));
     vars.insert("assets_index_name", version.assets.clone());
     vars.insert("auth_player_name", account.name.clone());
     vars.insert("auth_uuid", auth_uuid(session, &account.uuid));
     vars.insert("auth_access_token", account.access_token.clone());
+    vars.insert("auth_session", account.access_token.clone());
+    vars.insert("user_properties", "{}".into());
     vars.insert("clientid", String::new());
     vars.insert("auth_xuid", String::new());
     vars.insert("user_type", auth_user_type(session).into());
@@ -231,7 +247,21 @@ pub fn build_arguments_with_server(
             "${classpath}".into(),
         ];
     }
-    args.extend(jvm.iter().map(|s| substitute(s, &vars)));
+    let mut jvm_substituted: Vec<String> = jvm.iter().map(|s| substitute(s, &vars)).collect();
+    if version.main_class.contains("BootstrapLauncher") {
+        for arg in &mut jvm_substituted {
+            if let Some(list) = arg.strip_prefix("-DignoreList=") {
+                if !list.split(',').any(|item| item.trim() == client_jar_name) {
+                    if list.is_empty() {
+                        *arg = format!("-DignoreList={client_jar_name}");
+                    } else {
+                        *arg = format!("-DignoreList={list},{client_jar_name}");
+                    }
+                }
+            }
+        }
+    }
+    args.extend(jvm_substituted);
 
     args.push(version.main_class.clone());
 
@@ -380,5 +410,187 @@ mod tests {
         assert!(supports_quick_play("1.20.1"));
         assert!(supports_quick_play("26.3"));
         assert!(!supports_quick_play("1.19.4"));
+    }
+
+    #[test]
+    fn substitutes_classpath_separator_and_bootstrap_ignore_list() {
+        use crate::meta::{resolve_chain, Arguments, Library, VersionJson};
+        let vanilla = VersionJson {
+            id: "1.20.1".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            assets: Some("5".into()),
+            libraries: vec![Library { name: "com.mojang:brigadier:1.1.8".into(), ..Default::default() }],
+            arguments: Some(Arguments {
+                jvm: vec![Value::String("-cp".into()), Value::String("${classpath}".into())],
+                game: vec![Value::String("--version".into()), Value::String("${version_name}".into())],
+            }),
+            ..Default::default()
+        };
+        let forge = VersionJson {
+            id: "1.20.1-forge-47.3.0".into(),
+            inherits_from: Some("1.20.1".into()),
+            main_class: Some("cpw.mods.bootstraplauncher.BootstrapLauncher".into()),
+            libraries: vec![Library { name: "cpw.mods:bootstraplauncher:1.1.2".into(), ..Default::default() }],
+            arguments: Some(Arguments {
+                jvm: vec![
+                    Value::String("-DignoreList=bootstraplauncher,securejarhandler".into()),
+                    Value::String("-p".into()),
+                    Value::String("${library_directory}/a.jar${classpath_separator}${library_directory}/b.jar".into()),
+                ],
+                game: vec![Value::String("--fml.forgeVersion".into()), Value::String("47.3.0".into())],
+            }),
+            ..Default::default()
+        };
+        let resolved = resolve_chain(&[forge, vanilla]).unwrap();
+        let inst = Instance {
+            id: "forge-test".into(),
+            name: "ForgeTest".into(),
+            mc_version: "1.20.1".into(),
+            loader: "forge".into(),
+            loader_version: Some("47.3.0".into()),
+            created_at: "2026-12-01 00:00".into(),
+            memory_mb: 4096,
+            java_path: None,
+            installed: true,
+            last_played: None,
+            launch_version: Some("1.20.1-forge-47.3.0".into()),
+            isolation: "full".into(),
+            favorite: false,
+            tag: None,
+            play_time_secs: 0,
+            gc: None,
+            jvm_args: None,
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
+            auto_server: None,
+            version_isolated_layout: true,
+        };
+        let paths = LaunchPaths {
+            game_dir: PathBuf::from("/tmp/game"),
+            libraries_dir: PathBuf::from("/tmp/libs"),
+            assets_dir: PathBuf::from("/tmp/assets"),
+            natives_dir: PathBuf::from("/tmp/natives"),
+            client_jar: PathBuf::from("/tmp/versions/1.20.1/1.20.1.jar"),
+        };
+        let args = build_arguments(
+            &resolved,
+            &paths,
+            &inst,
+            &OfflineAccount::new("Tester"),
+            4096,
+            SessionKind::Offline,
+            &Env::current(),
+        )
+        .unwrap();
+        let joined = args.join(" ");
+        assert!(!joined.contains("${classpath_separator}"), "未替换 classpath_separator: {joined}");
+        assert!(joined.contains("-DignoreList=bootstraplauncher,securejarhandler,1.20.1.jar"));
+        assert!(joined.contains("cpw.mods.bootstraplauncher.BootstrapLauncher"));
+        assert!(joined.contains("--fml.forgeVersion 47.3.0"));
+    }
+
+    #[test]
+    fn fabric_and_legacy_forge_arguments_work() {
+        use crate::meta::{resolve_chain, Arguments, Library, VersionJson};
+        let vanilla_legacy = VersionJson {
+            id: "1.12.2".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            assets: Some("1.12".into()),
+            minecraft_arguments: Some("--username ${auth_player_name} --gameDir ${game_directory}".into()),
+            ..Default::default()
+        };
+        let forge_legacy = VersionJson {
+            id: "1.12.2-forge-14.23.5.2860".into(),
+            inherits_from: Some("1.12.2".into()),
+            main_class: Some("net.minecraft.launchwrapper.Launch".into()),
+            libraries: vec![Library { name: "net.minecraftforge:forge:1.12.2-14.23.5.2860".into(), ..Default::default() }],
+            minecraft_arguments: Some(
+                "--username ${auth_player_name} --gameDir ${game_directory} --tweakClass net.minecraftforge.fml.common.launcher.FMLTweaker".into(),
+            ),
+            ..Default::default()
+        };
+        let resolved = resolve_chain(&[forge_legacy, vanilla_legacy]).unwrap();
+        let inst = Instance {
+            id: "1.12.2-forge".into(),
+            name: "LegacyForge".into(),
+            mc_version: "1.12.2".into(),
+            loader: "forge".into(),
+            loader_version: Some("14.23.5.2860".into()),
+            created_at: "2026-12-01 00:00".into(),
+            memory_mb: 2048,
+            java_path: None,
+            installed: true,
+            last_played: None,
+            launch_version: Some("1.12.2-forge-14.23.5.2860".into()),
+            isolation: "full".into(),
+            favorite: false,
+            tag: None,
+            play_time_secs: 0,
+            gc: None,
+            jvm_args: None,
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
+            auto_server: None,
+            version_isolated_layout: true,
+        };
+        let paths = LaunchPaths {
+            game_dir: PathBuf::from("/tmp/1.12.2"),
+            libraries_dir: PathBuf::from("/tmp/libs"),
+            assets_dir: PathBuf::from("/tmp/assets"),
+            natives_dir: PathBuf::from("/tmp/natives"),
+            client_jar: PathBuf::from("/tmp/versions/1.12.2/1.12.2.jar"),
+        };
+        let args = build_arguments(
+            &resolved,
+            &paths,
+            &inst,
+            &OfflineAccount::new("Steve"),
+            2048,
+            SessionKind::Offline,
+            &Env::current(),
+        )
+        .unwrap();
+        let joined = args.join(" ");
+        assert!(joined.contains("net.minecraft.launchwrapper.Launch"));
+        assert!(joined.contains("--tweakClass net.minecraftforge.fml.common.launcher.FMLTweaker"));
+        assert!(!joined.contains("${"));
+
+        // Fabric
+        let vanilla_modern = VersionJson {
+            id: "1.21.4".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            assets: Some("19".into()),
+            arguments: Some(Arguments {
+                jvm: vec![Value::String("-cp".into()), Value::String("${classpath}".into())],
+                game: vec![Value::String("--gameDir".into()), Value::String("${game_directory}".into())],
+            }),
+            ..Default::default()
+        };
+        let fabric = VersionJson {
+            id: "fabric-loader-0.16.10-1.21.4".into(),
+            inherits_from: Some("1.21.4".into()),
+            main_class: Some("net.fabricmc.loader.impl.launch.knot.KnotClient".into()),
+            libraries: vec![Library { name: "net.fabricmc:fabric-loader:0.16.10".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let resolved_fab = resolve_chain(&[fabric, vanilla_modern]).unwrap();
+        let mut fab_inst = inst.clone();
+        fab_inst.loader = "fabric".into();
+        fab_inst.launch_version = Some("fabric-loader-0.16.10-1.21.4".into());
+        let fab_args = build_arguments(
+            &resolved_fab,
+            &paths,
+            &fab_inst,
+            &OfflineAccount::new("Steve"),
+            4096,
+            SessionKind::Offline,
+            &Env::current(),
+        )
+        .unwrap();
+        let fab_joined = fab_args.join(" ");
+        assert!(fab_joined.contains("net.fabricmc.loader.impl.launch.knot.KnotClient"));
+        assert!(fab_joined.contains("fabric-loader-0.16.10.jar"));
     }
 }

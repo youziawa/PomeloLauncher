@@ -31,6 +31,7 @@ export interface Instance {
   lastPlayed: string
   playTimeSecs: number
   modsCount: number
+  hasCustomIcon?: boolean
   memoryMB: number
   java: string
   javaPath?: string

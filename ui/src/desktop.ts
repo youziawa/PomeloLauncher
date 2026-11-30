@@ -64,6 +64,8 @@ export interface DesktopInstance {
   window_height?: number
   fullscreen?: boolean
   auto_server?: string
+  mods_count?: number
+  has_custom_icon?: boolean
 }
 
 export interface DesktopAccount {
@@ -147,6 +149,7 @@ export interface GameFolderInfo {
   path: string
   active: boolean
   builtin: boolean
+  instance_count: number
 }
 export const listGameFolders = () => invoke<GameFolderInfo[]>('list_game_folders')
 export const detectOfficialFolder = () => invoke<string | null>('detect_official_folder')
@@ -154,6 +157,9 @@ export const pickGameFolder = () => invoke<string>('pick_game_folder')
 export const addGameFolder = (path: string, name: string) => invoke<GameFolderInfo[]>('add_game_folder', { path, name })
 export const removeGameFolder = (id: string) => invoke<GameFolderInfo[]>('remove_game_folder', { id })
 export const selectGameFolder = (id: string) => invoke<GameFolderInfo[]>('select_game_folder', { id })
+export const renameGameFolder = (id: string, name: string) => invoke<GameFolderInfo[]>('rename_game_folder', { id, name })
+export const openGameFolder = (id: string) => invoke<void>('open_game_folder', { id })
+export const rescanGameFolder = () => invoke<number>('rescan_game_folder')
 
 export const listVersions = (limit = 30, kind = 'release') =>
   invoke<DesktopVersion[]>('list_versions', { limit, kind })
@@ -161,6 +167,14 @@ export const listLoaderVersions = (gameVersion: string, loader: string) =>
   invoke<LoaderBuild[]>('list_loader_versions', { gameVersion, loader })
 export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string, withApi?: boolean) =>
   invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation, withApi })
+export const changeInstanceLoader = (id: string, loader: string, loaderVersion?: string, withApi?: boolean) =>
+  invoke<DesktopInstance>('change_instance_loader', { id, loader, loaderVersion, withApi })
+export const migrateInstance = (id: string, targetFolderId: string, moveFiles: boolean) =>
+  invoke<DesktopInstance>('migrate_instance', { id, targetFolderId, moveFiles })
+export const pickInstanceIcon = (id: string) => invoke<string>('pick_instance_icon', { id })
+export const clearInstanceIcon = (id: string) => invoke<void>('clear_instance_icon', { id })
+export const readInstanceIcon = (id: string) => invoke<string | null>('read_instance_icon', { id })
+export const createDesktopShortcut = (id: string) => invoke<string>('create_desktop_shortcut', { id })
 export const updateInstance = (
   id: string,
   patch: {
@@ -276,11 +290,17 @@ export interface MsSession {
 export const msBrowserLogin = () => invoke<MsSession>('ms_browser_login')
 export const openDataDir = () => invoke<void>('open_data_dir')
 export const openInstanceDir = (id: string) => invoke<void>('open_instance_dir', { id })
+export const openInstanceSubdir = (id: string, subdir: string) => invoke<void>('open_instance_subdir', { id, subdir })
 
 export interface DesktopModFile {
   name: string
   enabled: boolean
   bytes: number
+  mod_id?: string
+  display_name?: string
+  version?: string
+  description?: string
+  loaders?: string[]
 }
 export interface DesktopResourcePack {
   name: string
@@ -341,6 +361,10 @@ export async function onGameExit(cb: (e: GameExitEvent) => void): Promise<() => 
 export async function onGameLog(cb: (e: GameLogEvent) => void): Promise<() => void> {
   const { listen } = await import('@tauri-apps/api/event')
   return listen<GameLogEvent>('game-log', e => cb(e.payload))
+}
+export async function onQuickLaunch(cb: (id: string) => void): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<string>('quick-launch', e => cb(e.payload))
 }
 
 /* 窗口控制 */

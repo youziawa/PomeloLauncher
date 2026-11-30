@@ -83,6 +83,7 @@ fn inherits_chain_merges_libraries_and_arguments() {
         kind: Some("release".into()),
         release_time: None,
         inherits_from: None,
+        patches: vec![],
     };
     let child = VersionJson {
         id: "fabric-loader-0.16.9-1.21.4".into(),
@@ -98,6 +99,7 @@ fn inherits_chain_merges_libraries_and_arguments() {
         logging: None,
         kind: None,
         release_time: None,
+        patches: vec![],
     };
 
     let resolved = resolve_chain(&[child, root]).unwrap();

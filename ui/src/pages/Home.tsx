@@ -78,7 +78,7 @@ export default function Home() {
         <section className="card hero-instance">
           <div className="hero-inst-top" ref={instWheelRef} title="滚动滚轮可快速切换实例">
             <div key={`${inst.id}-${instTick}`} className={`hero-inst-swap${instTick ? (instDir > 0 ? ' swap-next' : ' swap-prev') : ''}`}>
-              <InstanceIcon kind={inst.icon} version={inst.mcVersion} size="lg" />
+              <InstanceIcon kind={inst.icon} version={inst.mcVersion} size="lg" instanceId={inst.id} hasCustomIcon={inst.hasCustomIcon} />
               <div className="meta">
                 <div className="name" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <TagDot tag={inst.tag} />
@@ -190,7 +190,7 @@ export default function Home() {
             </div>
           ) : recent.map(i => (
             <button key={i.id} className="recent-card" onClick={() => app.setCurrentId(i.id)}>
-              <InstanceIcon kind={i.icon} version={i.mcVersion} size="sm" />
+              <InstanceIcon kind={i.icon} version={i.mcVersion} size="sm" instanceId={i.id} hasCustomIcon={i.hasCustomIcon} />
               <span className="recent-txt">
                 <span className="t">{i.name}</span><br />
                 <span className="s num">{i.lastPlayed ? `${i.mcVersion} · ${i.lastPlayed}` : i.mcVersion}</span>

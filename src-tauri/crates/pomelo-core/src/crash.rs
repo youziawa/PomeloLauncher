@@ -319,8 +319,8 @@ mod tests {
     fn diagnoses_mixin_and_extracts_culprit_mod() {
         let log = "[FATAL]: Mixin apply for mod sodium failed\nCaused by: MixinApplyError";
         let mods = vec![
-            ModFile { name: "fabric-api-0.100.0.jar".into(), enabled: true, bytes: 10 },
-            ModFile { name: "sodium-fabric-0.6.5.jar".into(), enabled: true, bytes: 10 },
+            ModFile { name: "fabric-api-0.100.0.jar".into(), enabled: true, bytes: 10, ..Default::default() },
+            ModFile { name: "sodium-fabric-0.6.5.jar".into(), enabled: true, bytes: 10, ..Default::default() },
         ];
         let d = diagnose(log, &mods, None);
         assert_eq!(d.rule_id, "mixin-conflict");

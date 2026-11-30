@@ -114,6 +114,30 @@ pub fn add(launcher_root: &Path, path: &Path, name: &str) -> Result<Vec<GameFold
     Ok(saved.folders)
 }
 
+pub fn rename(launcher_root: &Path, id: &str, new_name: &str) -> Result<Vec<GameFolder>> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() {
+        return Err(PomeloError::Verify("文件夹名称不能为空".into()));
+    }
+    let mut saved = read(launcher_root);
+    let slot = saved
+        .folders
+        .iter_mut()
+        .find(|f| f.id == id)
+        .ok_or_else(|| PomeloError::NotFound("没有这个游戏文件夹".into()))?;
+    slot.name = trimmed.chars().take(40).collect();
+    write(launcher_root, &saved)?;
+    Ok(saved.folders)
+}
+
+pub fn folder_instance_count(folder: &GameFolder) -> usize {
+    store_for(folder).list().len()
+}
+
+pub fn folder_shared_path(folder: &GameFolder) -> PathBuf {
+    store_for(folder).shared_dir()
+}
+
 pub fn remove(launcher_root: &Path, id: &str) -> Result<Vec<GameFolder>> {
     if id == CURRENT {
         return Err(PomeloError::Verify("当前文件夹不能从列表里移除".into()));
@@ -165,6 +189,25 @@ fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<Str
     if let Some(parent) = &vj.inherits_from {
         mc_version = parent.clone();
         launch_version = Some(id.to_string());
+    }
+
+    // 兼容 HMCL patches 数组格式（id: game / fabric / quilt / forge / neoforge）
+    for patch in &vj.patches {
+        match patch.id.as_str() {
+            "game" => {
+                if let Some(v) = &patch.version {
+                    mc_version = v.clone();
+                }
+            }
+            "fabric" | "quilt" | "forge" | "neoforge" => {
+                loader = patch.id.clone();
+                if let Some(v) = &patch.version {
+                    loader_version = Some(v.clone());
+                }
+                launch_version = Some(id.to_string());
+            }
+            _ => {}
+        }
     }
 
     for lib in &vj.libraries {
@@ -243,6 +286,36 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
         }
         let (mc_version, loader, loader_version, launch_version) = inspect_version(&store.versions_dir(), &name);
         let isolated = ver_dir.join("mods").is_dir() || ver_dir.join("saves").is_dir() || ver_dir.join("config").is_dir();
+
+        // 兼容 HMCL hmclversion.cfg 配置迁移
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct HmclCfg {
+            #[serde(default)]
+            uses_global: Option<bool>,
+            #[serde(default)]
+            game_dir_type: Option<u8>,
+            #[serde(default)]
+            max_memory: Option<u32>,
+            #[serde(default)]
+            java_dir: Option<String>,
+            #[serde(default)]
+            fullscreen: Option<bool>,
+            #[serde(default)]
+            width: Option<u32>,
+            #[serde(default)]
+            height: Option<u32>,
+            #[serde(default)]
+            server_ip: Option<String>,
+        }
+        let hmcl_cfg = std::fs::read_to_string(ver_dir.join("hmclversion.cfg"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<HmclCfg>(&s).ok());
+        let isolation = match hmcl_cfg.as_ref().and_then(|c| c.game_dir_type) {
+            Some(0) => "off".into(),
+            Some(1) => "full".into(),
+            _ => if isolated { "full".into() } else { "off".into() },
+        };
         let mut inst = Instance {
             id: name.clone(),
             name: name.clone(),
@@ -250,21 +323,28 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             loader,
             loader_version,
             created_at: "1970-01-01 00:00".into(),
-            memory_mb: 4096,
-            java_path: None,
+            memory_mb: hmcl_cfg
+                .as_ref()
+                .and_then(|c| if c.uses_global == Some(false) { c.max_memory } else { None })
+                .unwrap_or(4096)
+                .clamp(512, 32768),
+            java_path: hmcl_cfg
+                .as_ref()
+                .and_then(|c| if c.uses_global == Some(false) { c.java_dir.clone() } else { None })
+                .filter(|s| !s.trim().is_empty()),
             installed: false,
             last_played: None,
             launch_version,
-            isolation: if isolated { "full".into() } else { "off".into() },
+            isolation,
             favorite: false,
             tag: None,
             play_time_secs: 0,
             gc: None,
             jvm_args: None,
-            window_width: None,
-            window_height: None,
-            fullscreen: false,
-            auto_server: None,
+            window_width: hmcl_cfg.as_ref().and_then(|c| c.width).filter(|w| *w >= 320),
+            window_height: hmcl_cfg.as_ref().and_then(|c| c.height).filter(|h| *h >= 240),
+            fullscreen: hmcl_cfg.as_ref().and_then(|c| c.fullscreen).unwrap_or(false),
+            auto_server: hmcl_cfg.as_ref().and_then(|c| c.server_ip.clone()).filter(|s| !s.trim().is_empty()),
             version_isolated_layout: true,
         };
         inst.installed = is_installed(store, &inst);
@@ -486,6 +566,43 @@ mod tests {
         assert_eq!(store.list()[0].mc_version, "1.21.1");
         let saved = std::fs::read_to_string(root.join("game-folders.json")).unwrap();
         assert!(!saved.contains(r"\\?\"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopts_hmcl_patches_and_cfg_and_renames_folder() {
+        let root = temp("hmcl");
+        let shared = root.join("hmcl-mc");
+        let ver = shared.join("versions").join("1.20.1-Forge");
+        std::fs::create_dir_all(&ver).unwrap();
+        std::fs::write(
+            ver.join("1.20.1-Forge.json"),
+            r#"{"id":"1.20.1-Forge","patches":[{"id":"game","version":"1.20.1"},{"id":"forge","version":"47.3.0"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(ver.join("1.20.1-Forge.jar"), b"jar").unwrap();
+        std::fs::write(
+            ver.join("hmclversion.cfg"),
+            r#"{"usesGlobal":false,"gameDirType":1,"maxMemory":6144,"serverIp":"play.example.com"}"#,
+        )
+        .unwrap();
+        let store = InstanceStore::in_place(&shared);
+        assert_eq!(adopt_versions(&store), 1);
+        let inst = store.load("1.20.1-Forge").unwrap();
+        assert_eq!(inst.mc_version, "1.20.1");
+        assert_eq!(inst.loader, "forge");
+        assert_eq!(inst.loader_version.as_deref(), Some("47.3.0"));
+        assert_eq!(inst.isolation, "full");
+        assert_eq!(inst.memory_mb, 6144);
+        assert_eq!(inst.auto_server.as_deref(), Some("play.example.com"));
+        assert!(inst.installed);
+
+        let extra = root.join("extra-dir");
+        std::fs::create_dir_all(&extra).unwrap();
+        let folders = add(&root, &extra, "旧名字").unwrap();
+        let id = folders.iter().find(|f| f.name == "旧名字").unwrap().id.clone();
+        let renamed = rename(&root, &id, "新名字").unwrap();
+        assert!(renamed.iter().any(|f| f.id == id && f.name == "新名字"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

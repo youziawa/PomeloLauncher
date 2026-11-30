@@ -7,11 +7,16 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct ModFile {
     pub name: String,
     pub enabled: bool,
     pub bytes: u64,
+    pub mod_id: Option<String>,
+    pub display_name: Option<String>,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub loaders: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -65,9 +70,150 @@ pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
         } else {
             continue;
         };
-        out.push(ModFile { name, enabled, bytes: meta.len() });
+        let meta_info = inspect_mod_jar(&entry.path());
+        out.push(ModFile {
+            name,
+            enabled,
+            bytes: meta.len(),
+            mod_id: meta_info.mod_id,
+            display_name: meta_info.display_name,
+            version: meta_info.version,
+            description: meta_info.description,
+            loaders: meta_info.loaders,
+        });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+#[derive(Default)]
+pub struct JarModMeta {
+    pub mod_id: Option<String>,
+    pub display_name: Option<String>,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    pub loaders: Vec<String>,
+}
+
+fn clean_opt(s: Option<&str>) -> Option<String> {
+    let t = s?.trim();
+    if t.is_empty() || t.starts_with("${") {
+        None
+    } else {
+        Some(t.to_string())
+    }
+}
+
+fn read_zip_text(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Option<String> {
+    let mut file = archive.by_name(name).ok()?;
+    if file.size() > 2 * 1024 * 1024 {
+        return None;
+    }
+    let mut s = String::new();
+    file.read_to_string(&mut s).ok()?;
+    Some(s)
+}
+
+fn manifest_impl_version(archive: &mut zip::ZipArchive<fs::File>) -> Option<String> {
+    let text = read_zip_text(archive, "META-INF/MANIFEST.MF")?;
+    for line in text.lines() {
+        if let Some(v) = line.strip_prefix("Implementation-Version:") {
+            if let Some(clean) = clean_opt(Some(v)) {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn parse_mods_toml(text: &str, default_loader: &str, out: &mut JarModMeta) {
+    if let Ok(val) = toml::from_str::<toml::Value>(text) {
+        if let Some(first) = val.get("mods").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+            out.mod_id = out.mod_id.clone().or_else(|| clean_opt(first.get("modId").and_then(|v| v.as_str())));
+            out.display_name = out
+                .display_name
+                .clone()
+                .or_else(|| clean_opt(first.get("displayName").and_then(|v| v.as_str())));
+            out.version = out.version.clone().or_else(|| clean_opt(first.get("version").and_then(|v| v.as_str())));
+            out.description = out
+                .description
+                .clone()
+                .or_else(|| clean_opt(first.get("description").and_then(|v| v.as_str())));
+        }
+    }
+    if !out.loaders.iter().any(|l| l == default_loader) {
+        out.loaders.push(default_loader.into());
+    }
+    if default_loader == "forge"
+        && text.contains("neoforge")
+        && !out.loaders.iter().any(|l| l == "neoforge")
+    {
+        out.loaders.push("neoforge".into());
+    }
+}
+
+/// 从模组 `.jar` 内提取真实的 Fabric/Quilt/Forge/NeoForge 元信息；损坏或缺失时静默降级。
+pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
+    let mut out = JarModMeta::default();
+    let Ok(file) = fs::File::open(path) else {
+        return out;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return out;
+    };
+
+    if let Some(text) = read_zip_text(&mut archive, "fabric.mod.json") {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            out.mod_id = clean_opt(v.get("id").and_then(|x| x.as_str()));
+            out.display_name = clean_opt(v.get("name").and_then(|x| x.as_str()));
+            out.version = clean_opt(v.get("version").and_then(|x| x.as_str()));
+            out.description = clean_opt(v.get("description").and_then(|x| x.as_str()));
+        }
+        out.loaders.push("fabric".into());
+    }
+    if let Some(text) = read_zip_text(&mut archive, "quilt.mod.json") {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            let ql = v.get("quilt_loader");
+            let meta = ql.and_then(|q| q.get("metadata"));
+            out.mod_id = out.mod_id.or_else(|| clean_opt(ql.and_then(|q| q.get("id")).and_then(|x| x.as_str())));
+            out.version = out.version.or_else(|| clean_opt(ql.and_then(|q| q.get("version")).and_then(|x| x.as_str())));
+            out.display_name = out
+                .display_name
+                .or_else(|| clean_opt(meta.and_then(|m| m.get("name")).and_then(|x| x.as_str())));
+            out.description = out
+                .description
+                .or_else(|| clean_opt(meta.and_then(|m| m.get("description")).and_then(|x| x.as_str())));
+        }
+        if !out.loaders.iter().any(|l| l == "quilt") {
+            out.loaders.push("quilt".into());
+        }
+    }
+    if let Some(text) = read_zip_text(&mut archive, "META-INF/neoforge.mods.toml") {
+        parse_mods_toml(&text, "neoforge", &mut out);
+    }
+    if let Some(text) = read_zip_text(&mut archive, "META-INF/mods.toml") {
+        parse_mods_toml(&text, "forge", &mut out);
+    }
+    if out.loaders.is_empty() {
+        if let Some(text) = read_zip_text(&mut archive, "mcmod.info") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let first = v
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .or_else(|| v.get("modList").and_then(|m| m.as_array()).and_then(|a| a.first()));
+                if let Some(m) = first {
+                    out.mod_id = clean_opt(m.get("modid").and_then(|x| x.as_str()));
+                    out.display_name = clean_opt(m.get("name").and_then(|x| x.as_str()));
+                    out.version = clean_opt(m.get("version").and_then(|x| x.as_str()));
+                    out.description = clean_opt(m.get("description").and_then(|x| x.as_str()));
+                }
+            }
+            out.loaders.push("forge".into());
+        }
+    }
+    if out.version.is_none() {
+        out.version = manifest_impl_version(&mut archive);
+    }
     out
 }
 
@@ -709,5 +855,55 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].name, "柚子");
         assert_eq!(list[1].ip, "127.0.0.1");
+    }
+
+    #[test]
+    fn inspects_fabric_and_forge_mod_jars() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("pomelo-mod-meta-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mods = dir.join("mods");
+        fs::create_dir_all(&mods).unwrap();
+
+        let write_jar = |fname: &str, entry: &str, body: &str| {
+            let f = fs::File::create(mods.join(fname)).unwrap();
+            let mut zip = zip::ZipWriter::new(f);
+            zip.start_file(entry, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+            zip.finish().unwrap();
+        };
+
+        write_jar(
+            "sodium.jar",
+            "fabric.mod.json",
+            r#"{"id":"sodium","name":"Sodium","version":"0.6.13","description":"Fast renderer"}"#,
+        );
+        write_jar(
+            "jei.jar",
+            "META-INF/mods.toml",
+            "[[mods]]\nmodId=\"jei\"\ndisplayName=\"Just Enough Items\"\nversion=\"15.2.0\"",
+        );
+        write_jar(
+            "neo.jar.disabled",
+            "META-INF/neoforge.mods.toml",
+            "[[mods]]\nmodId=\"mekanism\"\ndisplayName=\"Mekanism\"\nversion=\"10.7.0\"",
+        );
+
+        let listed = list_mods(&dir);
+        assert_eq!(listed.len(), 3);
+        let jei = listed.iter().find(|m| m.name == "jei.jar").unwrap();
+        assert_eq!(jei.display_name.as_deref(), Some("Just Enough Items"));
+        assert_eq!(jei.loaders, vec!["forge"]);
+
+        let neo = listed.iter().find(|m| m.name == "neo.jar").unwrap();
+        assert!(!neo.enabled);
+        assert_eq!(neo.mod_id.as_deref(), Some("mekanism"));
+        assert_eq!(neo.loaders, vec!["neoforge"]);
+
+        let sod = listed.iter().find(|m| m.name == "sodium.jar").unwrap();
+        assert_eq!(sod.version.as_deref(), Some("0.6.13"));
+        assert_eq!(sod.loaders, vec!["fabric"]);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

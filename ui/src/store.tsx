@@ -11,7 +11,7 @@ import {
   loadConfig, saveConfig, AppConfig,
   readLog as readDesktopLog, exportHelpPack, diagnoseCrash,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame,
-  onInstallProgress, onGameExit, onGameLog,
+  onInstallProgress, onGameExit, onGameLog, onQuickLaunch,
   updateInstance as updateDesktopInstance,
   renameInstance as renameDesktopInstance,
   cloneInstance as cloneDesktopInstance,
@@ -19,6 +19,7 @@ import {
   repairInstance as repairDesktopInstance,
   exportLaunchScript, exportMrpack, setModEnabled,
   createInstance as createDesktopInstance,
+  changeInstanceLoader,
   DesktopInstance, DesktopAccount, VerifyReport,
 } from './desktop'
 
@@ -144,6 +145,7 @@ interface Ctx {
   createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => void
   importPack: () => void
   installGame: (id: string) => void
+  changeLoader: (id: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => Promise<void>
   updateInstance: (id: string, patch: Partial<Instance>) => void
   renameInstance: (id: string, name: string) => Promise<void>
   cloneInstance: (id: string, name: string, includeSaves?: boolean) => Promise<void>
@@ -187,7 +189,8 @@ function mapDesktopInstance(d: DesktopInstance): Instance {
     icon,
     lastPlayed: d.last_played ?? '',
     playTimeSecs: d.play_time_secs ?? 0,
-    modsCount: 0,
+    modsCount: d.mods_count ?? 0,
+    hasCustomIcon: !!d.has_custom_icon,
     memoryMB: d.memory_mb,
     java: d.java_path ? `自定义 (${d.java_path.split(/[\\/]/).pop()})` : 'Java（自动匹配）',
     javaPath: d.java_path,
@@ -329,6 +332,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => { un?.() }
   }, [])
 
+  /* 桌面快捷方式 --launch <id> 直达启动 */
+  const startLaunchRef = useRef<(id?: string) => void>(() => {})
+  useEffect(() => {
+    let un: (() => void) | undefined
+    onQuickLaunch(id => {
+      if (id) {
+        setCurrentId(id)
+        startLaunchRef.current(id)
+      }
+    }).then(u => { un = u }).catch(() => {})
+    return () => { un?.() }
+  }, [])
+
   /* 游戏退出事件：更新时间统计 + 非零退出码走 Rust TOML 崩溃规则诊断 */
   useEffect(() => {
     let un: (() => void) | undefined
@@ -397,6 +413,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(e => toast(`启动失败：${e}`, 'danger'))
   }, [currentId, instances, accounts, currentAccId, toast, settings.preflight, settings.visibility])
+  startLaunchRef.current = startLaunch
 
   const stopLaunch = useCallback(() => {
     stopDesktopGame()
@@ -670,6 +687,68 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toasts, toast,
     modal, openModal: setModal, closeModal: () => setModal(null),
     installedIds, installResource, createInstance, importPack, installGame,
+    changeLoader: async (id, loader, loaderVersion, withApi) => {
+      const inst = instances.find(i => i.id === id)
+      const name = inst?.name ?? id
+      const backendLoader = loader.toLowerCase()
+      const isModded = loader !== 'Vanilla'
+      const verNote = loaderVersion ? ` ${loaderVersion}` : ''
+      const taskId = `real-loader-${id}-${Date.now()}`
+      if (isModded) {
+        setDownloads(ts => [
+          {
+            id: taskId,
+            name: `${name}（切换 ${loader}${verNote}…）`,
+            kind: 'game',
+            sizeMB: 0,
+            progress: 2,
+            speedMBs: 0,
+            status: 'downloading',
+            source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
+            instanceName: name,
+          },
+          ...ts.filter(t => t.id !== taskId),
+        ])
+      }
+      let off: (() => void) | undefined
+      try {
+        if (isModded) {
+          const sample = { t: performance.now(), bytes: 0, speed: 0 }
+          off = await onInstallProgress(p => {
+            const now = performance.now()
+            const dt = (now - sample.t) / 1000
+            const got = p.bytes ?? 0
+            if (dt >= 0.4 && got >= sample.bytes) {
+              sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
+              sample.t = now
+              sample.bytes = got
+            }
+            setDownloads(ts => ts.map(t => t.id === taskId ? {
+              ...t,
+              progress: p.total ? Math.min(99, (p.current / p.total) * 100) : 4,
+              speedMBs: sample.speed,
+              receivedMB: got / (1024 * 1024),
+              name: `${name}（${p.message}）`,
+            } : t))
+          })
+        }
+        const updated = await changeInstanceLoader(id, backendLoader, loaderVersion, withApi)
+        const mapped = mapDesktopInstance(updated)
+        setInstances(list => list.map(i => i.id === id ? mapped : i))
+        if (isModded) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: `${name}（${loader}${verNote}）` } : t))
+        }
+        toast(loader === 'Vanilla' ? `已切换为原版（${inst?.mcVersion ?? ''}）` : `已为「${name}」安装 ${loader}${verNote}`, 'success')
+      } catch (e) {
+        if (isModded) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+        }
+        toast(`切换加载器失败：${e}`, 'danger')
+        throw e
+      } finally {
+        off?.()
+      }
+    },
     dLaunch, crashReport, refreshAccounts, reloadInstances, dropInstance, liveLogs,
     updateInstance: (id, patch) => {
       updateDesktopInstance(id, {

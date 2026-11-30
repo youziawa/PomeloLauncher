@@ -7,7 +7,7 @@ import { blockForKind, blockForVersion } from './mcBlocks'
 import { ClassicFace, classicSkinUrl } from './officialSkins'
 import { fetchModrinthIcon, headUrl, skinUrl, preloadImage, isSkinRemoteDisabled, disableSkinRemote } from './net'
 import { useApp } from './store'
-import { mojangSkin, yggdrasilSkin } from './desktop'
+import { mojangSkin, readInstanceIcon, yggdrasilSkin } from './desktop'
 
 /* ---------------- 图标系统：手绘 SVG，统一 1.8 描边 ---------------- */
 const P: Record<string, React.ReactNode> = {
@@ -146,16 +146,47 @@ export function Empty({ icon = 'package', title, hint, action }: { icon?: string
   )
 }
 
-/* ---------------- 实例图标：官方方块材质 ---------------- */
-export function InstanceIcon({ kind, version, versionKind, size = 'md' }: {
+const iconCache = new Map<string, string>()
+
+export function invalidateInstanceIcon(id: string) {
+  iconCache.delete(id)
+}
+
+/* ---------------- 实例图标：自定义图标优先，否则官方方块材质 ---------------- */
+export function InstanceIcon({ kind, version, versionKind, size = 'md', instanceId, hasCustomIcon }: {
   kind: IconKind
   version?: string
   versionKind?: string
   size?: 'lg' | 'md' | 'sm' | 'xs'
+  instanceId?: string
+  hasCustomIcon?: boolean
 }) {
   const cls = size === 'md' ? 'inst-icon' : `inst-icon ${size}`
-  const src = version ? blockForVersion(version, versionKind) : blockForKind(kind)
-  return <div className={cls}><img className="mc-block" src={src} alt="" draggable={false} /></div>
+  const fallback = version ? blockForVersion(version, versionKind) : blockForKind(kind)
+  const [customSrc, setCustomSrc] = useState<string | null>(
+    hasCustomIcon && instanceId ? (iconCache.get(instanceId) ?? null) : null,
+  )
+  useEffect(() => {
+    if (!hasCustomIcon || !instanceId) {
+      setCustomSrc(null)
+      return
+    }
+    const hit = iconCache.get(instanceId)
+    if (hit) {
+      setCustomSrc(hit)
+      return
+    }
+    let alive = true
+    readInstanceIcon(instanceId)
+      .then(url => {
+        if (!alive || !url) return
+        iconCache.set(instanceId, url)
+        setCustomSrc(url)
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [hasCustomIcon, instanceId])
+  return <div className={cls}><img className="mc-block" src={customSrc || fallback} alt="" draggable={false} style={customSrc ? { borderRadius: 8, objectFit: 'cover' } : undefined} /></div>
 }
 
 /* ---------------- 3D 皮肤：skinview3d 真实渲染（官方皮肤优先，离线兜底） ---------------- */
