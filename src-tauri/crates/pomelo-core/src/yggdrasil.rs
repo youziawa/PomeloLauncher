@@ -231,6 +231,149 @@ pub async fn authenticate(api_root: &str, username: &str, password: &str) -> Res
     Ok(YggProfile { name, uuid: dashed_uuid(&id), access_token: token })
 }
 
+/// 把 API 根的响应预先交给 authlib-injector，好让它换上皮肤站的签名公钥和允许的材质域名。
+pub async fn prefetch_config(api_root: &str) -> Option<String> {
+    let root = api_root.trim().trim_end_matches('/');
+    let resp = client().ok()?.get(root).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    if !bytes.starts_with(b"{") || bytes.len() > 512 * 1024 {
+        return None;
+    }
+    Some(format!(
+        "-Dorg.to2mbn.authlibinjector.config.prefetched={}",
+        standard_b64(&bytes)
+    ))
+}
+
+#[derive(Debug, Clone)]
+pub struct YggSkin {
+    pub model: String,
+    pub data_url: String,
+}
+
+/// 从会话服务器读角色材质。没有皮肤时返回错误，调用方继续显示 Steve。
+pub async fn fetch_skin(api_root: &str, uuid: &str) -> Result<YggSkin> {
+    let root = api_root.trim().trim_end_matches('/');
+    let id = bare_uuid(uuid)?;
+    if !(root.starts_with("https://") || root.starts_with("http://")) {
+        return Err(PomeloError::Auth("皮肤站地址或角色 ID 不正确".into()));
+    }
+    skin_image(&format!("{root}/sessionserver/session/minecraft/profile/{id}")).await
+}
+
+/// 正版档案。`metadata.model == slim` 才是纤细手臂，没有这个字段就是粗手臂。
+pub async fn fetch_mojang_skin(uuid: &str) -> Result<YggSkin> {
+    let id = bare_uuid(uuid)?;
+    skin_image(&format!("https://sessionserver.mojang.com/session/minecraft/profile/{id}")).await
+}
+
+fn bare_uuid(uuid: &str) -> Result<String> {
+    let id: String = uuid.chars().filter(|c| *c != '-').collect();
+    if id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(id)
+    } else {
+        Err(PomeloError::Auth("角色 ID 不是 UUID".into()))
+    }
+}
+
+async fn skin_image(profile_url: &str) -> Result<YggSkin> {
+    let profile: serde_json::Value = client()?.get(profile_url).send().await?.error_for_status()?.json().await?;
+    let (texture_url, slim) = skin_from_profile(&profile).ok_or_else(|| PomeloError::NotFound("这个角色没有上传皮肤".into()))?;
+    if !(texture_url.starts_with("https://") || texture_url.starts_with("http://")) {
+        return Err(PomeloError::Verify("皮肤地址不是 http(s)".into()));
+    }
+    let png = client()?.get(&texture_url).send().await?.error_for_status()?.bytes().await?;
+    if png.len() < 16 || png.len() > 2 * 1024 * 1024 || !png.starts_with(b"\x89PNG") {
+        return Err(PomeloError::Verify("皮肤站没有返回 PNG".into()));
+    }
+    Ok(YggSkin {
+        model: if slim { "slim".into() } else { "default".into() },
+        data_url: format!("data:image/png;base64,{}", standard_b64(&png)),
+    })
+}
+
+fn skin_from_profile(profile: &serde_json::Value) -> Option<(String, bool)> {
+    let props = profile.get("properties")?.as_array()?;
+    let encoded = props.iter().find(|p| p.get("name").and_then(|n| n.as_str()) == Some("textures"))?;
+    let value = encoded.get("value").and_then(|v| v.as_str())?;
+    let json = standard_b64_decode(value)?;
+    let textures: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    let skin = textures.pointer("/textures/SKIN")?;
+    let url = skin.get("url").and_then(|v| v.as_str())?.to_string();
+    let slim = skin.pointer("/metadata/model").and_then(|v| v.as_str()) == Some("slim");
+    Some((url, slim))
+}
+
+fn standard_b64(data: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8) | data[i + 2] as u32;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push(TABLE[(n & 63) as usize] as char);
+        i += 3;
+    }
+    let rest = data.len() - i;
+    if rest == 1 {
+        let n = (data[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rest == 2 {
+        let n = ((data[i] as u32) << 16) | ((data[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+fn standard_b64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let n = ((val(bytes[i])? as u32) << 18)
+            | ((val(bytes[i + 1])? as u32) << 12)
+            | ((val(bytes[i + 2])? as u32) << 6)
+            | val(bytes[i + 3])? as u32;
+        out.push((n >> 16) as u8);
+        out.push((n >> 8) as u8);
+        out.push(n as u8);
+        i += 4;
+    }
+    let rest = bytes.len() - i;
+    if rest == 2 {
+        let n = ((val(bytes[i])? as u32) << 18) | ((val(bytes[i + 1])? as u32) << 12);
+        out.push((n >> 16) as u8);
+    } else if rest == 3 {
+        let n = ((val(bytes[i])? as u32) << 18) | ((val(bytes[i + 1])? as u32) << 12) | ((val(bytes[i + 2])? as u32) << 6);
+        out.push((n >> 16) as u8);
+        out.push((n >> 8) as u8);
+    } else if rest == 1 {
+        return None;
+    }
+    Some(out)
+}
+
 /// 下载 authlib-injector 官方发行包到数据目录。已有足够大的 jar 则直接复用。
 pub async fn ensure_agent(root: &Path) -> Result<PathBuf> {
     let dest = root.join("authlib-injector.jar");
@@ -283,6 +426,28 @@ mod tests {
         let raw = "请拖到启动器 authlib-injector:yggdrasil-server:https://skin.example.com/api/yggdrasil\n";
         assert_eq!(parse_dnd_payload(raw).unwrap(), "https://skin.example.com/api/yggdrasil");
         assert!(parse_dnd_payload("https://littleskin.cn/api/yggdrasil").is_err());
+    }
+
+    #[test]
+    fn reads_slim_skin_from_profile() {
+        let payload = r#"{"textures":{"SKIN":{"url":"https://example.com/a.png","metadata":{"model":"slim"}}}}"#;
+        let profile = serde_json::json!({
+            "properties": [{ "name": "textures", "value": standard_b64(payload.as_bytes()) }]
+        });
+        let (url, slim) = skin_from_profile(&profile).unwrap();
+        assert_eq!(url, "https://example.com/a.png");
+        assert!(slim);
+    }
+
+    #[test]
+    fn classic_skin_has_no_slim_flag() {
+        let payload = r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/abc"}}}"#;
+        let profile = serde_json::json!({
+            "properties": [{ "name": "textures", "value": standard_b64(payload.as_bytes()) }]
+        });
+        let (url, slim) = skin_from_profile(&profile).unwrap();
+        assert_eq!(url, "https://textures.minecraft.net/texture/abc");
+        assert!(!slim);
     }
 
     #[test]

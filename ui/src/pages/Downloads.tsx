@@ -1,8 +1,8 @@
-/* 下载管理器：多源任务 + 实时进度模拟 */
+/* 下载管理器：真实下载任务进度与状态 */
 import React from 'react'
 import { useApp } from '../store'
 import { Icon, Empty } from '../ui'
-import { DownloadTask } from '../mock'
+import { DownloadTask } from '../types'
 
 const KIND_ICON: Record<DownloadTask['kind'], string> = { game: 'gamepad', java: 'cpu', mod: 'package', pack: 'layers', asset: 'file' }
 
@@ -12,7 +12,6 @@ export default function Downloads() {
   const active = dls.filter(d => d.status === 'downloading')
   const done = dls.filter(d => d.status === 'done')
   const totalSpeed = active.reduce((s, d) => s + d.speedMBs, 0)
-  const hasPaused = dls.some(d => d.status === 'paused')
 
   return (
     <div>
@@ -25,13 +24,7 @@ export default function Downloads() {
         <div className="stat"><b className="num">{totalSpeed.toFixed(1)} MB/s</b><span>总速度</span></div>
         <div className="stat"><b className="num">{done.length}</b><span>已完成</span></div>
         <span className="grow" style={{ flex: 1 }} />
-        {!app.desktop && (
-          <>
-            <button className="btn ghost sm" onClick={app.pauseAll} disabled={active.length === 0}><Icon name="pause" size={14} />全部暂停</button>
-            <button className="btn ghost sm" onClick={app.resumeAll} disabled={!hasPaused}><Icon name="play" size={14} />全部继续</button>
-            <button className="btn quiet sm" onClick={app.clearDone} disabled={done.length === 0}><Icon name="trash" size={14} />清除已完成</button>
-          </>
-        )}
+        <button className="btn quiet sm" onClick={app.clearDone} disabled={done.length === 0}><Icon name="trash" size={14} />清除已完成</button>
       </div>
       <div className="card list-card">
         {dls.length === 0 ? (
@@ -46,26 +39,19 @@ export default function Downloads() {
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 420 }}>{d.name}</span>
                 <span className={`chip ${d.source === 'BMCLAPI' ? 'primary' : 'outline'}`}>{d.source}</span>
                 {d.instanceName && <span className="chip"><Icon name="grid" size={11} />{d.instanceName}</span>}
-                {d.status === 'paused' && <span className="chip">已暂停</span>}
                 {d.status === 'error' && <span className="chip danger">失败</span>}
               </div>
               {d.status === 'error' ? (
-                <div className="sub" style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: 3 }}>{d.error} · 将自动回退官方源，也可手动重试</div>
+                <div className="sub" style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: 3 }}>{d.error}</div>
               ) : (
                 <>
                   <div className="progress" style={{ marginTop: 6 }}><i style={{ width: `${d.progress}%` }} /></div>
                   <div className="nums">
-                    <span>{d.status === 'done' ? '已完成 · 校验通过' : d.status === 'paused' ? '已暂停' : `${d.speedMBs.toFixed(1)} MB/s`}</span>
-                    <span>{d.receivedMB != null ? `${d.receivedMB.toFixed(1)} MB 已下载 · ${Math.floor(d.progress)}%` : `${(d.sizeMB * d.progress / 100).toFixed(1)} / ${d.sizeMB.toFixed(1)} MB · ${Math.floor(d.progress)}%`}</span>
+                    <span>{d.status === 'done' ? '已完成 · 校验通过' : `${d.speedMBs.toFixed(1)} MB/s`}</span>
+                    <span>{d.receivedMB != null ? `${d.receivedMB.toFixed(1)} MB 已下载 · ${Math.floor(d.progress)}%` : `${Math.floor(d.progress)}%`}</span>
                   </div>
                 </>
               )}
-            </div>
-            <div className="ops">
-              {!d.id.startsWith('real-') && d.status === 'downloading' && <button className="iconbtn" onClick={() => app.dlOp(d.id, 'pause')} aria-label="暂停"><Icon name="pause" /></button>}
-              {!d.id.startsWith('real-') && d.status === 'paused' && <button className="iconbtn" onClick={() => app.dlOp(d.id, 'resume')} aria-label="继续"><Icon name="play" /></button>}
-              {!d.id.startsWith('real-') && d.status === 'error' && <button className="iconbtn" onClick={() => app.dlOp(d.id, 'retry')} aria-label="重试"><Icon name="refresh" /></button>}
-              {!d.id.startsWith('real-') && d.status !== 'done' && <button className="iconbtn danger" onClick={() => app.dlOp(d.id, 'cancel')} aria-label="取消"><Icon name="x" /></button>}
             </div>
           </div>
         ))}

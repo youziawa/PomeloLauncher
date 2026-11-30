@@ -195,3 +195,32 @@ impl From<SearchHit> for ModrinthHit {
         }
     }
 }
+
+/// 批量按本地模组 SHA1 检查 Modrinth 是否有新版可用（POST /v2/version_files/update）。
+pub async fn check_updates(
+    hashes: &[String],
+    game_version: &str,
+    loader: Option<&str>,
+) -> Result<HashMap<String, ModrinthVersion>> {
+    if hashes.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let loaders: Vec<&str> = loader
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("vanilla"))
+        .into_iter()
+        .collect();
+    let body = serde_json::json!({
+        "hashes": hashes,
+        "algorithm": "sha1",
+        "loaders": if loaders.is_empty() { vec!["fabric", "forge", "neoforge", "quilt"] } else { loaders },
+        "game_versions": [game_version],
+    });
+    let resp = client()?
+        .post(format!("{MODRINTH_API}/version_files/update"))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(resp.json().await?)
+}

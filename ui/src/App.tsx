@@ -1,4 +1,4 @@
-/* PomeloLauncher DEMO — 应用外壳：标题栏 / 边栏 / 路由 / 弹层 */
+/* PomeloLauncher — 桌面应用外壳：自定义标题栏 / 边栏 / 路由 / 弹层 */
 import React, { useEffect, useRef, useState } from 'react'
 import { AppProvider, useApp, Page } from './store'
 import { Icon, Logo, Modal, Toasts } from './ui'
@@ -8,8 +8,8 @@ import Resources from './pages/Resources'
 import Downloads from './pages/Downloads'
 import Accounts, { AddAccountModal } from './pages/Accounts'
 import Settings from './pages/Settings'
-import { Wizard, CrashModal, NewInstanceModal, InstallModal } from './overlays'
-import { isDesktop, previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
+import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal } from './overlays'
+import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
 
 const NAV: { key: Page; label: string; icon: string }[] = [
   { key: 'home', label: '首页', icon: 'home' },
@@ -20,7 +20,7 @@ const NAV: { key: Page; label: string; icon: string }[] = [
   { key: 'settings', label: '设置', icon: 'settings' },
 ]
 
-/* 演示壁纸：像素柚园（几何场景，subject-world） */
+/* 壁纸：像素柚园（几何场景） */
 const WALLPAPER = 'data:image/svg+xml,' + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" shape-rendering="crispEdges">
     <rect x="250" y="16" width="22" height="22" fill="#F2C14E"/>
@@ -45,7 +45,6 @@ function Shell() {
   const app = useApp()
   const appRef = useRef(app)
   appRef.current = app
-  const [maximized, setMaximized] = useState(false)
   const [dragHot, setDragHot] = useState(false)
   const [yggAsk, setYggAsk] = useState<YggPreview | null>(null)
   const activeDl = app.downloads.filter(d => d.status === 'downloading').length
@@ -100,23 +99,23 @@ function Shell() {
   }
 
   return (
-    <div className={`desktop${isDesktop() ? ' desktop-mode' : ''}`}>
-      <div className={`window${!isDesktop() && maximized ? ' maximized' : ''}`}>
+    <div className="desktop desktop-mode">
+      <div className="window">
         {/* 自定义标题栏 */}
         <div className="titlebar" data-tauri-drag-region
           onMouseDown={e => {
-            if (!isDesktop() || e.button !== 0) return
+            if (e.button !== 0) return
             const t = e.target as HTMLElement
             if (t.closest('.winbtns') || t.closest('button') || t.closest('a') || t.closest('input')) return
             void windowStartDragging()
           }}
-          onDoubleClick={() => { if (isDesktop()) void windowToggleMaximize() }}>
+          onDoubleClick={() => { void windowToggleMaximize() }}>
           <span className="logo" data-tauri-drag-region><Logo />PomeloLauncher</span>
           <span className="spacer" data-tauri-drag-region />
           <div className="winbtns">
-            <button className="winbtn" aria-label="最小化" onClick={() => isDesktop() ? void windowMinimize() : app.toast('演示模式：窗口不会真的最小化')}><Icon name="minimize" size={14} /></button>
-            <button className="winbtn" aria-label="最大化" onClick={() => isDesktop() ? void windowToggleMaximize() : setMaximized(v => !v)}><Icon name="maximize" size={14} /></button>
-            <button className="winbtn close" aria-label="关闭" onClick={() => isDesktop() ? void windowClose() : app.toast('演示模式：窗口不会真的关闭')}><Icon name="x" size={14} /></button>
+            <button className="winbtn" aria-label="最小化" onClick={() => void windowMinimize()}><Icon name="minimize" size={14} /></button>
+            <button className="winbtn" aria-label="最大化" onClick={() => void windowToggleMaximize()}><Icon name="maximize" size={14} /></button>
+            <button className="winbtn close" aria-label="关闭" onClick={() => void windowClose()}><Icon name="x" size={14} /></button>
           </div>
         </div>
 
@@ -158,34 +157,36 @@ function Shell() {
       {app.modal?.type === 'new-instance' && <NewInstanceModal />}
       {app.modal?.type === 'install' && <InstallModal res={app.modal.res} />}
       {app.modal?.type === 'crash' && <CrashModal />}
-      {app.wizardOpen && <Wizard />}
+      {app.modal?.type === 'export-pack' && <ExportPackModal inst={app.modal.inst} />}
       {dragHot && (
-        <div className="ygg-drop" aria-hidden>
-          <div>
-            <strong>松开以添加皮肤站</strong>
-            <p className="muted small">把仪表盘上的「拖到启动器」放在这个窗口里</p>
-          </div>
+        <div className="ygg-drop-overlay" aria-hidden>
+          <div className="ygg-drop-box">松开以添加外置登录认证服务器</div>
         </div>
       )}
       {yggAsk && (
-        <Modal title="添加认证服务器" onClose={() => setYggAsk(null)}
+        <Modal title="添加外置登录认证服务器" onClose={() => setYggAsk(null)}
           footer={<>
             <button className="btn ghost" onClick={() => setYggAsk(null)}>取消</button>
             <button className="btn primary" onClick={() => {
-              const ask = yggAsk
-              void rememberYggdrasilServer(ask.name, ask.url)
-                .then(() => {
-                  setYggAsk(null)
-                  app.openModal({ type: 'add-account', yggdrasil: ask.url })
-                  app.toast(`已记下「${ask.name}」。接着填写邮箱和密码。`, 'success')
-                })
-                .catch(e => app.toast(String(e), 'danger'))
-            }}>使用这个皮肤站</button>
+              const s = yggAsk
+              setYggAsk(null)
+              rememberYggdrasilServer(s.name, s.url)
+                .catch(() => {})
+                .finally(() => app.openModal({ type: 'add-account', yggdrasil: s.url }))
+            }}>确认并登录</button>
           </>}>
-          <p style={{ marginTop: 0 }}>要把 <b>{yggAsk.name}</b> 加进外置登录吗？</p>
-          <p className="mono small" style={{ wordBreak: 'break-all' }}>{yggAsk.url}</p>
-          {yggAsk.insecure && <p className="small" style={{ color: 'var(--danger)' }}>这个地址是明文 HTTP，密码会直接在网络上传输。</p>}
-          <p className="muted small">确认后仍要输入邮箱和密码。密码不会保存。</p>
+          <p className="small muted" style={{ marginBottom: 8 }}>请核对服务器名称与 API 地址，不要添加来历不明的认证服务器。</p>
+          <div className="field" style={{ marginBottom: 8 }}>
+            <label>名称</label>
+            <div>{yggAsk.name}</div>
+          </div>
+          <div className="field">
+            <label>Yggdrasil API 根</label>
+            <div className="mono small" style={{ wordBreak: 'break-all' }}>{yggAsk.url}</div>
+            {yggAsk.insecure && (
+              <span className="hint" style={{ color: 'var(--danger)' }}>该地址使用明文 HTTP，登录密码在传输中不加密。</span>
+            )}
+          </div>
         </Modal>
       )}
       <Toasts items={app.toasts} />
@@ -194,18 +195,6 @@ function Shell() {
 }
 
 export default function App() {
-  if (!isDesktop()) {
-    return (
-      <div className="desktop">
-        <div className="window" style={{ display: 'grid', placeItems: 'center', minHeight: 320, padding: 32 }}>
-          <div>
-            <h1 style={{ marginTop: 0 }}>PomeloLauncher</h1>
-            <p>请运行桌面版 <span className="mono">pomelo-launcher.exe</span>。浏览器里不能启动游戏，也不能下载。</p>
-          </div>
-        </div>
-      </div>
-    )
-  }
   return (
     <AppProvider>
       <Shell />

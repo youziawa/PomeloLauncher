@@ -284,13 +284,13 @@ async fn launch_instance(store: &InstanceStore, key: &str, name: &str, java: Opt
     }
 
     // natives 解压
-    for (_, art) in meta::native_artifacts(&resolved, &env) {
+    for (_, art, excludes) in meta::native_artifacts(&resolved, &env) {
         let rel = art.path.clone().context("natives 缺少路径")?;
-        extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &[])?;
+        extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &excludes)?;
     }
 
     let account = OfflineAccount::new(name);
-    let args = launch::build_arguments(&resolved, &paths, &inst, &account, memory, false, &env)?;
+    let args = launch::build_arguments(&resolved, &paths, &inst, &account, memory, launch::SessionKind::Offline, &env)?;
     println!("Java：{}", java_path.display());
     println!("命令：{} {}", java_path.display(), args.join(" "));
     if dry_run {

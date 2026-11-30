@@ -2,8 +2,8 @@
 import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, Empty, ResourceIcon } from '../ui'
-import { ResCategory, ResourceItem } from '../mock'
-import { isDesktop, searchCurseforge, searchModrinth } from '../desktop'
+import { ResCategory, ResourceItem } from '../types'
+import { searchCurseforge, searchModrinth } from '../desktop'
 
 const CATS: { key: 'all' | ResCategory; label: string; icon: string }[] = [
   { key: 'all', label: '全部', icon: 'grid' },
@@ -29,12 +29,10 @@ export default function Resources() {
   const [hits, setHits] = useState<ResourceItem[]>([])
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
-  const desktop = isDesktop()
   const current = app.instances.find(i => i.id === app.currentId)
   const key = app.settings.curseforgeKey.trim()
 
   useEffect(() => {
-    if (!desktop) return
     let on = true
     const timer = window.setTimeout(() => {
       setLoading(true)
@@ -52,7 +50,7 @@ export default function Resources() {
           .then(list => done(list.map(p => ({
             id: `cf-${p.id}`,
             name: p.name,
-            zhName: p.name,
+            zhName: p.zh_name || p.name,
             category: (p.category as ResCategory) || 'mod',
             desc: p.summary,
             downloads: formatCount(p.downloads),
@@ -69,7 +67,7 @@ export default function Resources() {
           .then(list => done(list.map(p => ({
             id: `mr-${p.slug}`,
             name: p.name,
-            zhName: p.name,
+            zhName: p.zh_name || p.name,
             category: (p.category as ResCategory) || 'mod',
             desc: p.summary,
             downloads: formatCount(p.downloads),
@@ -83,9 +81,7 @@ export default function Resources() {
       }
     }, 280)
     return () => { on = false; window.clearTimeout(timer) }
-  }, [source, desktop, key, q, cat, fitInstance, current?.mcVersion, current?.loader])
-
-  const list = hits
+  }, [source, key, q, cat, fitInstance, current?.mcVersion, current?.loader])
 
   return (
     <div>
@@ -100,7 +96,7 @@ export default function Resources() {
         <span className="spacer" />
         <span className="search-wrap">
           <Icon name="search" />
-          <input className="input" style={{ width: 260 }} placeholder="搜索：Sodium / JEI…" value={q} onChange={e => setQ(e.target.value)} />
+          <input className="input" style={{ width: 280 }} placeholder="搜索模组/光影（支持中文：钠、光影、机械动力）…" value={q} onChange={e => setQ(e.target.value)} />
         </span>
       </div>
       <div className="tabs" style={{ marginBottom: 14 }}>
@@ -115,21 +111,18 @@ export default function Resources() {
           </button>
         )}
       </div>
-      {!desktop && (
-        <div className="card"><Empty icon="globe" title="请使用桌面版" hint="资源搜索和下载只在桌面启动器里进行。" /></div>
-      )}
-      {desktop && loading && <p className="muted small">正在搜索{source === 'curseforge' ? ' CurseForge' : ' Modrinth'}…</p>}
-      {desktop && err && (
+      {loading && <p className="muted small">正在搜索{source === 'curseforge' ? ' CurseForge' : ' Modrinth'}…</p>}
+      {err && (
         <div className="card"><Empty icon="alert" title="搜索失败" hint={err} /></div>
       )}
-      {desktop && !err && list.length === 0 && !loading ? (
+      {!err && hits.length === 0 && !loading ? (
         <div className="card">
           <Empty icon="search" title={q ? `没有找到与「${q}」相关的资源` : '没有符合条件的资源'} hint="换个关键词，或关掉「仅当前实例」再搜"
             action={<button className="btn soft sm" onClick={() => { setQ(''); setCat('all'); setFitInstance(false) }}>清除筛选</button>} />
         </div>
-      ) : desktop && !err && (
+      ) : !err && (
         <div className="res-list">
-          {list.map(r => {
+          {hits.map(r => {
             const installed = app.installedIds.includes(r.id)
             return (
               <div key={r.id} className="card res-item">
@@ -147,7 +140,7 @@ export default function Resources() {
                 </div>
                 <div className="side">
                   {installed ? (
-                    <span className="chip success"><Icon name="check" size={12} />已加入队列</span>
+                    <span className="chip success"><Icon name="check" size={12} />已安装</span>
                   ) : (
                     <button className="btn soft sm" onClick={() => app.openModal({ type: 'install', res: r })}>
                       <Icon name="download" size={13} />安装
@@ -160,7 +153,7 @@ export default function Resources() {
         </div>
       )}
       <p className="muted small" style={{ marginTop: 14 }}>
-        搜索结果来自 Modrinth 和 CurseForge 官方接口。选好文件后再下载。整合包导入还没接上。
+        搜索结果来自 Modrinth 和 CurseForge。这里安装的是单个文件。整合包用实例页的「导入整合包」。
       </p>
     </div>
   )

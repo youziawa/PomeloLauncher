@@ -3,7 +3,7 @@
 use pomelo_core::auth::offline_uuid;
 use pomelo_core::instance::{is_installed, InstanceStore};
 use pomelo_core::java::{parse_java_version, required_java_major};
-use pomelo_core::launch::{build_arguments, build_classpath, LaunchPaths};
+use pomelo_core::launch::{build_arguments, build_classpath, LaunchPaths, SessionKind};
 use pomelo_core::meta::{
     classpath_libraries, library_key, library_path, resolve_chain, rules_allow, Arguments, Artifact, Env, Library,
     OsRule, ResolvedVersion, Rule, VersionJson,
@@ -141,6 +141,7 @@ fn fixture_resolved() -> ResolvedVersion {
                 json!("--assetsDir"), json!("${assets_root}"),
                 json!("--assetIndex"), json!("${assets_index_name}"),
                 json!("--version"), json!("${version_name}"),
+                json!("--userType"), json!("${user_type}"),
             ],
             jvm: vec![json!("-Djava.library.path=${natives_directory}"), json!("-cp"), json!("${classpath}")],
         },
@@ -162,18 +163,26 @@ fn launch_arguments_substitution() {
         natives_dir: PathBuf::from("D:/data/instances/i1/.minecraft/versions/1.21.4/natives"),
         client_jar: PathBuf::from("D:/data/instances/i1/.minecraft/versions/1.21.4/1.21.4.jar"),
     };
-    let inst = pomelo_core::instance::Instance {
+    let mut inst = pomelo_core::instance::Instance {
         id: "i1".into(), name: "测试".into(), mc_version: "1.21.4".into(), loader: "vanilla".into(),
         loader_version: None, created_at: "2026-01-01T00:00:00Z".into(), memory_mb: 2048,
         java_path: None, installed: true, last_played: None, launch_version: None,
         isolation: "full".into(),
+        favorite: false, tag: None, play_time_secs: 0, gc: Some("g1".into()),
+        jvm_args: Some("-Ddemo=1".into()), window_width: Some(1280), window_height: Some(720),
+        fullscreen: false, auto_server: Some("mc.example:25565".into()), version_isolated_layout: true,
     };
     let account = pomelo_core::auth::OfflineAccount::new("Steve");
-    let args = build_arguments(&resolved, &paths, &inst, &account, 2048, false, &env).unwrap();
+    let args = build_arguments(&resolved, &paths, &inst, &account, 2048, SessionKind::Offline, &env).unwrap();
     let joined = args.join(" ");
     assert!(args[0] == "-Xmx2048M");
+    assert!(joined.contains("-XX:+UseG1GC"));
+    assert!(joined.contains("-Ddemo=1"));
+    assert!(joined.contains("--width 1280 --height 720"));
+    assert!(joined.contains("--quickPlayMultiplayer mc.example:25565"));
     assert!(joined.contains("net.minecraft.client.main.Main"));
     assert!(joined.contains("--username Steve"));
+    assert!(joined.contains("--userType legacy"));
     assert!(joined.contains("--assetsDir"));
     assert!(joined.contains("--assetIndex 17"));
     assert!(joined.contains("--version 1.21.4"));
@@ -181,6 +190,10 @@ fn launch_arguments_substitution() {
     assert!(paths.game_dir.exists() || true);
     // classpath 含客户端 jar
     assert!(joined.contains("1.21.4.jar"));
+
+    inst.mc_version = "1.19.4".into();
+    let old_args = build_arguments(&resolved, &paths, &inst, &account, 2048, SessionKind::Offline, &env).unwrap().join(" ");
+    assert!(old_args.contains("--server mc.example --port 25565"));
 }
 
 #[test]

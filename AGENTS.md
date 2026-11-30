@@ -16,16 +16,16 @@
 ## 1. 工程约定
 
 - 许可 Apache-2.0；**clean-room**：禁止复制 GPL/自定义/闭源启动器代码（HMCL/SJMCL/PCL/BakaXL），只借鉴思想与公开协议。
-- UI 遵循企划书 §6 / DESIGN.md（Pomelo Garden）；桌面模式禁止恢复内层假窗口边框。
-- 前端双模式：`isDesktop()` 走 `src/desktop.ts` IPC，浏览器走 mock；新增桌面能力必须同时补 mock 分支或明确标注仅桌面。
-- Rust 核心逻辑放 `pomelo-core`（无 UI 依赖），壳层只做薄封装；新增命令同步 `desktop.ts` 类型。
-- 测试：核心改动补/改 `crates/pomelo-core/tests`；前端 `tsc --noEmit` 必须过。
+- UI 遵循企划书 §6 / [docs/DESIGN.md](docs/DESIGN.md)（Pomelo Garden）；桌面窗口直接铺满，禁止内层假窗口边框。
+- **仅维护真实桌面端**：前端工程收敛在 `ui/`，全部走 `ui/src/desktop.ts` Tauri IPC，**禁止引入浏览器假启动器 / mock 演示分支或未落盘占位数据**。
+- Rust 核心逻辑放 `pomelo-core`（无 UI 依赖），壳层 `src-tauri/app` 只做薄封装；新增命令同步 `ui/src/desktop.ts` 类型。
+- 测试：核心改动补/改 `crates/pomelo-core/tests`；前端 `pnpm --dir ui typecheck`（`tsc --noEmit`）必须过。
 - 提交 `feat|fix|chore|docs(scope): ...`；里程碑手动 push（30min 定时同步兜底）。
 
 ## 2. 环境速记（详见 AI-PROGRESS §3/§4）
 
-- 本机无 MSVC：GNU 工具链可建 Tauri；app 保留 `custom-protocol` feature；capabilities 改后 `cargo clean -p pomelo-launcher`；重建前 taskkill 运行中 exe。
-- 桌面测试数据：`POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data`。
+- Rust 测试/CLI 可用默认 GNU 工具链；桌面端发布统一用 `cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/app/Cargo.toml`（静态链入 WebView2Loader）；app 保留 `custom-protocol` feature；capabilities 改后 `cargo clean -p pomelo-launcher`；重建前 taskkill 运行中 exe。
+- 日常运行默认使用 `exe` 旁边的 `.minecraft` 原地管理，禁止设置 `POMELO_ROOT` 污染用户视图。
 - 用户全屏时 UIA 真实输入被拒：用 element Invoke；不支持图像的模型用 UIA 几何/文本验证。
 
 ## 3. 子代理派发模板

@@ -1,14 +1,24 @@
-//! 实例存储。
+//! 实例存储与版本管理（接轨 HMCL / SJMCL 标准 `.minecraft/versions/<id>/` 布局）。
 //!
-//! 版本文件（versions / libraries / assets）全实例共用一份 `.minecraft`。
-//! 游戏内容按隔离档分开：不隔离、只隔离存档、完全隔离。
+//! - 公共基础池：`versions/`（各版本 json/jar）、`libraries/`、`assets/` 全实例共用。
+//! - 新版实例元数据落在 `.minecraft/versions/<id>/pomelo.json`（同时兼容旧版 `instances/<id>/instance.json`）。
+//! - 三档隔离：`off`（共用 `.minecraft/`）、`saves`（目录联接共享 mods/资源包/光影/配置，独立存档/日志）、`full`（全部内容独立在版本目录内）。
 
 use crate::error::{PomeloError, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 fn default_memory() -> u32 {
     4096
+}
+
+fn default_loader() -> String {
+    "vanilla".into()
+}
+
+fn default_isolation() -> String {
+    "full".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,21 +40,33 @@ pub struct Instance {
     pub installed: bool,
     #[serde(default)]
     pub last_played: Option<String>,
-    /// 实际启动的版本 id（Fabric 等加载器 profile）；None 表示原版 mc_version
+    /// 实际启动的版本 id（Fabric/Forge/NeoForge/Quilt 等加载器 profile）；None 表示原版 mc_version
     #[serde(default)]
     pub launch_version: Option<String>,
     /// off 不隔离，saves 只隔离存档和日志，full 隔离模组/存档/资源包/光影/配置。
-    /// 三种都不复制 versions、libraries、assets。
     #[serde(default = "default_isolation")]
     pub isolation: String,
-}
-
-fn default_loader() -> String {
-    "vanilla".into()
-}
-
-fn default_isolation() -> String {
-    "full".into()
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub tag: Option<String>,
+    #[serde(default)]
+    pub play_time_secs: u64,
+    #[serde(default)]
+    pub gc: Option<String>,
+    #[serde(default)]
+    pub jvm_args: Option<String>,
+    #[serde(default)]
+    pub window_width: Option<u32>,
+    #[serde(default)]
+    pub window_height: Option<u32>,
+    #[serde(default)]
+    pub fullscreen: bool,
+    #[serde(default)]
+    pub auto_server: Option<String>,
+    /// true：标准 HMCL/SJMCL 布局（`.minecraft/versions/<id>/pomelo.json`）；false：旧版 `instances/<id>/`
+    #[serde(default)]
+    pub version_isolated_layout: bool,
 }
 
 pub fn normalize_isolation(raw: &str) -> String {
@@ -55,16 +77,76 @@ pub fn normalize_isolation(raw: &str) -> String {
     }
 }
 
+pub fn validate_instance_id(id: &str) -> Result<()> {
+    let trimmed = id.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.contains(['/', '\\', ':', '\0', '*', '?', '"', '<', '>', '|'])
+    {
+        return Err(PomeloError::Verify(format!("实例 ID 不安全：{id}")));
+    }
+    Ok(())
+}
+
+pub fn sanitize_id_name(name: &str) -> String {
+    let mut slug: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '\0' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else if c.is_whitespace() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    while slug.contains("..") {
+        slug = slug.replace("..", "-");
+    }
+    let trimmed = slug.trim_matches(['.', '-', ' ']).to_string();
+    if trimmed.is_empty() {
+        "instance".into()
+    } else {
+        trimmed.chars().take(60).collect()
+    }
+}
+
 pub struct InstanceStore {
     pub root: PathBuf,
+    /// 版本文件不在 `root/.minecraft` 时使用，例如选中的目录本身就是 `.minecraft`。
+    shared_override: Option<PathBuf>,
+    /// 遗留实例记录不在 `root/instances` 时使用。
+    instances_override: Option<PathBuf>,
 }
 
 impl InstanceStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        InstanceStore { root: root.into() }
+        InstanceStore { root: root.into(), shared_override: None, instances_override: None }
     }
 
-    /// 默认数据目录：POMELO_ROOT 环境变量 > portable.flag > 系统数据目录。
+    pub fn with_shared(root: impl Into<PathBuf>, shared: impl Into<PathBuf>) -> Self {
+        InstanceStore { root: root.into(), shared_override: Some(shared.into()), instances_override: None }
+    }
+
+    /// 版本目录和实例记录都放在用户选中的游戏目录里，不放到启动器数据目录。
+    pub fn in_place(game_dir: impl Into<PathBuf>) -> Self {
+        let game_dir = game_dir.into();
+        InstanceStore {
+            root: game_dir.clone(),
+            shared_override: Some(game_dir.clone()),
+            instances_override: Some(game_dir.join("pomelo-instances")),
+        }
+    }
+
+    pub fn has_shared_override(&self) -> bool {
+        self.shared_override.is_some()
+    }
+
+    /// 启动器所在目录。游戏文件夹 `.minecraft` 建在这个目录旁边。`POMELO_ROOT` 只给测试覆盖用。
     pub fn default_root() -> PathBuf {
         if let Ok(root) = std::env::var("POMELO_ROOT") {
             if !root.trim().is_empty() {
@@ -73,25 +155,36 @@ impl InstanceStore {
         }
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                if dir.join("portable.flag").exists() {
-                    return dir.join("data");
-                }
+                return dir.to_path_buf();
             }
         }
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("PomeloLauncher")
+        PathBuf::from(".")
     }
 
     pub fn instances_dir(&self) -> PathBuf {
-        self.root.join("instances")
+        self.instances_override.clone().unwrap_or_else(|| self.root.join("instances"))
     }
-    pub fn instance_dir(&self, id: &str) -> PathBuf {
+
+    pub fn legacy_instance_dir(&self, id: &str) -> PathBuf {
         self.instances_dir().join(id)
     }
+
+    /// 实例元数据和附属目录（backups/installer）：新版在 `versions/<id>/`，旧版在 `instances/<id>/`。
+    pub fn instance_dir(&self, id: &str) -> PathBuf {
+        let vdir = self.versions_dir().join(id);
+        if vdir.join("pomelo.json").is_file() {
+            return vdir;
+        }
+        let legacy = self.legacy_instance_dir(id);
+        if legacy.join("instance.json").is_file() {
+            return legacy;
+        }
+        vdir
+    }
+
     /// 公共游戏目录：versions、libraries、assets 只放这里。
     pub fn shared_dir(&self) -> PathBuf {
-        self.root.join(".minecraft")
+        self.shared_override.clone().unwrap_or_else(|| self.root.join(".minecraft"))
     }
     pub fn versions_dir(&self) -> PathBuf {
         self.shared_dir().join("versions")
@@ -106,22 +199,27 @@ impl InstanceStore {
         self.versions_dir().join(version).join("natives")
     }
 
-    /// 这次启动用的游戏目录（`--gameDir`）。不隔离时就是公共目录。
+    /// 这次启动用的游戏目录（`--gameDir`）。不隔离时就是公共目录；标准版在 `versions/<id>/`。
     pub fn game_dir_of(&self, inst: &Instance) -> PathBuf {
         if normalize_isolation(&inst.isolation) == "off" {
             self.shared_dir()
+        } else if inst.version_isolated_layout {
+            self.versions_dir().join(&inst.id)
         } else {
-            self.instance_dir(&inst.id).join("minecraft")
+            self.legacy_instance_dir(&inst.id).join("minecraft")
         }
     }
 
     pub fn game_dir(&self, id: &str) -> PathBuf {
+        if validate_instance_id(id).is_err() {
+            return self.shared_dir();
+        }
         match self.load(id) {
             Ok(inst) => {
                 let _ = self.ensure_layout(&inst);
                 self.game_dir_of(&inst)
             }
-            Err(_) => self.instance_dir(id).join("minecraft"),
+            Err(_) => self.versions_dir().join(id),
         }
     }
 
@@ -129,51 +227,100 @@ impl InstanceStore {
         self.game_dir(id).join("logs").join("latest.log")
     }
 
-    pub fn load(&self, id: &str) -> Result<Instance> {
-        let path = self.instance_dir(id).join("instance.json");
-        if !path.exists() {
-            return Err(PomeloError::NotFound(format!("实例 {} 不存在", id)));
+    pub fn meta_file_of(&self, inst: &Instance) -> PathBuf {
+        if inst.version_isolated_layout {
+            self.versions_dir().join(&inst.id).join("pomelo.json")
+        } else {
+            self.legacy_instance_dir(&inst.id).join("instance.json")
         }
-        Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Instance> {
+        validate_instance_id(id)?;
+        let modern = self.versions_dir().join(id).join("pomelo.json");
+        if modern.is_file() {
+            let mut inst: Instance = serde_json::from_str(&std::fs::read_to_string(modern)?)?;
+            inst.version_isolated_layout = true;
+            return Ok(inst);
+        }
+        let legacy = self.legacy_instance_dir(id).join("instance.json");
+        if legacy.is_file() {
+            return Ok(serde_json::from_str(&std::fs::read_to_string(legacy)?)?);
+        }
+        Err(PomeloError::NotFound(format!("实例 {} 不存在", id)))
     }
 
     pub fn save(&self, inst: &Instance) -> Result<()> {
-        let dir = self.instance_dir(&inst.id);
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join("instance.json"), serde_json::to_vec_pretty(inst)?)?;
+        validate_instance_id(&inst.id)?;
+        let path = self.meta_file_of(inst);
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_vec_pretty(inst)?)?;
         Ok(())
     }
 
     pub fn list(&self) -> Vec<Instance> {
         let mut out = Vec::new();
-        let Ok(entries) = std::fs::read_dir(self.instances_dir()) else {
-            return out;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path().join("instance.json");
-            if let Ok(text) = std::fs::read_to_string(path) {
-                if let Ok(inst) = serde_json::from_str::<Instance>(&text) {
-                    out.push(inst);
+        let mut seen = HashSet::new();
+        if let Ok(entries) = std::fs::read_dir(self.versions_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path().join("pomelo.json");
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    if let Ok(mut inst) = serde_json::from_str::<Instance>(&text) {
+                        inst.version_isolated_layout = true;
+                        if seen.insert(inst.id.clone()) {
+                            out.push(inst);
+                        }
+                    }
                 }
             }
         }
-        out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        for inst in &out {
-            let _ = self.ensure_layout(inst);
+        if let Ok(entries) = std::fs::read_dir(self.instances_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path().join("instance.json");
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    if let Ok(inst) = serde_json::from_str::<Instance>(&text) {
+                        if seen.insert(inst.id.clone()) {
+                            out.push(inst);
+                        }
+                    }
+                }
+            }
         }
+        out.sort_by(|a, b| {
+            b.favorite
+                .cmp(&a.favorite)
+                .then_with(|| b.last_played.as_deref().unwrap_or("").cmp(a.last_played.as_deref().unwrap_or("")))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        });
         out
     }
 
+    fn unique_id(&self, name: &str) -> String {
+        let base = sanitize_id_name(name);
+        let exists = |cand: &str| {
+            self.versions_dir().join(cand).join("pomelo.json").exists()
+                || self.legacy_instance_dir(cand).join("instance.json").exists()
+        };
+        if !exists(&base) {
+            return base;
+        }
+        for i in 2..1000 {
+            let cand = format!("{base}-{i}");
+            if !exists(&cand) {
+                return cand;
+            }
+        }
+        format!("{base}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+    }
+
     pub fn create(&self, name: &str, mc_version: &str, loader: &str, isolation: &str) -> Result<Instance> {
-        let slug: String = name
-            .chars()
-            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-            .collect();
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let id = format!("{}-{}", if slug.is_empty() { "instance" } else { &slug }, stamp);
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(PomeloError::Verify("实例名称不能为空".into()));
+        }
+        let id = self.unique_id(name);
         let inst = Instance {
             id,
             name: name.to_string(),
@@ -187,20 +334,131 @@ impl InstanceStore {
             last_played: None,
             launch_version: None,
             isolation: normalize_isolation(isolation),
+            favorite: false,
+            tag: None,
+            play_time_secs: 0,
+            gc: None,
+            jvm_args: None,
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
+            auto_server: None,
+            version_isolated_layout: true,
         };
         self.save(&inst)?;
         let _ = self.ensure_layout(&inst);
         Ok(inst)
     }
 
-    /// 删实例目录。先拆掉指向公共目录的联接，避免把公共模组一起删掉。
+    pub fn rename(&self, id: &str, new_name: &str) -> Result<Instance> {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            return Err(PomeloError::Verify("实例名称不能为空".into()));
+        }
+        let mut inst = self.load(id)?;
+        inst.name = new_name.to_string();
+        self.save(&inst)?;
+        Ok(inst)
+    }
+
+    pub fn clone_instance(&self, id: &str, new_name: &str, include_saves: bool) -> Result<Instance> {
+        let src = self.load(id)?;
+        let mut cloned = self.create(new_name, &src.mc_version, &src.loader, &src.isolation)?;
+        cloned.loader_version = src.loader_version.clone();
+        cloned.memory_mb = src.memory_mb;
+        cloned.java_path = src.java_path.clone();
+        cloned.installed = src.installed;
+        cloned.launch_version = src.launch_version.clone();
+        cloned.tag = src.tag.clone();
+        cloned.gc = src.gc.clone();
+        cloned.jvm_args = src.jvm_args.clone();
+        cloned.window_width = src.window_width;
+        cloned.window_height = src.window_height;
+        cloned.fullscreen = src.fullscreen;
+        cloned.auto_server = src.auto_server.clone();
+        self.save(&cloned)?;
+        self.ensure_layout(&cloned)?;
+
+        if normalize_isolation(&src.isolation) != "off" && normalize_isolation(&cloned.isolation) != "off" {
+            let src_dir = self.game_dir_of(&src);
+            let dst_dir = self.game_dir_of(&cloned);
+            let mut subdirs = vec!["mods", "resourcepacks", "shaderpacks", "config"];
+            if include_saves {
+                subdirs.push("saves");
+            }
+            for sub in subdirs {
+                let s = src_dir.join(sub);
+                let d = dst_dir.join(sub);
+                if s.is_dir() && !is_reparse(&s) && !is_reparse(&d) {
+                    let _ = copy_tree_skip_links(&s, &d);
+                }
+            }
+            for file in ["options.txt", "servers.dat"] {
+                let f = src_dir.join(file);
+                if f.is_file() {
+                    let _ = std::fs::copy(&f, dst_dir.join(file));
+                }
+            }
+        }
+        Ok(cloned)
+    }
+
+    /// 删实例记录及其专属内容；若为标准版本布局，保留版本 json/jar 给 `delete_version` 判断是否被共享引用。
     pub fn remove_instance(&self, id: &str) -> Result<()> {
+        validate_instance_id(id)?;
+        let inst = self.load(id).ok();
         self.unlink_shared_links(id);
-        let dir = self.instance_dir(id);
-        if dir.exists() {
-            std::fs::remove_dir_all(dir)?;
+        let legacy = self.legacy_instance_dir(id);
+        if legacy.is_dir() {
+            std::fs::remove_dir_all(&legacy)?;
+        }
+        let vdir = self.versions_dir().join(id);
+        if vdir.is_dir() && inst.as_ref().is_some_and(|i| i.version_isolated_layout) {
+            let _ = std::fs::remove_file(vdir.join("pomelo.json"));
+            for sub in ["mods", "saves", "resourcepacks", "shaderpacks", "config", "logs", "screenshots", "backups", "crash-reports"] {
+                let p = vdir.join(sub);
+                if p.is_dir() && !is_reparse(&p) {
+                    let _ = std::fs::remove_dir_all(p);
+                }
+            }
+            for file in ["options.txt", "servers.dat", "optionsshaders.txt"] {
+                let p = vdir.join(file);
+                if p.is_file() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            if dir_empty(&vdir) {
+                let _ = std::fs::remove_dir(&vdir);
+            }
         }
         Ok(())
+    }
+
+    /// 删除实例。若没有其他实例还在用同一版本，一并删掉 `versions/<版本>`。
+    pub fn delete_version(&self, id: &str) -> Result<bool> {
+        let inst = self.load(id)?;
+        let version = launch_id(&inst);
+        self.remove_instance(id)?;
+        let still_used = self
+            .list()
+            .iter()
+            .any(|other| launch_id(other) == version || other.mc_version == version);
+        if still_used {
+            return Ok(false);
+        }
+        validate_instance_id(&version)?;
+        let versions = self.versions_dir();
+        let dir = versions.join(&version);
+        if !dir.is_dir() {
+            return Ok(true);
+        }
+        let canon_dir = std::fs::canonicalize(&dir)?;
+        let canon_versions = std::fs::canonicalize(&versions)?;
+        if canon_dir == canon_versions || !canon_dir.starts_with(&canon_versions) {
+            return Err(PomeloError::Verify("版本路径不安全".into()));
+        }
+        std::fs::remove_dir_all(&canon_dir)?;
+        Ok(true)
     }
 
     /// 把旧的「每实例一份 .minecraft」收进公共目录，并按隔离档准备游戏目录。
@@ -214,7 +472,7 @@ impl InstanceStore {
             }
             return Ok(());
         }
-        let game = self.instance_dir(&inst.id).join("minecraft");
+        let game = self.game_dir_of(inst);
         std::fs::create_dir_all(&game)?;
         std::fs::create_dir_all(game.join("saves"))?;
         std::fs::create_dir_all(game.join("logs"))?;
@@ -235,7 +493,7 @@ impl InstanceStore {
     }
 
     fn adopt_legacy(&self, inst: &Instance) -> std::io::Result<()> {
-        let old = self.instance_dir(&inst.id).join(".minecraft");
+        let old = self.legacy_instance_dir(&inst.id).join(".minecraft");
         if !old.is_dir() {
             return Ok(());
         }
@@ -243,7 +501,7 @@ impl InstanceStore {
             merge_tree(&old.join(name), &self.shared_dir().join(name))?;
         }
         if normalize_isolation(&inst.isolation) != "off" {
-            let dest = self.instance_dir(&inst.id).join("minecraft");
+            let dest = self.game_dir_of(inst);
             std::fs::create_dir_all(&dest)?;
             for name in ["mods", "saves", "resourcepacks", "shaderpacks", "config", "logs", "screenshots"] {
                 let from = old.join(name);
@@ -261,18 +519,25 @@ impl InstanceStore {
     }
 
     fn unlink_shared_links(&self, id: &str) {
-        let game = self.instance_dir(id).join("minecraft");
-        for name in shared_link_names() {
-            let path = game.join(name);
-            if is_reparse(&path) {
-                let _ = std::fs::remove_dir(&path);
+        for base in [
+            self.versions_dir().join(id),
+            self.legacy_instance_dir(id).join("minecraft"),
+        ] {
+            for name in shared_link_names() {
+                let path = base.join(name);
+                if is_reparse(&path) {
+                    let _ = std::fs::remove_dir(&path);
+                }
             }
         }
     }
 }
 
+pub fn now_local_minute() -> String {
+    chrono_like_now()
+}
+
 fn chrono_like_now() -> String {
-    // 无 chrono 依赖：RFC3339 近似时间
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -280,10 +545,9 @@ fn chrono_like_now() -> String {
     let days = secs / 86_400;
     let rem = secs % 86_400;
     let (y, m, d) = civil_from_days(days as i64);
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60)
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, m, d, rem / 3600, (rem % 3600) / 60)
 }
 
-/// Howard Hinnant's civil_from_days
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -323,6 +587,23 @@ const fn shared_link_names() -> [&'static str; 4] {
     ["mods", "resourcepacks", "shaderpacks", "config"]
 }
 
+fn copy_tree_skip_links(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)?.flatten() {
+        let p = entry.path();
+        if is_reparse(&p) {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            copy_tree_skip_links(&p, &target)?;
+        } else if p.is_file() {
+            std::fs::copy(&p, &target)?;
+        }
+    }
+    Ok(())
+}
+
 fn merge_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     if !from.exists() || is_reparse(from) {
         return Ok(());
@@ -348,7 +629,7 @@ fn dir_empty(path: &Path) -> bool {
     std::fs::read_dir(path).map(|mut it| it.next().is_none()).unwrap_or(false)
 }
 
-fn is_reparse(path: &Path) -> bool {
+pub fn is_reparse(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -417,15 +698,38 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unsafe_instance_ids() {
+        assert!(validate_instance_id("").is_err());
+        assert!(validate_instance_id("..").is_err());
+        assert!(validate_instance_id("../evil").is_err());
+        assert!(validate_instance_id("a/b").is_err());
+        assert!(validate_instance_id("C:drive").is_err());
+        assert!(validate_instance_id("my-survival-1.21").is_ok());
+    }
+
+    #[test]
     fn versions_are_shared_and_game_dirs_follow_isolation() {
         let (store, root) = temp_store("paths");
         let full = store.create("完全", "1.21.1", "fabric", "full").unwrap();
         let off = store.create("共用", "1.21.1", "vanilla", "off").unwrap();
         assert_eq!(store.versions_dir(), root.join(".minecraft").join("versions"));
-        assert_ne!(store.game_dir(&full.id), store.game_dir(&off.id));
+        assert_eq!(store.game_dir(&full.id), root.join(".minecraft").join("versions").join(&full.id));
+        assert!(store.versions_dir().join(&full.id).join("pomelo.json").is_file());
         assert_eq!(store.game_dir(&off.id), store.shared_dir());
-        assert!(store.game_dir(&full.id).ends_with("minecraft"));
-        assert!(!store.game_dir(&full.id).ends_with(".minecraft"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clone_and_rename_preserve_config_and_mods() {
+        let (store, root) = temp_store("clone");
+        let src = store.create("原版服", "1.21.4", "fabric", "full").unwrap();
+        std::fs::create_dir_all(store.game_dir(&src.id).join("mods")).unwrap();
+        std::fs::write(store.game_dir(&src.id).join("mods").join("sodium.jar"), b"jar").unwrap();
+        let renamed = store.rename(&src.id, "生存服").unwrap();
+        assert_eq!(renamed.name, "生存服");
+        let cloned = store.clone_instance(&src.id, "生存服副本", false).unwrap();
+        assert_eq!(cloned.mc_version, "1.21.4");
+        assert!(store.game_dir(&cloned.id).join("mods").join("sodium.jar").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -433,7 +737,7 @@ mod tests {
     fn legacy_per_instance_minecraft_moves_into_shared_versions() {
         let (store, root) = temp_store("legacy");
         let inst = store.create("旧实例", "1.20.1", "vanilla", "full").unwrap();
-        let old = store.instance_dir(&inst.id).join(".minecraft");
+        let old = store.legacy_instance_dir(&inst.id).join(".minecraft");
         let version = old.join("versions").join("1.20.1");
         std::fs::create_dir_all(&version).unwrap();
         std::fs::write(version.join("1.20.1.jar"), b"jar").unwrap();
@@ -456,6 +760,21 @@ mod tests {
         assert!(mods.join("shared.jar").is_file());
         store.remove_instance(&inst.id).unwrap();
         assert!(store.shared_dir().join("mods").join("shared.jar").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_version_removes_files_only_when_unused() {
+        let (store, root) = temp_store("delver");
+        let keep = store.create("留下", "1.20.1", "vanilla", "full").unwrap();
+        let drop_one = store.create("删掉", "1.20.1", "vanilla", "full").unwrap();
+        let ver = store.versions_dir().join("1.20.1");
+        std::fs::create_dir_all(&ver).unwrap();
+        std::fs::write(ver.join("1.20.1.json"), b"{}").unwrap();
+        assert!(!store.delete_version(&drop_one.id).unwrap());
+        assert!(ver.join("1.20.1.json").is_file());
+        assert!(store.delete_version(&keep.id).unwrap());
+        assert!(!ver.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

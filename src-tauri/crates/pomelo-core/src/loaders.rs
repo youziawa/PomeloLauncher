@@ -32,11 +32,13 @@ struct BmclRow {
 }
 
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent("PomeloLauncher/0.1")
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(PomeloError::Http)
+    crate::http_client(
+        reqwest::Client::builder()
+            .user_agent("PomeloLauncher/0.1")
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .build()
+    .map_err(PomeloError::Http)
 }
 
 /// 数字段优先比较，用于把 Forge / NeoForge 版本从新到旧排。

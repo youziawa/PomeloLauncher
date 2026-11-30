@@ -1,16 +1,18 @@
-//! 下载引擎：官方源/BMCLAPI 镜像重写、并发下载、SHA1 校验、natives 解压。
+//! 下载引擎：官方源/镜像重写、并发/多线程分片、流式 `.part` 断点续传、SHA1 校验、natives 解压。
 
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 use thiserror::Error;
 
 pub const BMCLAPI: &str = "https://bmclapi2.bangbang93.com";
 pub const ASSET_BASE: &str = "https://resources.download.minecraft.net";
+const CHUNK_THRESHOLD: u64 = 4 * 1024 * 1024;
+const CHUNK_PARTS: u64 = 4;
 
 #[derive(Debug, Error)]
 pub enum DlError {
@@ -44,47 +46,105 @@ pub struct DownloadSummary {
     pub failed: usize,
 }
 
-/// 官方 URL → BMCLAPI 镜像 URL（未知主机保持原样）
-pub fn mirror_url(url: &str) -> String {
-    const RULES: &[(&str, &str)] = &[
-        ("https://piston-meta.mojang.com/", ""),
-        ("https://launchermeta.mojang.com/", ""),
-        ("https://piston-data.mojang.com/", ""),
-        ("https://launcher.mojang.com/", ""),
+#[derive(Debug, Clone, Default)]
+struct NetConfig {
+    proxy_mode: String,
+    proxy_url: String,
+    mirror_base: Option<String>,
+}
+
+fn net_lock() -> &'static RwLock<NetConfig> {
+    static NET: OnceLock<RwLock<NetConfig>> = OnceLock::new();
+    NET.get_or_init(|| {
+        RwLock::new(NetConfig {
+            proxy_mode: "system".into(),
+            proxy_url: String::new(),
+            mirror_base: None,
+        })
+    })
+}
+
+/// `direct` 为真时不走系统代理。
+pub fn set_direct(direct: bool) {
+    set_net_config(if direct { "direct" } else { "system" }, "", None);
+}
+
+pub fn set_net_config(proxy_mode: &str, proxy_url: &str, custom_mirror: Option<&str>) {
+    let mode = match proxy_mode.trim().to_ascii_lowercase().as_str() {
+        "direct" => "direct".to_string(),
+        "manual" => "manual".to_string(),
+        _ => "system".to_string(),
+    };
+    let mirror = custom_mirror
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map(|u| u.trim_end_matches('/').to_string());
+    if let Ok(mut g) = net_lock().write() {
+        g.proxy_mode = mode;
+        g.proxy_url = proxy_url.trim().to_string();
+        g.mirror_base = mirror;
+    }
+}
+
+pub fn mirror_base() -> String {
+    net_lock()
+        .read()
+        .ok()
+        .and_then(|g| g.mirror_base.clone())
+        .unwrap_or_else(|| BMCLAPI.to_string())
+}
+
+pub fn configure_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let cfg = net_lock().read().map(|g| g.clone()).unwrap_or_default();
+    match cfg.proxy_mode.as_str() {
+        "direct" => builder.no_proxy(),
+        "manual" if !cfg.proxy_url.is_empty() => match reqwest::Proxy::all(&cfg.proxy_url) {
+            Ok(proxy) => builder.proxy(proxy),
+            Err(_) => builder,
+        },
+        _ => builder,
+    }
+}
+
+/// 在完整文件名后追加 `.part`（避免 `1.21.4.jar` 与 `1.21.4.json` 共用 `.part` 并发冲突）。
+pub fn part_path(target: &Path) -> PathBuf {
+    let mut os = target.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
+/// 官方 URL → 指定镜像基址（未知主机保持原样）
+pub fn mirror_url_with_base(url: &str, base: &str) -> String {
+    let base = base.trim_end_matches('/');
+    const RULES: &[&str] = &[
+        "https://piston-meta.mojang.com/",
+        "https://launchermeta.mojang.com/",
+        "https://piston-data.mojang.com/",
+        "https://launcher.mojang.com/",
     ];
-    for (prefix, suffix) in RULES {
+    for prefix in RULES {
         if let Some(rest) = url.strip_prefix(prefix) {
-            return format!("{}/{}{}", BMCLAPI, suffix, rest);
+            return format!("{}/{}", base, rest);
         }
     }
     if let Some(rest) = url.strip_prefix("https://resources.download.minecraft.net/") {
-        return format!("{}/assets/{}", BMCLAPI, rest);
+        return format!("{}/assets/{}", base, rest);
     }
     if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
-        return format!("{}/maven/{}", BMCLAPI, rest);
+        return format!("{}/maven/{}", base, rest);
     }
     url.to_string()
+}
+
+/// 官方 URL → 当前配置的镜像 URL（默认 BMCLAPI）
+pub fn mirror_url(url: &str) -> String {
+    mirror_url_with_base(url, &mirror_base())
 }
 
 pub fn sha1_hex(data: &[u8]) -> String {
     let mut h = Sha1::new();
     h.update(data);
     hex::encode(h.finalize())
-}
-
-static DIRECT: AtomicUsize = AtomicUsize::new(0);
-
-/// `direct` 为真时不走系统代理。
-pub fn set_direct(direct: bool) {
-    DIRECT.store(if direct { 1 } else { 0 }, Ordering::Relaxed);
-}
-
-pub fn configure_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    if DIRECT.load(Ordering::Relaxed) == 1 {
-        builder.no_proxy()
-    } else {
-        builder
-    }
 }
 
 pub fn sha1_file(path: &Path) -> DlResult<String> {
@@ -109,12 +169,18 @@ pub struct Downloader {
 
 impl Downloader {
     pub fn new(prefer_mirror: bool, concurrency: usize) -> Self {
-        let client = configure_client(reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1")
-            .timeout(std::time::Duration::from_secs(120)))
-            .build()
-            .expect("http client");
-        Downloader { client, prefer_mirror, concurrency: concurrency.clamp(1, 32) }
+        let client = configure_client(
+            reqwest::Client::builder()
+                .user_agent("PomeloLauncher/0.1")
+                .timeout(std::time::Duration::from_secs(120)),
+        )
+        .build()
+        .expect("http client");
+        Downloader {
+            client,
+            prefer_mirror,
+            concurrency: concurrency.clamp(1, 64),
+        }
     }
 
     pub async fn download(&self, item: &DownloadItem) -> DlResult<bool> {
@@ -138,61 +204,175 @@ impl Downloader {
         let mirror = mirror_url(&item.url);
         let urls: Vec<String> = if self.prefer_mirror && mirror != primary {
             vec![mirror, primary]
+        } else if mirror != primary {
+            vec![primary, mirror]
         } else {
-            vec![primary, mirror.clone()]
+            vec![primary]
         };
 
         let mut last_err: Option<DlError> = None;
-        for (i, url) in urls.iter().enumerate() {
-            if i > 0 && url == &urls[0] {
-                continue;
-            }
-            match self.fetch_one(url, item, counted).await {
-                Ok(()) => return Ok(true),
-                Err(e) => last_err = Some(e),
+        for url in &urls {
+            for attempt in 0..2 {
+                match self.fetch_one(url, item, counted).await {
+                    Ok(()) => return Ok(true),
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt == 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                        }
+                    }
+                }
             }
         }
         Err(last_err.unwrap_or_else(|| DlError::Verify("无可用下载源".into())))
     }
 
     async fn fetch_one(&self, url: &str, item: &DownloadItem, bytes_done: &AtomicU64) -> DlResult<()> {
-        let part = item.target.with_extension("part");
+        let part = part_path(&item.target);
         let have = if part.is_file() { std::fs::metadata(&part)?.len() } else { 0 };
+
+        // 无续传残片且已知为大文件时，尝试 Range 多线程分片下载
+        if have == 0 && item.size.is_some_and(|s| s >= CHUNK_THRESHOLD) {
+            if let Ok(total) = self.probe_range_size(url).await {
+                if total >= CHUNK_THRESHOLD {
+                    if self.fetch_chunked(url, &part, total, item, bytes_done).await.is_ok() {
+                        return self.finish_part(&part, item);
+                    }
+                    let _ = std::fs::remove_file(&part);
+                }
+            }
+        }
+
         let mut req = self.client.get(url);
         if have > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={have}-"));
         }
         let resp = req.send().await?;
-        let mut status = resp.status();
+        let status = resp.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
             let _ = std::fs::remove_file(&part);
             let again = self.client.get(url).send().await?;
-            status = again.status();
-            if !status.is_success() {
-                return Err(DlError::Verify(format!("HTTP {}", status.as_u16())));
+            if !again.status().is_success() {
+                return Err(DlError::Verify(format!("HTTP {}", again.status().as_u16())));
             }
-            let chunk = again.bytes().await?;
-            std::fs::write(&part, &chunk)?;
-            bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            self.stream_to_file(again, &part, false, bytes_done).await?;
             return self.finish_part(&part, item);
         }
         if !status.is_success() {
             return Err(DlError::Verify(format!("HTTP {}", status.as_u16())));
         }
         let append = have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
-        let chunk = resp.bytes().await?;
-        if append {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new().append(true).open(&part)?;
-            file.write_all(&chunk)?;
-        } else {
-            std::fs::write(&part, &chunk)?;
-        }
-        bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        self.stream_to_file(resp, &part, append, bytes_done).await?;
         self.finish_part(&part, item)
     }
 
-    fn finish_part(&self, part: &std::path::Path, item: &DownloadItem) -> DlResult<()> {
+    async fn probe_range_size(&self, url: &str) -> DlResult<u64> {
+        let resp = self.client.head(url).send().await?;
+        if !resp.status().is_success() {
+            return Err(DlError::Verify("HEAD failed".into()));
+        }
+        let accepts = resp
+            .headers()
+            .get(reqwest::header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("bytes"));
+        let len = resp
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
+        if accepts && len >= CHUNK_THRESHOLD {
+            Ok(len)
+        } else {
+            Err(DlError::Verify("range unsupported".into()))
+        }
+    }
+
+    async fn fetch_chunked(
+        &self,
+        url: &str,
+        part: &Path,
+        total: u64,
+        item: &DownloadItem,
+        bytes_done: &AtomicU64,
+    ) -> DlResult<()> {
+        let chunk_size = total.div_ceil(CHUNK_PARTS);
+        let mut ranges = Vec::new();
+        let mut start = 0u64;
+        let mut idx = 0usize;
+        while start < total {
+            let end = (start + chunk_size - 1).min(total - 1);
+            let seg = item.target.with_extension(format!("seg{idx}.part"));
+            ranges.push((idx, start, end, seg));
+            start = end + 1;
+            idx += 1;
+        }
+
+        let results = futures::future::join_all(ranges.iter().map(|(_, s, e, seg)| {
+            let client = self.client.clone();
+            let url = url.to_string();
+            let seg = seg.clone();
+            let expected = (*e - *s) + 1;
+            async move {
+                let resp = client
+                    .get(&url)
+                    .header(reqwest::header::RANGE, format!("bytes={s}-{e}"))
+                    .send()
+                    .await?;
+                if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                    return Err(DlError::Verify("missing 206".into()));
+                }
+                let data = resp.bytes().await?;
+                if data.len() as u64 != expected {
+                    return Err(DlError::Verify("segment length mismatch".into()));
+                }
+                std::fs::write(&seg, &data)?;
+                bytes_done.fetch_add(data.len() as u64, Ordering::Relaxed);
+                Ok(())
+            }
+        }))
+        .await;
+
+        let ok = results.iter().all(|r| r.is_ok());
+        if !ok {
+            for (_, _, _, seg) in &ranges {
+                let _ = std::fs::remove_file(seg);
+            }
+            return Err(DlError::Verify("chunked download failed".into()));
+        }
+
+        let mut merged = std::fs::File::create(part)?;
+        for (_, _, _, seg) in &ranges {
+            let data = std::fs::read(seg)?;
+            merged.write_all(&data)?;
+            let _ = std::fs::remove_file(seg);
+        }
+        Ok(())
+    }
+
+    async fn stream_to_file(
+        &self,
+        resp: reqwest::Response,
+        part: &Path,
+        append: bool,
+        bytes_done: &AtomicU64,
+    ) -> DlResult<()> {
+        let mut file = if append {
+            std::fs::OpenOptions::new().create(true).append(true).open(part)?
+        } else {
+            std::fs::File::create(part)?
+        };
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            file.write_all(&bytes)?;
+            bytes_done.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    fn finish_part(&self, part: &Path, item: &DownloadItem) -> DlResult<()> {
         if let Some(expected) = &item.sha1 {
             let actual = sha1_file(part)?;
             if actual != *expected {
@@ -277,7 +457,6 @@ pub fn extract_natives(jar: &Path, out_dir: &Path, excludes: &[String]) -> DlRes
         if excludes.iter().any(|ex| name.starts_with(ex)) {
             continue;
         }
-        // macOS 元数据
         if name.starts_with("__MACOSX") || name.contains("/.") {
             continue;
         }
@@ -302,7 +481,16 @@ mod tests {
     }
 
     #[test]
-    fn mirror_rewrite() {
+    fn part_paths_keep_full_filename_distinct() {
+        let jar = part_path(Path::new("versions/1.21.4/1.21.4.jar"));
+        let json = part_path(Path::new("versions/1.21.4/1.21.4.json"));
+        assert_ne!(jar, json);
+        assert_eq!(jar, PathBuf::from("versions/1.21.4/1.21.4.jar.part"));
+        assert_eq!(json, PathBuf::from("versions/1.21.4/1.21.4.json.part"));
+    }
+
+    #[test]
+    fn mirror_rewrite_supports_default_and_custom_base() {
         assert_eq!(
             mirror_url("https://piston-data.mojang.com/v1/objects/abc/client.jar"),
             "https://bmclapi2.bangbang93.com/v1/objects/abc/client.jar"
@@ -314,6 +502,10 @@ mod tests {
         assert_eq!(
             mirror_url("https://libraries.minecraft.net/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar"),
             "https://bmclapi2.bangbang93.com/maven/org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3.jar"
+        );
+        assert_eq!(
+            mirror_url_with_base("https://libraries.minecraft.net/a/b.jar", "https://mirror.example.com/"),
+            "https://mirror.example.com/maven/a/b.jar"
         );
         assert_eq!(mirror_url("https://example.com/x"), "https://example.com/x");
     }

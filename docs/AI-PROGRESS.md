@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-11-30 09:50 (Asia/Shanghai) · 更新者：Cursor (grok-4.7)
+> 最后更新：2026-12-01 01:38 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Neon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -21,54 +21,52 @@
 
 ## 1. 当前状态
 
-- **阶段**：M1 进行中（M0 已完成并实测）。
-- **进行中**：无（Cursor 于 2026-11-30 09:50 接上外置登录拖拽配置后空闲）。
+- **阶段**：M1 完成 · M2 核心功能交付完成（MSVC Release 单文件已重编）。
+- **进行中**：无（空闲，等待下一轮任务）。
 - **已完成且实测**：
   | 能力 | 证据 |
   | --- | --- |
   | 竞品调研 + 企划书 v1.6 | docs/项目企划书.md（含修订记录） |
-  | 浏览器高保真 DEMO（Pomelo Garden） | dist/index.html 单文件；docs/desktop/*.png |
-  | Rust 核心：版本解析/inheritsFrom/规则/类路径/参数替换/Java 匹配/离线 UUID | `cargo test --workspace` 12 项 |
-  | 下载引擎：镜像重写/并发/SHA1/natives 解压 | CLI install 1.21.4 共 4102 文件 0 失败 |
-  | Tauri 桌面壳 + 窗口控制（拖拽/最小化/最大化/关闭） | UIA 实测；capabilities 见 src-tauri/app/capabilities/default.json |
-  | 桌面真实数据：实例列表/创建/安装进度/启动/结束/日志/版本列表 | UIA 走查 + 进程/日志证据 |
-  | Fabric 安装器 + Modrinth 真实模组安装 | Fabric 0.20.1 + MC 26.3 + 50 mods 启动成功（logs） |
-  | Java 按版本 JSON 匹配（26.x→25） | 修复前 Fabric 报"需 Java≥25"，修复后自动选 25 |
-  | Microsoft 设备码登录 UI（客户端 ID 可配置）+ 真实令牌启动 | UI 走查；**完整登录待有 Azure ID 后实测** |
-  | 真实崩溃捕获 + 规则诊断 + 脱敏求助包 | Java8 启动 26.3 → 弹窗「Java 版本不匹配」；help/ 目录四文件 |
+  | Rust 核心 + 标准版本目录布局 | `.minecraft/versions/<id>/pomelo.json` 与 HMCL/SJMCL 互通；`cargo test --workspace` 55 项通过 |
+  | 下载引擎：分片流式/自定义镜像/HTTP+SOCKS5代理 | `.part` 独立命名修复、>=4MB 4 段分片、1..64 并发；`pomelo-downloader` 3 项单测 |
+  | 外置 TOML 崩溃规则引擎 + 一键修复 | `rules/crash/default.toml`（16 条规则）+ 罪魁模组提取/禁用重跑/AI 摘要/脱敏求助包；`crash` 单测 2 项 |
+  | 实例生命周期 + 游戏内闭环 | 收藏/标签/排序/游玩时长、克隆/改名/校验修复、导出 `.mrpack` 与脱敏脚本、资源包 `options.txt`、光影 `iris.properties`、截图灯箱、实时 `game-log`、`pick_and_install_mods`、Modrinth SHA-1 检查更新 |
+  | 资源中英译名 + 全局配置 + 微软刷新 | 90+ 热门模组中英词典 (`i18n_mods`)、全局 `AppConfig` 持久化/导入导出（剥离 key）、临时缓存清理、`refresh_ms_account`、官方 `.minecraft` 探测 |
+  | Tauri 桌面壳 + MSVC Release 单文件 | `pomelo-launcher.exe` 19.11 MB，PE subsystem=2，静态链入 WebView2Loader |
   | GitHub 定时同步（30min） | 任务 `PomeloLauncher GitHub Sync`；.git/github-sync.log |
 - **待验证/未完成**：见「5. backlog」。
 
 ## 2. 仓库地图
 
 ```
-src/                    React18+TS+Vite 前端（浏览器 DEMO 与桌面共用）
-  store.tsx             双模式状态机：desktop=isDesktop() 时走 IPC，否则 mock
-  desktop.ts            Tauri invoke/listen 封装（唯一 IPC 入口）
-  pages/ ui.tsx overlays.tsx styles.css（Pomelo Garden 令牌）
+ui/                     桌面端 WebView2 前端（React18+TS+Vite，仅维护真实桌面端，无浏览器 mock）
+  src/store.tsx         全局桌面状态管理（经 desktop.ts 走 Tauri IPC）
+  src/desktop.ts        Tauri invoke/listen 唯一 IPC 入口
+  src/types.ts          领域类型与主题常量
+  src/pages/ ui.tsx overlays.tsx styles.css（Pomelo Garden 令牌）
+  dist/                 vite build 产物（桌面 release 经 custom-protocol 嵌入）
 src-tauri/
-  crates/pomelo-core    无 UI 核心库：meta/fabric/modrinth/java/launch/instance/auth
-  crates/pomelo-downloader  镜像/并发/SHA1/natives
+  crates/pomelo-core    无 UI 核心库：meta/loaders/fabric/modrinth/curseforge/java/runtime/launch/instance/folders/auth/yggdrasil/content/mrpack/packs
+  crates/pomelo-downloader  镜像/并发/.part续传/SHA1/natives
   crates/pomelo-cli     pomelo java|versions|install[--instance]|launch|info
-  app/                  Tauri2 壳（独立 workspace；MSVC 推荐，GNU 实测可用）
-docs/                   企划书(权威) / M0-技术验证 / 本文件 / desktop 截图
-scripts/                sync-github.* + register-sync-task.bat；dev/ 开发辅助
-dist/                   vite build 单文件产物（桌面 release 会嵌入它）
+  app/                  Tauri2 桌面壳（独立 workspace；MSVC 静态链入 WebView2Loader）
+docs/                   企划书(权威) / DESIGN.md / 本文件 / archive/(早期 M0 报告与截图)
+scripts/                sync-github.* + register-sync-task.bat
 ```
 
 ## 3. 命令手册（实测有效）
 
 ```bash
-# 前端
-pnpm install && pnpm dev            # http://localhost:5173（浏览器 DEMO）
-pnpm build                          # dist/index.html（桌面嵌入源）
-# Rust（本机无 MSVC，用 GNU；cargo 在 ~/.cargo/bin）
-export PATH="$HOME/.cargo/bin:$PATH"
-cd src-tauri && cargo test --workspace
-cargo build --release -p pomelo-cli
-cd app && cargo build --release     # 先 taskkill 运行中的 pomelo-launcher.exe（exe 被锁）
-# 运行桌面（测试数据目录）
-POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/pomelo-launcher.exe
+# 前端（位于 ui/ 目录）
+pnpm --dir ui install
+pnpm --dir ui typecheck             # tsc --noEmit
+pnpm --dir ui build                 # ui/dist/（桌面嵌入源）
+# Rust 测试与 CLI 可用 GNU；桌面 exe 统一用 MSVC（静态链入 WebView2Loader）
+cargo test --manifest-path src-tauri/Cargo.toml --workspace
+cargo build --release --manifest-path src-tauri/Cargo.toml -p pomelo-cli
+cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/app/Cargo.toml
+# 运行桌面：直接双击 exe，游戏文件夹默认在 exe 旁边的 .minecraft，禁止设 POMELO_ROOT
+./src-tauri/app/target/release/pomelo-launcher.exe
 # CLI 真实安装/启动
 ./src-tauri/target/release/pomelo.exe install 1.21.4 --mirror --root <dir>
 ./src-tauri/target/release/pomelo.exe launch <实例> --name Steve --root <dir>
@@ -95,11 +93,16 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 17. **Java 自动下载**：本机没有够用的大版本时，按版本 JSON 的 `javaVersion.component`（没有则按大版本映射）拉 Mojang `java-runtime` 清单到数据目录 `java/`。清单失败再下 Foojay 的 JRE zip。`scan_java` 有进程内缓存，新下的运行时下次启动靠目录里的 `javaw.exe`，不靠这次缓存。
 18. **微软令牌**：`CredWrite` 成功后 `accounts.json` 里只留 `keyring`。写失败则文件仍是原文，读失败时用文件里的值。占位已经写上之后，凭据被系统删掉就读不回令牌。外置登录密码不落盘。
 19. **外置登录拖拽**：窗口 `dragDropEnabled` 必须为 `false`，皮肤站按钮的 `text/plain` 才能进页面。载荷只认 `authlib-injector:yggdrasil-server:`。确认后的皮肤站写在数据目录 `yggdrasil-servers.json`。
+20. **外置登录皮肤**：`user_type` 必须是 `mojang`，UUID 不带连字符。`legacy` 时游戏不会向会话服务器要材质。启动时把 API 根响应放进 `authlibinjector.config.prefetched`，agent 才能换上皮肤站的签名公钥。
+21. **单个桌面 exe**：`webview2-com-sys` 0.39 在 `target_env=msvc` 时静态链接 `WebView2LoaderStatic`，GNU 则导入旁边的 `WebView2Loader.dll`。桌面 release 用 `cargo +stable-x86_64-pc-windows-msvc`。不要再把 dll 放回 exe 旁边。系统里仍要有 WebView2 运行时，没有把浏览器打进 exe。
+22. **正版皮肤模型**：会话档案里 `metadata.model == slim` 才用纤细手臂。没有该字段是粗手臂。不能把正版贴图套在 Steve 模型上，否则纤细皮肤的手臂会被拉宽。
+23. **游戏文件夹**：`game-folders.json` 只记路径。选中的目录如果本身就是 `.minecraft`，版本和 `pomelo-instances` 都留在那个目录里，禁止再写到启动器数据目录的 `game-folders/`。当前文件夹不能移除。移除列表不删磁盘上的游戏。删除版本只删该目录下没人再用的 `versions/<启动版本>`。不会自动把 `%APPDATA%\.minecraft` 加进列表。
+24. **不要用测试数据给用户看**：日常启动禁止设 `POMELO_ROOT`。没记下的游玩时长、收藏和颜色标签不要在桌面界面里填占位。欢迎向导里的假设备码不能在桌面版弹出。
 
 ## 5. Backlog（按建议顺序）
 
-- M1：单连接 `.part` 续传已接，多段分片未做。令牌进 Windows 凭据管理器已接。Microsoft 登录端到端仍要用户在登录窗口点一次。CurseForge `manifest.json` 与 MultiMC `mmc-pack.json` 导入已接。崩溃规则库外置 TOML 未做。Modrinth .mrpack 导入已接。
-- M2：中文译名缓存、资源包优先级真实写入、i18n、扩展系统、CLI 完善仍未做。CurseForge 搜索与指定文件下载已接。
+- M1：已闭环（多段 Range 分片下载、TOML 外置崩溃规则引擎 16 条、微软令牌刷新、`customMirror` + HTTP/SOCKS5 手动代理、CurseForge/MultiMC/Modrinth 导入、完整 `.part` 命名与安全路径审计）；Microsoft 端到端登录后仍待真机账户实测。
+- M2：核心能力已完成（HMCL/SJMCL 标准 `.minecraft/versions/<id>/pomelo.json` 目录互通与智能认领、90+ 模组中英词典、资源包 `options.txt`/光影 `iris.properties` 真实读写、截图缩略图与灯箱、实时日志流、实例收藏/标签/克隆/改名/校验修复、`.mrpack` 与脱敏启动脚本导出、`AppConfig` 持久化导入导出、缓存统计清理）；剩余：i18n 多语言切换与扩展插件机制。
 - M3：P2P 联机评估、发现页、统计、多渠道分发、三平台 CI。
 
 ## 6. 代理变更日志（追加式）
@@ -138,6 +141,19 @@ POMELO_ROOT=D:/Project/PomeloLauncher/.m0-data ./src-tauri/app/target/release/po
 | 2026-11-30 04:10 | Cursor(grok-4.7) | 按公开 mrpack 格式导入整合包（建实例、装加载器、解 overrides、下文件）；存档可删除 | mrpack 单测 2 项；tsc；release 编译 | 未用真实 mrpack 跑完一次下载；计划书其余 P0/P1 未做完 |
 | 2026-11-30 09:40 | Cursor(grok-4.7) | P0 四波：servers.dat 增删与 TCP 延迟、存档备份、启动前检查；.part 单连接续传、下载字节/速度、系统代理或直连；authlib-injector 与 Yggdrasil 登录、Mojang Java 运行时（Foojay 兜底）、微软令牌进凭据管理器；CurseForge/MultiMC 整合包、Modrinth required 前置、Fabric API/QSL 勾选 | pomelo-core 单测 servers_dat_roundtrip、maps_major_to_mojang_component、rejects_runtime_path_escape、parses_curse_forge_loader、parses_mmc_fabric、dashes_a_compact_uuid；tsc；cargo check；release 编译 | 未在线跑完 Java 清单下载、皮肤站登录和真实整合包；手动 SOCKS 仍无输入框 |
 | 2026-11-30 09:50 | Cursor(grok-4.7) | 按 authlib-injector 拖拽规范添加皮肤站：解析 yggdrasil-server URI，跟随 API 地址指示，确认后记入 yggdrasil-servers.json 并打开外置登录 | yggdrasil 单测 reads_encoded_dnd_uri、reads_plain_dnd_uri_and_ignores_other_text、follows_relative_api_indication；tsc；release 编译 | 未从浏览器真实拖一次按钮；窗口 dragDropEnabled 改为 false |
+| 2026-11-30 18:55 | Cursor(grok-4.7) | 外置登录改为 mojang 会话并预取 API 根，游戏才会加载皮肤；启动器头像和 3D 预览从会话服务器取材质 | launch::yggdrasil_session_asks_for_textures、yggdrasil::reads_slim_skin_from_profile、core_tests launch_arguments_substitution（离线仍是 legacy）；tsc；release 编译 | 未在游戏里再看一次实际皮肤 |
+| 2026-11-30 19:10 | Cursor(grok-4.7) | 用 MSVC 工具链重编桌面版，WebView2Loader 静态链进 exe，去掉旁边的 dll | dumpbin /dependents 无 WebView2Loader.dll、无 vcruntime140.dll；subsystem=2；进程能启动 | 系统仍需已安装的 WebView2 运行时 |
+| 2026-11-30 19:55 | Cursor(grok-4.7) | 正版皮肤按 Mojang 会话档案的 slim 标记选择手臂模型，不再把纤细贴图画成粗手臂 | yggdrasil::classic_skin_has_no_slim_flag、reads_slim_skin_from_profile；tsc；MSVC release | 需重新打开启动器后看首页 3D 预览 |
+| 2026-11-30 20:10 | Cursor(grok-4.7) | 首页滚轮换实例、设置分类切换沿用 pageIn 的 240ms 缓动，方向跟滚轮和分类顺序走 | tsc；MSVC release | 动效开关关掉时由 data-motion=off 停掉 |
+| 2026-11-30 20:20 | Cursor(grok-4.7) | 实例页增加游戏文件夹：当前目录、官方 .minecraft 挂接、自选目录；切换后实例和版本文件跟着该目录走 | folders 单测 current_folder_cannot_be_removed_and_added_folder_becomes_active、adopt_versions_makes_vanilla_instances；tsc；MSVC release | 移除只改列表，不删文件夹里的文件 |
+| 2026-11-30 20:30 | Cursor(grok-4.7) | 实例列表和设置里可删除版本：去掉实例，并在无人再用时删除 versions 目录 | instance::delete_version_removes_files_only_when_unused；tsc；MSVC release | 公共存档和库文件不删；游戏运行中会拒绝 |
+| 2026-11-30 20:40 | Cursor(grok-4.7) | 删除版本改为界面内先确认，列表不再每次扫一遍实例目录；切换文件夹先高亮再在后台刷新 | tsc；MSVC release | 删大版本目录仍在后台进行，卡片会先消失 |
+| 2026-11-30 21:40 | Cursor(grok-4.7) | 添加的 .minecraft 会识别 versions 里已有版本，并去掉路径的 \\?\ 前缀 | folders::adding_a_minecraft_folder_adopts_its_versions；MSVC release | 已添加过的目录下次打开列表时会重新识别 |
+| 2026-11-30 21:55 | Cursor(grok-4.7) | 游戏目录改为原地管理：版本和实例记录留在选中的 .minecraft，不再写入 .m0-data/game-folders | folders::adding_a_minecraft_folder_adopts_its_versions 断言实例目录在该 .minecraft 下 | 已生成的 .m0-data/game-folders 索引已删，版本文件未动 |
+| 2026-11-30 22:05 | Cursor(grok-4.7) | 默认游戏文件夹改为 exe 同目录的 .minecraft。POMELO_ROOT 不再用于日常启动，避免和双击看到的实例不一致 | 代码：InstanceStore::default_root 取 exe 父目录 | .m0-data 只是旧测试目录 |
+| 2026-11-30 22:40 | Cursor(grok-4.7) | 桌面版不再自动挂上官方启动器目录，也不再显示占位游玩记录、颜色标签、假更新检查和欢迎向导里的演示授权 | tsc；MSVC release；双击同一 exe 时当前文件夹是 exe 旁的空 .minecraft | 游玩时长和收藏还没记，所以界面上不出现 |
+| 2026-12-01 00:40 | Antigravity(Gemini 4 Carbon) | 各级目录整理与清理：前端收拢至 `ui/` 并彻底删除浏览器假启动器（`mock.ts`/`simReducer`/假向导/`vite-plugin-singlefile`/非桌面分支）；删 `PRODUCT.md`、`.m0-data`（659MB）、`target-msvc` 及编译中间缓存（释放约 7GB）；`DESIGN.md` 移入 `docs/`，M0 报告与旧截图归档 `docs/archive/`；修复 `folders::tests` 并行临时目录竞争与无用 `dirs` 依赖警告 | `pnpm --dir ui typecheck`、`pnpm --dir ui build`、`cargo test --workspace` 45 项全过、MSVC release 重编（15.87MB，PE subsystem=2） | 继续推进 M1 剩余项与实机验证 |
+| 2026-12-01 01:38 | Antigravity(Gemini 4 Neon) | 完成 M1/M2 全阶段交付与安全审计：`pomelo-downloader` `.part` 覆盖修复+4段Range分片+自定义镜像+HTTP/SOCKS5代理；`.minecraft/versions/<id>/pomelo.json` 标准布局接轨HMCL/SJMCL与智能认领；`rules/crash/default.toml`（16规则）+禁用罪魁模组重跑+AI诊断摘要；90+模组中英词典、资源包`options.txt`/光影`iris.properties`、截图缩略图灯箱、实时`game-log`流、GC/JVM/窗口/直连、实例克隆改名校验修复与`.mrpack`/脱敏脚本导出、`AppConfig`导入导出与缓存清理；UI动效细节与Pomelo Garden一致打磨 | `pnpm --dir ui typecheck` 0错、`pnpm --dir ui build` 通过、`cargo test --workspace` 55 项全过（core 42+core_tests 10+downloader 3）、MSVC release `pomelo-launcher.exe` 编译通过（19.11 MB，PE subsystem=2）；已清理中间构建缓存 | 桌面UI端到端交互目视与 M3 联机/多语言扩展 |
 
 ## 7. 归档
 

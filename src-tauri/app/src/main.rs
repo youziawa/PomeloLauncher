@@ -2,17 +2,16 @@
 
 //! PomeloLauncher 桌面外壳（Tauri 2）
 //!
-//! 业务逻辑全部在 `pomelo-core` / `pomelo-downloader`，本层只做薄封装与事件桥接：
-//! - 实例：列表 / 创建 / 更新 / 删除
-//! - 安装：显式触发，下载进度通过 `install-progress` 事件推送
-//! - 启动：离线账户启动原版实例，`game-exit` 事件回传退出码
-//! - 账户：离线账户的增删查（Microsoft 登录在 M1 后续接入）
+//! 业务逻辑全部在 `pomelo-core` / `pomelo-downloader`，本层只做薄封装与事件桥接。
 
 mod cred;
 
 use pomelo_core::auth::{load_accounts, save_accounts, OfflineAccount, StoredAccount};
-use pomelo_core::instance::{is_installed, Instance, InstanceStore};
-use pomelo_core::java::{scan_java, JavaRuntime};
+use pomelo_core::config::{AppConfig, CacheStats};
+use pomelo_core::content::{ResourcePackInfo, ShaderInfo};
+use pomelo_core::crash::Diagnosis;
+use pomelo_core::instance::{is_installed, now_local_minute, Instance, InstanceStore};
+use pomelo_core::java::{rescan_java, scan_java_with_root, JavaRuntime};
 use pomelo_downloader::{extract_natives, DownloadItem, Downloader};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -20,7 +19,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 struct AppState {
@@ -60,8 +59,40 @@ struct LoaderBuildInfo {
     stable: bool,
 }
 
+#[derive(Serialize, Clone)]
+struct GameExitPayload {
+    code: i32,
+    instance_id: String,
+    duration_secs: u64,
+    diagnosis: Option<Diagnosis>,
+}
+
+#[derive(Serialize, Clone)]
+struct VerifyReport {
+    ok: bool,
+    missing: usize,
+    total: usize,
+    details: Vec<String>,
+}
+
 fn store_of(state: &AppState) -> InstanceStore {
-    InstanceStore::new(state.store.root.clone())
+    pomelo_core::folders::active_store(&state.store.root)
+}
+
+fn apply_net_from_cfg(cfg: &AppConfig) {
+    let mirror = if cfg.source == "custom" {
+        Some(cfg.custom_mirror.as_str())
+    } else {
+        None
+    };
+    pomelo_core::set_net_config(&cfg.proxy, &cfg.proxy_url, mirror);
+    pomelo_downloader::set_net_config(&cfg.proxy, &cfg.proxy_url, mirror);
+}
+
+fn validate_safe_file(name: &str) -> Result<String, String> {
+    pomelo_core::content::safe_file_name(name)
+        .map(str::to_string)
+        .ok_or_else(|| format!("远端返回了不安全的文件名：{name}"))
 }
 
 #[tauri::command]
@@ -74,14 +105,94 @@ fn system_info(state: State<AppState>) -> SystemInfo {
     }
 }
 
+/* ---------------- 配置与缓存 ---------------- */
+
 #[tauri::command]
-fn list_java() -> Vec<JavaRuntime> {
-    scan_java()
+fn load_config(state: State<AppState>) -> AppConfig {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
+    apply_net_from_cfg(&cfg);
+    cfg
 }
 
 #[tauri::command]
-fn list_instances(state: State<AppState>) -> Vec<Instance> {
-    state.store.list()
+fn save_config(state: State<AppState>, config: AppConfig) -> Result<AppConfig, String> {
+    pomelo_core::config::save_config(&state.store.root, &config).map_err(|e| e.to_string())?;
+    let saved = pomelo_core::config::load_config(&state.store.root);
+    apply_net_from_cfg(&saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn export_config(app: tauri::AppHandle, state: State<AppState>) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("导出启动器配置")
+        .set_file_name("pomelo-config.json")
+        .add_filter("JSON", &["json"])
+        .blocking_save_file();
+    let Some(file) = picked else { return Err("已取消".into()) };
+    let path = file.into_path().map_err(|_| "无效的保存路径".to_string())?;
+    pomelo_core::config::export_config_to(&state.store.root, &path).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn import_config(app: tauri::AppHandle, state: State<AppState>) -> Result<AppConfig, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("导入启动器配置")
+        .add_filter("JSON", &["json"])
+        .blocking_pick_file();
+    let Some(file) = picked else { return Err("已取消".into()) };
+    let path = file.into_path().map_err(|_| "无效的文件路径".to_string())?;
+    let cfg = pomelo_core::config::import_config_from(&state.store.root, &path).map_err(|e| e.to_string())?;
+    apply_net_from_cfg(&cfg);
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn get_cache_stats(state: State<AppState>) -> CacheStats {
+    let store = store_of(&state);
+    pomelo_core::config::cache_stats(&state.store.root, &store.shared_dir())
+}
+
+#[tauri::command]
+fn clear_cache(state: State<AppState>) -> Result<u64, String> {
+    let store = store_of(&state);
+    pomelo_core::config::clear_temp_cache(&state.store.root, &store.shared_dir()).map_err(|e| e.to_string())
+}
+
+/* ---------------- Java ---------------- */
+
+#[tauri::command]
+fn list_java(state: State<AppState>) -> Vec<JavaRuntime> {
+    scan_java_with_root(&state.store.root)
+}
+
+#[tauri::command]
+fn rescan_java_cmd(state: State<AppState>) -> Vec<JavaRuntime> {
+    rescan_java(Some(&state.store.root))
+}
+
+/* ---------------- 实例与游戏文件夹 ---------------- */
+
+#[tauri::command]
+async fn list_instances(state: State<'_, AppState>) -> Result<Vec<Instance>, String> {
+    let store = store_of(&state);
+    tokio::task::spawn_blocking(move || {
+        let _ = pomelo_core::folders::adopt_versions(&store);
+        let mut list = store.list();
+        for inst in &mut list {
+            let _ = store.ensure_layout(inst);
+        }
+        list
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -122,17 +233,28 @@ async fn create_instance(
     isolation: Option<String>,
     with_api: Option<bool>,
 ) -> Result<Instance, String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
     let mut inst = store
-        .create(&name, &version, &loader, isolation.as_deref().unwrap_or("full"))
+        .create(&name, &version, &loader, isolation.as_deref().unwrap_or(&cfg.isolation))
         .map_err(|e| e.to_string())?;
-    inst.loader_version = loader_version.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|s| s.to_string());
+    inst.memory_mb = cfg.memory;
+    inst.gc = Some(cfg.default_gc.clone());
+    inst.loader_version = loader_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     if loader != "vanilla" {
-        materialize_loader(&app, &store, &mut inst, true).await?;
+        materialize_loader(&app, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
+    } else {
+        store.save(&inst).map_err(|e| e.to_string())?;
     }
     if with_api.unwrap_or(false) && (loader == "fabric" || loader == "quilt") {
         let slug = if loader == "quilt" { "qsl" } else { "fabric-api" };
-        install_slug(&store, &inst, slug, &loader).await.map_err(|e| format!("实例已创建，但前置库下载失败：{e}"))?;
+        install_slug(&store, &inst, slug, &loader)
+            .await
+            .map_err(|e| format!("实例已创建，但前置库下载失败：{e}"))?;
     }
     Ok(store.load(&inst.id).unwrap_or(inst))
 }
@@ -142,12 +264,13 @@ async fn materialize_loader(
     store: &InstanceStore,
     inst: &mut Instance,
     mirror: bool,
+    concurrency: usize,
 ) -> Result<(), String> {
     let loader = inst.loader.clone();
     let want = inst.loader_version.clone().filter(|s| !s.is_empty());
     if loader == "forge" || loader == "neoforge" {
         store.save(inst).map_err(|e| e.to_string())?;
-        install_with_loader(app, store, &inst.id, mirror).await?;
+        install_with_loader(app, store, &inst.id, mirror, concurrency).await?;
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -173,19 +296,23 @@ async fn materialize_loader(
         } else {
             "net.fabricmc:fabric-loader:"
         };
-        inst.loader_version = profile.libraries.iter().find_map(|l| {
-            if l.name.starts_with(marker) {
-                Some(l.name.rsplit(':').next().unwrap_or("").to_string())
-            } else {
-                None
-            }
-        }).or_else(|| want);
+        inst.loader_version = profile
+            .libraries
+            .iter()
+            .find_map(|l| {
+                if l.name.starts_with(marker) {
+                    Some(l.name.rsplit(':').next().unwrap_or("").to_string())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| want);
         store.save(inst).map_err(|e| e.to_string())?;
-        install_chain(app, store, inst, mirror).await?;
+        install_chain(app, store, inst, mirror, concurrency).await?;
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
-    install_chain(app, store, inst, mirror).await
+    install_chain(app, store, inst, mirror, concurrency).await
 }
 
 async fn install_slug(store: &InstanceStore, inst: &Instance, slug: &str, loader: &str) -> Result<(), String> {
@@ -193,7 +320,8 @@ async fn install_slug(store: &InstanceStore, inst: &Instance, slug: &str, loader
         .await
         .map_err(|e| e.to_string())?;
     let file = version.primary_file().ok_or_else(|| format!("{slug} 没有可下载文件"))?;
-    let target = store.game_dir(&inst.id).join("mods").join(&file.filename);
+    let safe_name = validate_safe_file(&file.filename)?;
+    let target = store.game_dir(&inst.id).join("mods").join(safe_name);
     let item = DownloadItem {
         url: file.url.clone(),
         target,
@@ -204,6 +332,7 @@ async fn install_slug(store: &InstanceStore, inst: &Instance, slug: &str, loader
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 fn update_instance(
     state: State<AppState>,
@@ -211,6 +340,14 @@ fn update_instance(
     memory_mb: Option<u32>,
     java_path: Option<String>,
     isolation: Option<String>,
+    favorite: Option<bool>,
+    tag: Option<String>,
+    gc: Option<String>,
+    jvm_args: Option<String>,
+    window_width: Option<u32>,
+    window_height: Option<u32>,
+    fullscreen: Option<bool>,
+    auto_server: Option<String>,
 ) -> Result<Instance, String> {
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -223,40 +360,291 @@ fn update_instance(
     if let Some(mode) = isolation {
         inst.isolation = pomelo_core::instance::normalize_isolation(&mode);
     }
+    if let Some(fav) = favorite {
+        inst.favorite = fav;
+    }
+    if let Some(t) = tag {
+        inst.tag = if t.trim().is_empty() { None } else { Some(t.trim().to_string()) };
+    }
+    if let Some(g) = gc {
+        inst.gc = if g.trim().is_empty() { None } else { Some(g.trim().to_string()) };
+    }
+    if let Some(args) = jvm_args {
+        inst.jvm_args = if args.trim().is_empty() { None } else { Some(args) };
+    }
+    if let Some(w) = window_width {
+        inst.window_width = if w == 0 { None } else { Some(w) };
+    }
+    if let Some(h) = window_height {
+        inst.window_height = if h == 0 { None } else { Some(h) };
+    }
+    if let Some(fs) = fullscreen {
+        inst.fullscreen = fs;
+    }
+    if let Some(srv) = auto_server {
+        inst.auto_server = if srv.trim().is_empty() { None } else { Some(srv.trim().to_string()) };
+    }
     store.save(&inst).map_err(|e| e.to_string())?;
     store.ensure_layout(&inst).map_err(|e| e.to_string())?;
     Ok(inst)
 }
 
 #[tauri::command]
-fn delete_instance(state: State<AppState>, id: String) -> Result<(), String> {
+fn rename_instance(state: State<AppState>, id: String, name: String) -> Result<Instance, String> {
+    store_of(&state).rename(&id, &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn clone_instance(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    include_saves: Option<bool>,
+) -> Result<Instance, String> {
     let store = store_of(&state);
-    store.remove_instance(&id).map_err(|e| e.to_string())
+    let inc = include_saves.unwrap_or(false);
+    tokio::task::spawn_blocking(move || store.clone_instance(&id, &name, inc))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn verify_instance(state: State<'_, AppState>, id: String) -> Result<VerifyReport, String> {
+    let store = store_of(&state);
+    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let launch_id = pomelo_core::instance::launch_id(&inst);
+    let chain = pomelo_core::meta::load_version_chain(
+        &store.versions_dir(),
+        &launch_id,
+        pomelo_core::meta::OFFICIAL_MANIFEST,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let resolved = pomelo_core::meta::resolve_chain(&chain).map_err(|e| e.to_string())?;
+    let env = pomelo_core::meta::Env::current();
+
+    tokio::task::spawn_blocking(move || {
+        let mut total = 0usize;
+        let mut missing = 0usize;
+        let mut details = Vec::new();
+        let jar = store
+            .versions_dir()
+            .join(&resolved.jar_id)
+            .join(format!("{}.jar", resolved.jar_id));
+        total += 1;
+        if !jar.is_file() {
+            missing += 1;
+            details.push(format!("缺少核心客户端：{}.jar", resolved.jar_id));
+        }
+        for lib in pomelo_core::meta::classpath_libraries(&resolved, &env) {
+            if let Some(art) = pomelo_core::meta::artifact_of(lib) {
+                if let Some(rel) = art.path.or_else(|| pomelo_core::meta::library_path(&lib.name)) {
+                    total += 1;
+                    let p = store.libraries_dir().join(&rel);
+                    if !p.is_file() {
+                        missing += 1;
+                        if details.len() < 8 {
+                            details.push(format!("缺少库：{rel}"));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(idx) = &resolved.asset_index {
+            let idx_path = store.assets_dir().join("indexes").join(format!("{}.json", idx.id));
+            total += 1;
+            if let Ok(text) = std::fs::read_to_string(&idx_path) {
+                if let Ok(asset_idx) = serde_json::from_str::<pomelo_core::meta::AssetIndex>(&text) {
+                    for obj in asset_idx.objects.values() {
+                        total += 1;
+                        let p = store.assets_dir().join("objects").join(&obj.hash[0..2]).join(&obj.hash);
+                        if !p.is_file() {
+                            missing += 1;
+                            if details.len() < 8 {
+                                details.push(format!("缺少资产对象：{}", &obj.hash[..8]));
+                            }
+                        }
+                    }
+                }
+            } else {
+                missing += 1;
+                details.push(format!("缺少资产索引：{}.json", idx.id));
+            }
+        }
+        VerifyReport { ok: missing == 0, missing, total, details }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn repair_instance(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let store = store_of(&state);
+    install_with_loader(&app, &store, &id, cfg.source != "official", cfg.concurrency).await
+}
+
+#[tauri::command]
+async fn export_launch_script(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    account_uuid: String,
+) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let store = store_of(&state);
+    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let chain = pomelo_core::meta::load_version_chain(
+        &store.versions_dir(),
+        &pomelo_core::instance::launch_id(&inst),
+        pomelo_core::meta::OFFICIAL_MANIFEST,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let resolved = pomelo_core::meta::resolve_chain(&chain).map_err(|e| e.to_string())?;
+    let env = pomelo_core::meta::Env::current();
+    let required = resolved
+        .java_version
+        .as_ref()
+        .map(|j| j.major_version)
+        .unwrap_or_else(|| pomelo_core::java::required_java_major(&inst.mc_version));
+    let java_path = match &inst.java_path {
+        Some(p) if !p.trim().is_empty() => PathBuf::from(p),
+        _ => {
+            let runtimes = scan_java_with_root(&state.store.root);
+            pomelo_core::java::select_java_major(&runtimes, required)
+                .map(|r| r.path.clone())
+                .unwrap_or_else(|_| PathBuf::from("java"))
+        }
+    };
+    let paths = pomelo_core::launch::LaunchPaths {
+        game_dir: store.game_dir(&inst.id),
+        libraries_dir: store.libraries_dir(),
+        assets_dir: store.assets_dir(),
+        natives_dir: store.natives_dir(&resolved.id),
+        client_jar: store
+            .versions_dir()
+            .join(&resolved.jar_id)
+            .join(format!("{}.jar", resolved.jar_id)),
+    };
+    let accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let stored = accounts.iter().find(|a| a.uuid == account_uuid).cloned();
+    let session = match stored.as_ref().map(|a| a.kind.as_str()) {
+        Some("microsoft") => pomelo_core::launch::SessionKind::Microsoft,
+        Some("authlib") => pomelo_core::launch::SessionKind::Yggdrasil,
+        _ => pomelo_core::launch::SessionKind::Offline,
+    };
+    let account = match stored {
+        Some(a) => OfflineAccount { name: a.name, uuid: a.uuid, access_token: "TOKEN".into() },
+        None => OfflineAccount::new("Player"),
+    };
+    let args = pomelo_core::launch::build_arguments(&resolved, &paths, &inst, &account, inst.memory_mb, session, &env)
+        .map_err(|e| e.to_string())?;
+    let ext = if cfg!(windows) { "bat" } else { "sh" };
+    let default_name = format!("launch-{}.{ext}", inst.id);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("导出启动脚本")
+        .set_file_name(&default_name)
+        .add_filter("启动脚本", &[ext])
+        .blocking_save_file();
+    let Some(file) = picked else { return Err("已取消".into()) };
+    let out_path = file.into_path().map_err(|_| "无效路径".to_string())?;
+    let script = pomelo_core::export::format_launch_script(&java_path, &args, &paths.game_dir, cfg!(windows));
+    std::fs::write(&out_path, script).map_err(|e| e.to_string())?;
+    Ok(out_path.display().to_string())
+}
+
+#[tauri::command]
+async fn export_mrpack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    include_mods: Option<bool>,
+    include_config: Option<bool>,
+    include_resourcepacks: Option<bool>,
+    include_shaderpacks: Option<bool>,
+) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let store = store_of(&state);
+    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let game_dir = store.game_dir(&inst.id);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("导出为 .mrpack 整合包")
+        .set_file_name(&format!("{}.mrpack", inst.id))
+        .add_filter("Modrinth 整合包", &["mrpack"])
+        .blocking_save_file();
+    let Some(file) = picked else { return Err("已取消".into()) };
+    let dest = file.into_path().map_err(|_| "无效路径".to_string())?;
+
+    let mut dirs = Vec::new();
+    if include_mods.unwrap_or(true) { dirs.push("mods"); }
+    if include_config.unwrap_or(true) { dirs.push("config"); }
+    if include_resourcepacks.unwrap_or(false) { dirs.push("resourcepacks"); }
+    if include_shaderpacks.unwrap_or(false) { dirs.push("shaderpacks"); }
+
+    let count = tokio::task::spawn_blocking(move || {
+        pomelo_core::export::export_mrpack(&inst, &game_dir, &dest, &dirs).map(|c| (c, dest))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    Ok(format!("{}（打包 {} 个文件）", count.1.display(), count.0))
+}
+
+#[tauri::command]
+async fn delete_instance(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    if state.game.lock().ok().and_then(|guard| guard.as_ref().map(|child| child.id())).is_some() {
+        return Err("请先结束正在运行的游戏，再删除版本".into());
+    }
+    let store = store_of(&state);
+    tokio::task::spawn_blocking(move || store.delete_version(&id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
 fn open_data_dir(state: State<AppState>) -> Result<(), String> {
     let root = state.store.root.clone();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    open_path(&root)
+}
+
+#[tauri::command]
+fn open_external_url(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("仅支持打开 http/https 链接".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+fn open_path(dir: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        std::process::Command::new("explorer").arg(&root).spawn().map(|_| ()).map_err(|e| e.to_string())
+        std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg(&root).spawn().map(|_| ()).map_err(|e| e.to_string())
+        std::process::Command::new("open").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        std::process::Command::new("xdg-open").arg(&root).spawn().map(|_| ()).map_err(|e| e.to_string())
+        std::process::Command::new("xdg-open").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
     }
 }
 
 #[tauri::command]
 async fn list_versions(kind: Option<String>, limit: Option<usize>) -> Result<Vec<VersionInfo>, String> {
     let manifest = pomelo_core::meta::fetch_manifest_fallback(&[
-        pomelo_core::meta::OFFICIAL_MANIFEST,
         pomelo_core::meta::BMCLAPI_MANIFEST,
+        pomelo_core::meta::OFFICIAL_MANIFEST,
     ])
     .await
     .map_err(|e| e.to_string())?;
@@ -296,8 +684,13 @@ async fn list_loader_versions(game_version: String, loader: String) -> Result<Ve
 
 /* ---------------- 安装 ---------------- */
 
-/// 共享安装流水线：解析版本链 → 下载（进度事件）→ natives → 标记已安装
-async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Instance, mirror: bool) -> Result<(), String> {
+async fn install_chain(
+    app: &tauri::AppHandle,
+    store: &InstanceStore,
+    inst: &Instance,
+    mirror: bool,
+    concurrency: usize,
+) -> Result<(), String> {
     let manifest_url = if mirror {
         pomelo_core::meta::BMCLAPI_MANIFEST
     } else {
@@ -333,6 +726,17 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
             size: art.size,
         });
     }
+    let natives = pomelo_core::meta::native_artifacts(&resolved, &env);
+    for (_, art, _) in &natives {
+        if let Some(rel) = art.path.clone() {
+            items.push(DownloadItem {
+                url: art.url.clone(),
+                target: store.libraries_dir().join(rel),
+                sha1: art.sha1.clone(),
+                size: art.size,
+            });
+        }
+    }
     if let Some(index) = &resolved.asset_index {
         if let Some(url) = &index.url {
             items.push(DownloadItem {
@@ -341,7 +745,13 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
                 sha1: index.sha1.clone(),
                 size: index.size,
             });
-            let client = reqwest::Client::builder().user_agent("PomeloLauncher/0.1").build().map_err(|e| e.to_string())?;
+            let client = pomelo_core::http_client(
+                reqwest::Client::builder()
+                    .user_agent("PomeloLauncher/0.1")
+                    .timeout(Duration::from_secs(30)),
+            )
+            .build()
+            .map_err(|e| e.to_string())?;
             let urls: Vec<String> = if mirror {
                 vec![pomelo_downloader::mirror_url(url), url.clone()]
             } else {
@@ -381,7 +791,7 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
     );
     let ah = app.clone();
     let ticks = Arc::new(AtomicUsize::new(0));
-    let summary = Downloader::new(mirror, 8)
+    let summary = Downloader::new(mirror, concurrency.clamp(1, 64))
         .download_all_with_progress(items, move |cur, total, bytes| {
             let n = ticks.fetch_add(1, Ordering::SeqCst);
             if n % 20 == 0 || cur == total {
@@ -400,10 +810,10 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
         .await
         .map_err(|e| e.to_string())?;
 
-    for (_, art) in pomelo_core::meta::native_artifacts(&resolved, &env) {
+    for (_, art, excludes) in natives {
         if let Some(rel) = art.path.clone() {
             let jar = store.libraries_dir().join(rel);
-            let _ = extract_natives(&jar, &store.natives_dir(&resolved.id), &[]);
+            let _ = extract_natives(&jar, &store.natives_dir(&resolved.id), &excludes);
         }
     }
 
@@ -428,28 +838,39 @@ async fn install_chain(app: &tauri::AppHandle, store: &InstanceStore, inst: &Ins
 
 #[tauri::command]
 async fn install_instance(app: tauri::AppHandle, state: State<'_, AppState>, id: String, mirror: bool) -> Result<(), String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
-    install_with_loader(&app, &store, &id, mirror).await
+    install_with_loader(&app, &store, &id, mirror, cfg.concurrency).await
 }
 
-/// 原版走下载链。Forge/NeoForge 先运行其官方安装器，再补齐版本链里缺的文件。
-async fn install_with_loader(app: &tauri::AppHandle, store: &InstanceStore, id: &str, mirror: bool) -> Result<(), String> {
+async fn install_with_loader(
+    app: &tauri::AppHandle,
+    store: &InstanceStore,
+    id: &str,
+    mirror: bool,
+    concurrency: usize,
+) -> Result<(), String> {
     let inst = store.load(id).map_err(|e| e.to_string())?;
     if (inst.loader == "forge" || inst.loader == "neoforge") && inst.launch_version.is_none() {
         run_official_installer(app, store, &inst).await?;
     }
     let inst = store.load(id).map_err(|e| e.to_string())?;
-    install_chain(app, store, &inst, mirror).await
+    install_chain(app, store, &inst, mirror, concurrency).await
 }
 
 async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, inst: &Instance) -> Result<(), String> {
-    let loader_version = inst.loader_version.clone().filter(|s| !s.is_empty())
+    let loader_version = inst
+        .loader_version
+        .clone()
+        .filter(|s| !s.is_empty())
         .ok_or_else(|| "没有选择加载器版本".to_string())?;
     let urls = pomelo_core::loaders::installer_urls(&inst.loader, &inst.mc_version, &loader_version);
     if urls.is_empty() {
         return Err("这个加载器没有官方安装器".into());
     }
-    let jar_path = store.instance_dir(&inst.id).join(format!("{}-{}-installer.jar", inst.loader, loader_version));
+    let jar_path = store
+        .instance_dir(&inst.id)
+        .join(format!("{}-{}-installer.jar", inst.loader, loader_version));
     let _ = app.emit("install-progress", InstallProgress {
         phase: "download".into(), current: 0, total: 1, bytes: 0,
         message: format!("下载 {} {} 安装器", inst.loader, loader_version),
@@ -466,7 +887,7 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
     if !ok {
         return Err(last_err);
     }
-    let runtimes = scan_java();
+    let runtimes = pomelo_core::java::scan_java();
     let required = pomelo_core::java::required_java_major(&inst.mc_version).max(17);
     let java = pomelo_core::java::select_java_major(&runtimes, required)
         .or_else(|_| pomelo_core::java::select_java(&runtimes, &inst.mc_version))
@@ -492,13 +913,14 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x08000000);
+            cmd.creation_flags(0x0800_0000);
         }
         cmd.output()
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| format!("无法启动安装器：{e}"))?;
+    let _ = std::fs::remove_file(&jar_path);
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         let out = String::from_utf8_lossy(&output.stdout);
@@ -528,7 +950,8 @@ async fn run_official_installer(app: &tauri::AppHandle, store: &InstanceStore, i
     Ok(())
 }
 
-/// 从 Modrinth 安装模组/资源包/光影到指定实例（真实下载）
+/* ---------------- 资源中心与模组管理 ---------------- */
+
 #[tauri::command]
 async fn install_mod(
     state: State<'_, AppState>,
@@ -552,12 +975,13 @@ async fn install_mod(
             .map_err(|e| e.to_string())?
     };
     let file = version.primary_file().ok_or_else(|| "该版本没有可下载文件".to_string())?;
+    let safe_name = validate_safe_file(&file.filename)?;
     let subdir = match category.as_str() {
         "resourcepack" => "resourcepacks",
         "shader" => "shaderpacks",
         _ => "mods",
     };
-    let target = store.game_dir(&inst.id).join(subdir).join(&file.filename);
+    let target = store.game_dir(&inst.id).join(subdir).join(safe_name);
     let item = DownloadItem {
         url: file.url.clone(),
         target,
@@ -614,6 +1038,7 @@ struct CurseHit {
     id: i64,
     slug: String,
     name: String,
+    zh_name: Option<String>,
     summary: String,
     downloads: i64,
     icon_url: String,
@@ -626,24 +1051,29 @@ async fn search_modrinth(query: String, category: String) -> Result<Vec<CurseHit
         "mod" | "resourcepack" | "shader" | "modpack" => Some(category.as_str()),
         _ => None,
     };
-    let list = pomelo_core::modrinth::search_projects(query.trim(), kind)
+    let translated = pomelo_core::i18n_mods::translate_query(&query);
+    let list = pomelo_core::modrinth::search_projects(&translated, kind)
         .await
         .map_err(|e| e.to_string())?;
     Ok(list
         .into_iter()
-        .map(|p| CurseHit {
-            id: 0,
-            slug: p.slug,
-            name: p.title,
-            summary: p.description,
-            downloads: p.downloads,
-            icon_url: p.icon_url,
-            category: match p.project_type.as_str() {
-                "resourcepack" => "resourcepack".into(),
-                "shader" => "shader".into(),
-                "modpack" => "modpack".into(),
-                _ => "mod".into(),
-            },
+        .map(|p| {
+            let zh_name = pomelo_core::i18n_mods::zh_name_for(&p.slug, &p.title).map(str::to_string);
+            CurseHit {
+                id: 0,
+                slug: p.slug,
+                name: p.title,
+                zh_name,
+                summary: p.description,
+                downloads: p.downloads,
+                icon_url: p.icon_url,
+                category: match p.project_type.as_str() {
+                    "resourcepack" => "resourcepack".into(),
+                    "shader" => "shader".into(),
+                    "modpack" => "modpack".into(),
+                    _ => "mod".into(),
+                },
+            }
         })
         .collect())
 }
@@ -656,9 +1086,10 @@ async fn search_curseforge(
     game_version: Option<String>,
     loader: Option<String>,
 ) -> Result<Vec<CurseHit>, String> {
+    let translated = pomelo_core::i18n_mods::translate_query(&query);
     let list = pomelo_core::curseforge::search(
         &api_key,
-        &query,
+        &translated,
         &category,
         game_version.as_deref(),
         loader.as_deref(),
@@ -667,14 +1098,18 @@ async fn search_curseforge(
     .map_err(|e| e.to_string())?;
     Ok(list
         .into_iter()
-        .map(|p| CurseHit {
-            id: p.id,
-            slug: p.slug,
-            name: p.name,
-            summary: p.summary,
-            downloads: p.downloads,
-            icon_url: p.icon_url,
-            category: p.category,
+        .map(|p| {
+            let zh_name = pomelo_core::i18n_mods::zh_name_for(&p.slug, &p.name).map(str::to_string);
+            CurseHit {
+                id: p.id,
+                slug: p.slug,
+                name: p.name,
+                zh_name,
+                summary: p.summary,
+                downloads: p.downloads,
+                icon_url: p.icon_url,
+                category: p.category,
+            }
         })
         .collect())
 }
@@ -723,6 +1158,7 @@ async fn install_curse_file(
     let (url, file) = pomelo_core::curseforge::resolve_download(&api_key, mod_id, file_id)
         .await
         .map_err(|e| e.to_string())?;
+    let safe_name = validate_safe_file(&file.file_name)?;
     let store = store_of(&state);
     let inst = store.load(&instance_id).map_err(|e| e.to_string())?;
     let subdir = match category.as_str() {
@@ -730,7 +1166,7 @@ async fn install_curse_file(
         "shader" => "shaderpacks",
         _ => "mods",
     };
-    let target = store.game_dir(&inst.id).join(subdir).join(&file.file_name);
+    let target = store.game_dir(&inst.id).join(subdir).join(safe_name);
     let item = DownloadItem {
         url,
         target,
@@ -741,10 +1177,104 @@ async fn install_curse_file(
     Ok(file.file_name)
 }
 
+#[derive(Serialize)]
+struct ModUpdateInfo {
+    name: String,
+    latest_version_id: String,
+    latest_version_number: String,
+    filename: String,
+}
+
+#[tauri::command]
+async fn check_mod_updates(state: State<'_, AppState>, id: String) -> Result<Vec<ModUpdateInfo>, String> {
+    let store = store_of(&state);
+    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let game_dir = store.game_dir(&inst.id);
+    let mods = pomelo_core::content::list_mods(&game_dir);
+    let mut hash_to_name = std::collections::HashMap::new();
+    let mut hashes = Vec::new();
+    for m in mods {
+        if let Ok(Some(h)) = pomelo_core::content::sha1_of_mod(&game_dir, &m.name) {
+            hash_to_name.insert(h.clone(), m.name);
+            hashes.push(h);
+        }
+    }
+    let updates = pomelo_core::modrinth::check_updates(&hashes, &inst.mc_version, Some(&inst.loader))
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (hash, ver) in updates {
+        let Some(old_name) = hash_to_name.get(&hash) else { continue };
+        let Some(file) = ver.primary_file() else { continue };
+        let remote_sha1 = file.hashes.get("sha1").map(String::as_str).unwrap_or("");
+        if !remote_sha1.is_empty() && remote_sha1 != hash {
+            out.push(ModUpdateInfo {
+                name: old_name.clone(),
+                latest_version_id: ver.id.clone(),
+                latest_version_number: ver.version_number.clone(),
+                filename: file.filename.clone(),
+            });
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn update_instance_mod(
+    state: State<'_, AppState>,
+    id: String,
+    old_name: String,
+    version_id: String,
+) -> Result<String, String> {
+    let store = store_of(&state);
+    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let game_dir = store.game_dir(&inst.id);
+    let was_enabled = pomelo_core::content::list_mods(&game_dir)
+        .into_iter()
+        .find(|m| m.name == old_name)
+        .map(|m| m.enabled)
+        .unwrap_or(true);
+    let ver = pomelo_core::modrinth::version_by_id(&version_id).await.map_err(|e| e.to_string())?;
+    let file = ver.primary_file().ok_or_else(|| "新版没有可下载文件".to_string())?;
+    let safe_name = validate_safe_file(&file.filename)?;
+    let target = game_dir.join("mods").join(if was_enabled {
+        safe_name.clone()
+    } else {
+        format!("{safe_name}.disabled")
+    });
+    let item = DownloadItem {
+        url: file.url.clone(),
+        target,
+        sha1: file.hashes.get("sha1").cloned(),
+        size: Some(file.size),
+    };
+    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    if safe_name != old_name {
+        let _ = pomelo_core::content::delete_mod(&game_dir, &old_name);
+    }
+    Ok(safe_name)
+}
+
+#[tauri::command]
+fn pick_and_install_mods(app: tauri::AppHandle, state: State<AppState>, id: String) -> Result<usize, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择本地模组 (.jar)")
+        .add_filter("Minecraft 模组", &["jar"])
+        .blocking_pick_files();
+    let Some(files) = picked else { return Err("已取消".into()) };
+    let paths: Vec<PathBuf> = files.into_iter().filter_map(|f| f.into_path().ok()).collect();
+    let game_dir = store_of(&state).game_dir(&id);
+    pomelo_core::content::install_local_mods(&game_dir, &paths).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn import_mrpack(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = app.dialog()
+    let picked = app
+        .dialog()
         .file()
         .set_title("选择整合包")
         .add_filter("整合包", &["mrpack", "zip"])
@@ -761,6 +1291,7 @@ async fn import_mrpack(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
 }
 
 async fn import_modrinth_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, path: &std::path::Path) -> Result<String, String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
     let index = pomelo_core::mrpack::read_index(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
     let mut inst = store
@@ -769,9 +1300,9 @@ async fn import_modrinth_pack(app: &tauri::AppHandle, state: &State<'_, AppState
     inst.loader_version = index.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
     if index.loader == "vanilla" {
-        install_chain(app, &store, &inst, true).await?;
+        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency).await?;
     } else {
-        materialize_loader(app, &store, &mut inst, true).await?;
+        materialize_loader(app, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
     }
     let game = store.game_dir(&inst.id);
     let overrides = pomelo_core::mrpack::extract_overrides(path, &game).map_err(|e| e.to_string())?;
@@ -795,12 +1326,13 @@ async fn import_modrinth_pack(app: &tauri::AppHandle, state: &State<'_, AppState
             sha1: file.sha1.clone(),
             size: file.size,
         };
-        Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+        Downloader::new(cfg.source != "official", cfg.concurrency).download(&item).await.map_err(|e| e.to_string())?;
     }
     Ok(format!("{}（覆盖 {} 个文件，下载 {} 个）", index.name, overrides, total))
 }
 
 async fn import_curse_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, path: &std::path::Path) -> Result<String, String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
     let pack = pomelo_core::packs::read_curse(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
     let mut inst = store
@@ -809,9 +1341,9 @@ async fn import_curse_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
     if pack.loader == "vanilla" {
-        install_chain(app, &store, &inst, true).await?;
+        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency).await?;
     } else {
-        materialize_loader(app, &store, &mut inst, true).await?;
+        materialize_loader(app, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
     }
     let game = store.game_dir(&inst.id);
     let overrides = pomelo_core::packs::extract_prefixes(path, &game, &[&pack.overrides]).map_err(|e| e.to_string())?;
@@ -824,20 +1356,22 @@ async fn import_curse_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
             bytes: 0,
             message: format!("CurseForge 文件 {}/{}", i + 1, total),
         });
-        let (url, meta) = pomelo_core::curseforge::resolve_download("", file.project_id, file.file_id)
+        let (url, meta) = pomelo_core::curseforge::resolve_download(&cfg.curseforge_key, file.project_id, file.file_id)
             .await
             .map_err(|e| e.to_string())?;
-        let dest = game.join("mods").join(&meta.file_name);
+        let safe_name = validate_safe_file(&meta.file_name)?;
+        let dest = game.join("mods").join(safe_name);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let item = DownloadItem { url, target: dest, sha1: meta.sha1, size: if meta.size > 0 { Some(meta.size) } else { None } };
-        Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+        Downloader::new(cfg.source != "official", cfg.concurrency).download(&item).await.map_err(|e| e.to_string())?;
     }
     Ok(format!("{}（覆盖 {} 个文件，下载 {} 个模组）", pack.name, overrides, total))
 }
 
 async fn import_multi_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, path: &std::path::Path) -> Result<String, String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
     let pack = pomelo_core::packs::read_multi(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
     let mut inst = store
@@ -846,9 +1380,9 @@ async fn import_multi_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
     if pack.loader == "vanilla" {
-        install_chain(app, &store, &inst, true).await?;
+        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency).await?;
     } else {
-        materialize_loader(app, &store, &mut inst, true).await?;
+        materialize_loader(app, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
     }
     let game = store.game_dir(&inst.id);
     let copied = pomelo_core::packs::extract_prefixes(path, &game, &[".minecraft", "minecraft", "overrides"])
@@ -856,8 +1390,9 @@ async fn import_multi_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
     Ok(format!("{}（解出 {} 个文件）", pack.name, copied))
 }
 
-/* ---------------- 启动 ---------------- */
+/* ---------------- 启动与进程守护 ---------------- */
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn launch_instance(
     app: tauri::AppHandle,
@@ -866,9 +1401,11 @@ async fn launch_instance(
     account_uuid: String,
     memory: u32,
     preflight: Option<bool>,
+    server_override: Option<String>,
+    visibility: Option<String>,
 ) -> Result<u32, String> {
     let store = store_of(&state);
-    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let mut inst = store.load(&id).map_err(|e| e.to_string())?;
     let chain = pomelo_core::meta::load_version_chain(
         &store.versions_dir(),
         &pomelo_core::instance::launch_id(&inst),
@@ -893,10 +1430,10 @@ async fn launch_instance(
     let java_path = match &inst.java_path {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
         _ => {
-            let runtimes = scan_java();
+            let runtimes = scan_java_with_root(&state.store.root);
             match pomelo_core::java::select_java_major(&runtimes, required) {
                 Ok(rt) if rt.major >= required => rt.path.clone(),
-                _ => pomelo_core::runtime::ensure_runtime(&store.root, &component, required)
+                _ => pomelo_core::runtime::ensure_runtime(&state.store.root, &component, required)
                     .await
                     .map_err(|e| e.to_string())?,
             }
@@ -908,7 +1445,10 @@ async fn launch_instance(
         libraries_dir: store.libraries_dir(),
         assets_dir: store.assets_dir(),
         natives_dir: store.natives_dir(&resolved.id),
-        client_jar: store.versions_dir().join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id)),
+        client_jar: store
+            .versions_dir()
+            .join(&resolved.jar_id)
+            .join(format!("{}.jar", resolved.jar_id)),
     };
     if !paths.client_jar.exists() {
         return Err(format!("客户端文件不存在，请先安装 {}", inst.mc_version));
@@ -917,7 +1457,9 @@ async fn launch_instance(
         if memory < 512 {
             return Err("内存低于 512MB，请在实例设置里调高后再启动".into());
         }
-        let seen = scan_java().into_iter().find(|j| j.path == java_path)
+        let seen = scan_java_with_root(&state.store.root)
+            .into_iter()
+            .find(|j| j.path == java_path)
             .or_else(|| pomelo_core::java::probe_java(&java_path));
         if let Some(rt) = seen {
             if rt.major < required {
@@ -925,41 +1467,97 @@ async fn launch_instance(
             }
         }
     }
-    for (_, art) in pomelo_core::meta::native_artifacts(&resolved, &env) {
+    for (_, art, excludes) in pomelo_core::meta::native_artifacts(&resolved, &env) {
         if let Some(rel) = art.path.clone() {
-            let _ = extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &[]);
+            let _ = extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &excludes);
         }
     }
 
-    let mut accounts = load_accounts(&store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
     for item in &mut accounts {
         cred::hydrate(item);
     }
-    let stored = accounts.iter().find(|a| a.uuid == account_uuid).cloned();
-    let (name, uuid, token, is_ms) = match &stored {
-        Some(a) => (a.name.clone(), a.uuid.clone(), a.access_token.clone(), a.kind == "microsoft"),
+    let mut stored = accounts.iter().find(|a| a.uuid == account_uuid).cloned();
+    if let Some(ref mut acc) = stored {
+        if acc.kind == "microsoft" {
+            if let Some(rt) = acc.refresh_token.clone().filter(|s| !s.is_empty() && s != "keyring") {
+                if let Ok(refreshed) = pomelo_core::auth::refresh_msa_token(&rt).await {
+                    acc.access_token = refreshed.access_token;
+                    acc.refresh_token = refreshed.refresh_token;
+                    let mut stashed = acc.clone();
+                    cred::stash(&mut stashed);
+                    if let Some(slot) = accounts.iter_mut().find(|a| a.uuid == stashed.uuid) {
+                        *slot = stashed;
+                    }
+                    let _ = save_accounts(&state.store.root, &accounts);
+                }
+            }
+        }
+    }
+    let session = match stored.as_ref().map(|a| a.kind.as_str()) {
+        Some("microsoft") => pomelo_core::launch::SessionKind::Microsoft,
+        Some("authlib") => pomelo_core::launch::SessionKind::Yggdrasil,
+        _ => pomelo_core::launch::SessionKind::Offline,
+    };
+    let (name, uuid, token) = match &stored {
+        Some(a) => (a.name.clone(), a.uuid.clone(), a.access_token.clone()),
         None => {
             let o = OfflineAccount::new("Player");
-            (o.name, o.uuid, o.access_token, false)
+            (o.name, o.uuid, o.access_token)
         }
     };
     let account = OfflineAccount { name, uuid, access_token: token };
-    let mut args = pomelo_core::launch::build_arguments(&resolved, &paths, &inst, &account, memory, is_ms, &env)
-        .map_err(|e| e.to_string())?;
-    if let Some(api) = stored.as_ref().and_then(|a| a.yggdrasil.clone()).filter(|s| !s.trim().is_empty()) {
-        let agent = pomelo_core::yggdrasil::ensure_agent(&store.root).await.map_err(|e| e.to_string())?;
-        let agent_path = agent.display().to_string().replace('\\', "/");
-        args.insert(0, format!("-javaagent:{agent_path}={}", api.trim().trim_end_matches('/')));
-        args.insert(1, "-Dauthlibinjector.side=client".into());
-    }
-    let child = pomelo_core::launch::spawn(&java_path, &args, &paths.game_dir).map_err(|e| e.to_string())?;
-    let pid = child.id();
-    let mut child = child;
-    pomelo_core::launch::pipe_to_log(
-        &mut child,
-        &store.game_dir(&inst.id).join("logs").join("launcher.log"),
+    let mut args = pomelo_core::launch::build_arguments_with_server(
+        &resolved,
+        &paths,
+        &inst,
+        &account,
+        memory,
+        session,
+        &env,
+        server_override.as_deref(),
     )
     .map_err(|e| e.to_string())?;
+    if let Some(api) = stored.as_ref().and_then(|a| a.yggdrasil.clone()).filter(|s| !s.trim().is_empty()) {
+        let agent = pomelo_core::yggdrasil::ensure_agent(&state.store.root).await.map_err(|e| e.to_string())?;
+        let agent_path = agent.display().to_string().replace('\\', "/");
+        let api = api.trim().trim_end_matches('/');
+        args.insert(0, format!("-javaagent:{agent_path}={api}"));
+        args.insert(1, "-Dauthlibinjector.side=client".into());
+        if let Some(prefetched) = pomelo_core::yggdrasil::prefetch_config(api).await {
+            args.insert(2, prefetched);
+        }
+    }
+
+    inst.last_played = Some(now_local_minute());
+    let _ = store.save(&inst);
+
+    let mut child = pomelo_core::launch::spawn(&java_path, &args, &paths.game_dir).map_err(|e| e.to_string())?;
+    let pid = child.id();
+    let app_log = app.clone();
+    let log_inst_id = inst.id.clone();
+    pomelo_core::launch::pipe_to_log_with_cb(
+        &mut child,
+        &paths.game_dir.join("logs").join("launcher.log"),
+        move |line| {
+            let _ = app_log.emit("game-log", serde_json::json!({ "id": log_inst_id, "line": line }));
+        },
+    )
+    .map_err(|e| e.to_string())?;
+
+    let vis = visibility.unwrap_or_else(|| "keep".into());
+    if vis == "hide" || vis == "reopen" {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.hide();
+        }
+    } else if vis == "exit" {
+        let ah_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            ah_exit.exit(0);
+        });
+        return Ok(pid);
+    }
 
     let slot = state.game.clone();
     if let Ok(mut guard) = slot.lock() {
@@ -969,6 +1567,9 @@ async fn launch_instance(
         *guard = Some(child);
     }
     let ah = app.clone();
+    let data_root = state.store.root.clone();
+    let watch_inst_id = inst.id.clone();
+    let started = Instant::now();
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(700));
         let mut guard = match slot.lock() {
@@ -980,14 +1581,64 @@ async fn launch_instance(
                 Ok(Some(status)) => {
                     *guard = None;
                     drop(guard);
-                    let _ = ah.emit("game-exit", status.code());
+                    let elapsed = started.elapsed().as_secs();
+                    let code = status.code().unwrap_or(-1);
+                    let active_store = pomelo_core::folders::active_store(&data_root);
+                    if let Ok(mut saved_inst) = active_store.load(&watch_inst_id) {
+                        saved_inst.play_time_secs = saved_inst.play_time_secs.saturating_add(elapsed);
+                        let _ = active_store.save(&saved_inst);
+                    }
+                    let diagnosis = if code != 0 {
+                        let gdir = active_store.game_dir(&watch_inst_id);
+                        let cap = gdir.join("logs").join("launcher.log");
+                        let text = std::fs::read_to_string(&cap)
+                            .ok()
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| std::fs::read_to_string(active_store.log_path(&watch_inst_id)).ok())
+                            .unwrap_or_default();
+                        let mods = pomelo_core::content::list_mods(&gdir);
+                        Some(pomelo_core::crash::diagnose(&text, &mods, Some(&data_root)))
+                    } else {
+                        None
+                    };
+                    if vis == "hide" || vis == "reopen" {
+                        if let Some(w) = ah.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    let _ = ah.emit(
+                        "game-exit",
+                        GameExitPayload {
+                            code,
+                            instance_id: watch_inst_id,
+                            duration_secs: elapsed,
+                            diagnosis,
+                        },
+                    );
                     break;
                 }
                 Ok(None) => {}
-                Err(e) => {
+                Err(_) => {
                     *guard = None;
                     drop(guard);
-                    let _ = ah.emit("game-exit", serde_json::json!({ "error": e.to_string() }));
+                    if vis == "hide" || vis == "reopen" {
+                        if let Some(w) = ah.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    let _ = ah.emit(
+                        "game-exit",
+                        GameExitPayload {
+                            code: -1,
+                            instance_id: watch_inst_id,
+                            duration_secs: started.elapsed().as_secs(),
+                            diagnosis: None,
+                        },
+                    );
                     break;
                 }
             },
@@ -1008,7 +1659,6 @@ fn list_accounts(state: State<AppState>) -> Result<Vec<StoredAccount>, String> {
     Ok(accounts)
 }
 
-/// 保存（新增或按 uuid 覆盖）账户：微软登录成功后由前端调用
 #[tauri::command]
 fn save_account(state: State<AppState>, account: StoredAccount) -> Result<Vec<StoredAccount>, String> {
     let mut account = account;
@@ -1026,40 +1676,40 @@ fn save_account(state: State<AppState>, account: StoredAccount) -> Result<Vec<St
 }
 
 #[tauri::command]
-fn get_ms_client_id(state: State<AppState>) -> String {
-    let path = state.store.root.join("launcher_config.json");
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .and_then(|v| v.get("ms_client_id").and_then(|x| x.as_str()).map(String::from))
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-fn set_ms_client_id(state: State<AppState>, client_id: String) -> Result<(), String> {
-    let path = state.store.root.join("launcher_config.json");
-    let mut v: serde_json::Value = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    v["ms_client_id"] = serde_json::Value::String(client_id);
-    std::fs::write(&path, serde_json::to_vec_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-async fn ms_device_code(client_id: String) -> Result<pomelo_core::auth::DeviceCode, String> {
-    if client_id.trim().is_empty() {
-        return Err("未配置 Azure 客户端 ID".into());
+async fn refresh_ms_account(state: State<'_, AppState>, uuid: String) -> Result<Vec<StoredAccount>, String> {
+    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    for item in &mut accounts {
+        cred::hydrate(item);
     }
-    pomelo_core::auth::start_device_code(client_id.trim()).await.map_err(|e| e.to_string())
+    let idx = accounts
+        .iter()
+        .position(|a| a.uuid == uuid && a.kind == "microsoft")
+        .ok_or_else(|| "找不到对应的微软正版账户".to_string())?;
+    let rt = accounts[idx]
+        .refresh_token
+        .clone()
+        .ok_or_else(|| "该账户没有保存刷新令牌，请重新登录一次。".to_string())?;
+    let session = pomelo_core::auth::refresh_msa_token(&rt)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut updated = StoredAccount {
+        name: session.name,
+        uuid: session.uuid,
+        kind: "microsoft".into(),
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+        skin: None,
+        yggdrasil: None,
+    };
+    cred::stash(&mut updated);
+    accounts[idx] = updated;
+    save_accounts(&state.store.root, &accounts).map_err(|e| e.to_string())?;
+    for item in &mut accounts {
+        cred::hydrate(item);
+    }
+    Ok(accounts)
 }
 
-#[tauri::command]
-async fn ms_poll(client_id: String, device_code: String) -> Result<pomelo_core::auth::DevicePoll, String> {
-    Ok(pomelo_core::auth::poll_device(client_id.trim(), &device_code).await)
-}
-
-/// 弹出登录窗口。用微软公开的 Minecraft 客户端完成授权，用户不用填任何代码。
 #[tauri::command]
 async fn ms_browser_login(app: tauri::AppHandle) -> Result<pomelo_core::auth::BrowserSession, String> {
     if let Some(old) = app.get_webview_window("ms-login") {
@@ -1113,55 +1763,51 @@ async fn ms_browser_login(app: tauri::AppHandle) -> Result<pomelo_core::auth::Br
     pomelo_core::auth::finish_msa_code(&code).await.map_err(|e| e.to_string())
 }
 
-/// 导出求助包：日志 + 实例元数据 + 模组清单（脱敏：不含令牌）
+/* ---------------- 崩溃诊断与脱敏求助包 ---------------- */
+
+#[tauri::command]
+fn diagnose_crash(state: State<AppState>, id: String) -> Result<Diagnosis, String> {
+    let store = store_of(&state);
+    let gdir = store.game_dir(&id);
+    let cap = gdir.join("logs").join("launcher.log");
+    let text = std::fs::read_to_string(&cap)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::fs::read_to_string(store.log_path(&id)).ok())
+        .unwrap_or_default();
+    let mods = pomelo_core::content::list_mods(&gdir);
+    Ok(pomelo_core::crash::diagnose(&text, &mods, Some(&state.store.root)))
+}
+
 #[tauri::command]
 fn export_help_pack(state: State<AppState>, id: String) -> Result<String, String> {
+    let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let dir = state.store.root.join("help").join(format!("{}-{}", id, stamp));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let log = store.log_path(&id);
-    if log.exists() {
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        // 脱敏：accessToken / uuid 之外的敏感串打码
-        let redacted = text
-            .replace(&inst.name, "<player>")
-            .lines()
-            .map(|l| {
-                if l.contains("accessToken") || l.contains("access_token") {
-                    "<redacted token line>".to_string()
-                } else {
-                    l.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        std::fs::write(dir.join("latest.log"), redacted).map_err(|e| e.to_string())?;
-    }
-    let capture = store.game_dir(&id).join("logs").join("launcher.log");
-    if capture.exists() {
-        let _ = std::fs::copy(&capture, dir.join("launcher.log"));
-    }
-    let mut meta = serde_json::to_value(&inst).map_err(|e| e.to_string())?;
-    if let Some(obj) = meta.as_object_mut() {
-        obj.remove("java_path");
-    }
-    std::fs::write(dir.join("instance.json"), serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let mods_dir = store.game_dir(&id).join("mods");
-    let mut listing = String::new();
-    if let Ok(entries) = std::fs::read_dir(&mods_dir) {
-        for e in entries.flatten() {
-            listing.push_str(&e.file_name().to_string_lossy());
-            listing.push('\n');
-        }
-    }
-    std::fs::write(dir.join("mods.txt"), listing).map_err(|e| e.to_string())?;
-    Ok(dir.display().to_string())
+    let gdir = store.game_dir(&id);
+    let mods = pomelo_core::content::list_mods(&gdir);
+    let cap = gdir.join("logs").join("launcher.log");
+    let text = std::fs::read_to_string(&cap)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::fs::read_to_string(store.log_path(&id)).ok())
+        .unwrap_or_default();
+    let diag = pomelo_core::crash::diagnose(&text, &mods, Some(&state.store.root));
+    let accounts = load_accounts(&state.store.root).unwrap_or_default();
+    let mut names: Vec<String> = accounts.into_iter().map(|a| a.name).collect();
+    names.push(inst.name.clone());
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let zip_path = pomelo_core::crash::export_help_zip(
+        &state.store.root,
+        &gdir,
+        &inst,
+        &mods,
+        &diag,
+        &name_refs,
+        cfg.redact,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(zip_path.display().to_string())
 }
 
 #[tauri::command]
@@ -1228,8 +1874,8 @@ struct ServerInfo {
 #[derive(Serialize)]
 struct InstanceContent {
     mods: Vec<ModInfo>,
-    resourcepacks: Vec<String>,
-    shaders: Vec<String>,
+    resourcepacks: Vec<ResourcePackInfo>,
+    shaders: Vec<ShaderInfo>,
     saves: Vec<SaveInfo>,
     screenshots: Vec<String>,
     servers: Vec<ServerInfo>,
@@ -1237,14 +1883,14 @@ struct InstanceContent {
 
 #[tauri::command]
 fn list_instance_content(state: State<AppState>, id: String) -> Result<InstanceContent, String> {
-    let game = state.store.game_dir(&id);
+    let game = store_of(&state).game_dir(&id);
     Ok(InstanceContent {
         mods: pomelo_core::content::list_mods(&game)
             .into_iter()
             .map(|m| ModInfo { name: m.name, enabled: m.enabled, bytes: m.bytes })
             .collect(),
-        resourcepacks: pomelo_core::content::list_named_files(&game.join("resourcepacks")),
-        shaders: pomelo_core::content::list_named_files(&game.join("shaderpacks")),
+        resourcepacks: pomelo_core::content::list_resourcepacks(&game),
+        shaders: pomelo_core::content::list_shaders(&game),
         saves: pomelo_core::content::list_saves(&game)
             .into_iter()
             .map(|s| SaveInfo { folder: s.folder, name: s.name, modified_secs: s.modified_secs })
@@ -1265,24 +1911,49 @@ fn list_instance_content(state: State<AppState>, id: String) -> Result<InstanceC
 
 #[tauri::command]
 fn set_mod_enabled(state: State<AppState>, id: String, name: String, enabled: bool) -> Result<(), String> {
-    pomelo_core::content::set_mod_enabled(&state.store.game_dir(&id), &name, enabled).map_err(|e| e.to_string())
+    pomelo_core::content::set_mod_enabled(&store_of(&state).game_dir(&id), &name, enabled).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_mod(state: State<AppState>, id: String, name: String) -> Result<(), String> {
-    pomelo_core::content::delete_mod(&state.store.game_dir(&id), &name).map_err(|e| e.to_string())
+    pomelo_core::content::delete_mod(&store_of(&state).game_dir(&id), &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_resourcepacks(state: State<AppState>, id: String, enabled: Vec<String>) -> Result<Vec<ResourcePackInfo>, String> {
+    let game = store_of(&state).game_dir(&id);
+    pomelo_core::content::write_enabled_resourcepacks(&game, &enabled).map_err(|e| e.to_string())?;
+    Ok(pomelo_core::content::list_resourcepacks(&game))
+}
+
+#[tauri::command]
+fn set_active_shader(state: State<AppState>, id: String, name: Option<String>) -> Result<Vec<ShaderInfo>, String> {
+    let game = store_of(&state).game_dir(&id);
+    pomelo_core::content::set_active_shader(&game, name.as_deref()).map_err(|e| e.to_string())?;
+    Ok(pomelo_core::content::list_shaders(&game))
+}
+
+#[tauri::command]
+fn read_screenshot(state: State<AppState>, id: String, name: String) -> Result<String, String> {
+    pomelo_core::content::read_screenshot_data_url(&store_of(&state).game_dir(&id), &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_screenshot(state: State<AppState>, id: String, name: String) -> Result<(), String> {
+    pomelo_core::content::delete_screenshot(&store_of(&state).game_dir(&id), &name).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_save(state: State<AppState>, id: String, folder: String) -> Result<(), String> {
-    pomelo_core::content::delete_save(&state.store.game_dir(&id), &folder).map_err(|e| e.to_string())
+    pomelo_core::content::delete_save(&store_of(&state).game_dir(&id), &folder).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn backup_save(state: State<AppState>, id: String, folder: String) -> Result<String, String> {
+    let store = store_of(&state);
     let dest = pomelo_core::content::backup_save(
-        &state.store.instance_dir(&id),
-        &state.store.game_dir(&id),
+        &store.instance_dir(&id),
+        &store.game_dir(&id),
         &folder,
     )
     .map_err(|e| e.to_string())?;
@@ -1291,7 +1962,7 @@ fn backup_save(state: State<AppState>, id: String, folder: String) -> Result<Str
 
 #[tauri::command]
 fn add_game_server(state: State<AppState>, id: String, name: String, address: String) -> Result<(), String> {
-    let game = state.store.game_dir(&id);
+    let game = store_of(&state).game_dir(&id);
     let mut list = pomelo_core::content::list_servers(&game);
     let address = address.trim().to_string();
     if address.is_empty() {
@@ -1303,7 +1974,7 @@ fn add_game_server(state: State<AppState>, id: String, name: String, address: St
 
 #[tauri::command]
 fn remove_game_server(state: State<AppState>, id: String, address: String) -> Result<(), String> {
-    let game = state.store.game_dir(&id);
+    let game = store_of(&state).game_dir(&id);
     let list: Vec<_> = pomelo_core::content::list_servers(&game)
         .into_iter()
         .filter(|s| s.ip != address)
@@ -1348,6 +2019,24 @@ fn remember_yggdrasil_server(state: State<AppState>, name: String, url: String) 
     pomelo_core::yggdrasil::remember_server(&state.store.root, &name, &url).map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+struct YggSkinDto {
+    model: String,
+    data_url: String,
+}
+
+#[tauri::command]
+async fn yggdrasil_skin(api: String, uuid: String) -> Result<YggSkinDto, String> {
+    let skin = pomelo_core::yggdrasil::fetch_skin(&api, &uuid).await.map_err(|e| e.to_string())?;
+    Ok(YggSkinDto { model: skin.model, data_url: skin.data_url })
+}
+
+#[tauri::command]
+async fn mojang_skin(uuid: String) -> Result<YggSkinDto, String> {
+    let skin = pomelo_core::yggdrasil::fetch_mojang_skin(&uuid).await.map_err(|e| e.to_string())?;
+    Ok(YggSkinDto { model: skin.model, data_url: skin.data_url })
+}
+
 #[tauri::command]
 async fn yggdrasil_login(api: String, username: String, password: String) -> Result<StoredAccount, String> {
     let profile = pomelo_core::yggdrasil::authenticate(&api, &username, &password)
@@ -1364,6 +2053,75 @@ async fn yggdrasil_login(api: String, username: String, password: String) -> Res
     })
 }
 
+/* ---------------- 游戏文件夹 ---------------- */
+
+#[derive(Serialize)]
+struct GameFolderInfo {
+    id: String,
+    name: String,
+    path: String,
+    active: bool,
+    builtin: bool,
+}
+
+fn folder_infos(root: &std::path::Path) -> Vec<GameFolderInfo> {
+    let active = pomelo_core::folders::active_id(root);
+    pomelo_core::folders::load(root)
+        .into_iter()
+        .map(|f| GameFolderInfo {
+            path: f.shared.clone().unwrap_or(f.root),
+            active: f.id == active,
+            id: f.id,
+            name: f.name,
+            builtin: f.builtin,
+        })
+        .collect()
+}
+
+#[tauri::command]
+fn list_game_folders(state: State<AppState>) -> Vec<GameFolderInfo> {
+    folder_infos(&state.store.root)
+}
+
+#[tauri::command]
+fn detect_official_folder(state: State<AppState>) -> Option<String> {
+    let official = pomelo_core::folders::official_minecraft_dir()?;
+    let existing = folder_infos(&state.store.root);
+    let s = official.display().to_string();
+    if existing.iter().any(|f| f.path.eq_ignore_ascii_case(&s)) {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+#[tauri::command]
+fn pick_game_folder(app: tauri::AppHandle) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().set_title("选择游戏文件夹").blocking_pick_folder();
+    let Some(file) = picked else { return Err("已取消".into()); };
+    let path = file.into_path().map_err(|_| "这个位置不能当作本地文件夹打开".to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+fn add_game_folder(state: State<AppState>, path: String, name: String) -> Result<Vec<GameFolderInfo>, String> {
+    pomelo_core::folders::add(&state.store.root, std::path::Path::new(&path), &name).map_err(|e| e.to_string())?;
+    Ok(folder_infos(&state.store.root))
+}
+
+#[tauri::command]
+fn remove_game_folder(state: State<AppState>, id: String) -> Result<Vec<GameFolderInfo>, String> {
+    pomelo_core::folders::remove(&state.store.root, &id).map_err(|e| e.to_string())?;
+    Ok(folder_infos(&state.store.root))
+}
+
+#[tauri::command]
+fn select_game_folder(state: State<AppState>, id: String) -> Result<Vec<GameFolderInfo>, String> {
+    pomelo_core::folders::select(&state.store.root, &id).map_err(|e| e.to_string())?;
+    Ok(folder_infos(&state.store.root))
+}
+
 #[tauri::command]
 fn set_net_direct(direct: bool) {
     pomelo_downloader::set_direct(direct);
@@ -1371,10 +2129,16 @@ fn set_net_direct(direct: bool) {
 }
 
 #[tauri::command]
+fn set_net_config(proxy_mode: String, proxy_url: String, custom_mirror: Option<String>) {
+    pomelo_downloader::set_net_config(&proxy_mode, &proxy_url, custom_mirror.as_deref());
+    pomelo_core::set_net_config(&proxy_mode, &proxy_url, custom_mirror.as_deref());
+}
+
+#[tauri::command]
 fn probe_game_server(address: String) -> Result<u64, String> {
     let addr = parse_server_addr(&address)?;
-    let start = std::time::Instant::now();
-    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(3))
+    let start = Instant::now();
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("连不上 {address}：{e}"))?;
     Ok(start.elapsed().as_millis() as u64)
 }
@@ -1395,31 +2159,20 @@ fn parse_server_addr(address: &str) -> Result<std::net::SocketAddr, String> {
 
 #[tauri::command]
 fn open_instance_dir(state: State<AppState>, id: String) -> Result<(), String> {
-    let dir = state.store.game_dir(&id);
+    let dir = store_of(&state).game_dir(&id);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    {
-        std::process::Command::new("explorer").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(&dir).spawn().map(|_| ()).map_err(|e| e.to_string())
-    }
+    open_path(&dir)
 }
 
 /* ---------------- 日志 ---------------- */
 
 #[tauri::command]
 fn read_log(state: State<AppState>, id: String, max_lines: usize) -> Result<String, String> {
-    // 优先启动器捕获（含 JVM 早期 stderr），否则 MC 自身 latest.log
-    let capture = state.store.game_dir(&id).join("logs").join("launcher.log");
+    let store = store_of(&state);
+    let capture = store.game_dir(&id).join("logs").join("launcher.log");
     let mut path = capture;
     if std::fs::metadata(&path).map(|m| m.len() == 0).unwrap_or(true) {
-        path = state.store.log_path(&id);
+        path = store.log_path(&id);
     }
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let lines: Vec<&str> = text.lines().collect();
@@ -1429,27 +2182,56 @@ fn read_log(state: State<AppState>, id: String, max_lines: usize) -> Result<Stri
 
 fn main() {
     let store = InstanceStore::new(InstanceStore::default_root());
-    std::fs::create_dir_all(&store.root).ok();
+    std::fs::create_dir_all(store.shared_dir()).ok();
+    let cfg = pomelo_core::config::load_config(&store.root);
+    apply_net_from_cfg(&cfg);
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState { store, game: Arc::new(Mutex::new(None)) })
         .invoke_handler(tauri::generate_handler![
             system_info,
+            load_config,
+            save_config,
+            export_config,
+            import_config,
+            get_cache_stats,
+            clear_cache,
             list_java,
+            rescan_java_cmd,
             list_versions,
             list_loader_versions,
             list_instances,
+            list_game_folders,
+            detect_official_folder,
+            pick_game_folder,
+            add_game_folder,
+            remove_game_folder,
+            select_game_folder,
             game_running,
             stop_game,
             create_instance,
             update_instance,
+            rename_instance,
+            clone_instance,
+            verify_instance,
+            repair_instance,
+            export_launch_script,
+            export_mrpack,
             delete_instance,
             open_data_dir,
+            open_external_url,
             open_instance_dir,
             list_instance_content,
             set_mod_enabled,
             delete_mod,
+            set_resourcepacks,
+            set_active_shader,
+            read_screenshot,
+            delete_screenshot,
+            pick_and_install_mods,
+            check_mod_updates,
+            update_instance_mod,
             install_instance,
             install_mod,
             list_mod_versions,
@@ -1464,8 +2246,11 @@ fn main() {
             remove_game_server,
             probe_game_server,
             set_net_direct,
+            set_net_config,
             list_mod_deps,
             yggdrasil_login,
+            yggdrasil_skin,
+            mojang_skin,
             preview_yggdrasil_drop,
             list_yggdrasil_servers,
             remember_yggdrasil_server,
@@ -1474,11 +2259,9 @@ fn main() {
             add_offline_account,
             remove_account,
             save_account,
-            get_ms_client_id,
-            set_ms_client_id,
-            ms_device_code,
+            refresh_ms_account,
             ms_browser_login,
-            ms_poll,
+            diagnose_crash,
             export_help_pack,
             read_log
         ])

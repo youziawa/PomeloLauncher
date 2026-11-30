@@ -1,10 +1,40 @@
-/* 桌面核心桥接：Tauri 2 存在时走 Rust 命令，浏览器内保持 mock 演示 */
+/* PomeloLauncher 桌面端 Tauri 2 IPC 桥接 */
 
 export interface SystemInfo {
   app_version: string
   data_root: string
   platform: string
   desktop_core: boolean
+}
+
+export interface AppConfig {
+  theme: 'light' | 'dark' | 'system'
+  accent: string
+  wallpaper: boolean
+  motion: boolean
+  font_scale: number
+  visibility: string
+  memory: number
+  preflight: boolean
+  isolation: 'off' | 'saves' | 'full'
+  default_gc: string
+  source: string
+  custom_mirror: string
+  concurrency: number
+  proxy: string
+  proxy_url: string
+  telemetry: boolean
+  redact: boolean
+  curseforge_key: string
+}
+
+export interface CacheStats {
+  part_bytes: number
+  part_files: number
+  help_bytes: number
+  help_files: number
+  assets_bytes: number
+  libraries_bytes: number
 }
 
 export interface JavaInfo {
@@ -25,6 +55,15 @@ export interface DesktopInstance {
   installed: boolean
   last_played?: string
   isolation?: string
+  favorite?: boolean
+  tag?: string
+  play_time_secs?: number
+  gc?: string
+  jvm_args?: string
+  window_width?: number
+  window_height?: number
+  fullscreen?: boolean
+  auto_server?: string
 }
 
 export interface DesktopAccount {
@@ -57,8 +96,33 @@ export interface InstallProgress {
   message: string
 }
 
-export const isDesktop = () =>
-  typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)
+export interface Diagnosis {
+  rule_id: string
+  severity: 'fatal' | 'major' | 'minor' | string
+  title: string
+  cause: string
+  suggestion: string
+  culprit_mod?: string
+}
+
+export interface GameExitEvent {
+  code: number
+  instance_id: string
+  duration_secs: number
+  diagnosis?: Diagnosis
+}
+
+export interface GameLogEvent {
+  id: string
+  line: string
+}
+
+export interface VerifyReport {
+  ok: boolean
+  missing: number
+  total: number
+  details: string[]
+}
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core')
@@ -66,16 +130,64 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 }
 
 export const getSystemInfo = () => invoke<SystemInfo>('system_info')
+export const loadConfig = () => invoke<AppConfig>('load_config')
+export const saveConfig = (config: AppConfig) => invoke<AppConfig>('save_config', { config })
+export const exportConfig = () => invoke<string>('export_config')
+export const importConfig = () => invoke<AppConfig>('import_config')
+export const getCacheStats = () => invoke<CacheStats>('get_cache_stats')
+export const clearCache = () => invoke<number>('clear_cache')
+
 export const listJava = () => invoke<JavaInfo[]>('list_java')
+export const rescanJava = () => invoke<JavaInfo[]>('rescan_java_cmd')
 export const listInstances = () => invoke<DesktopInstance[]>('list_instances')
+
+export interface GameFolderInfo {
+  id: string
+  name: string
+  path: string
+  active: boolean
+  builtin: boolean
+}
+export const listGameFolders = () => invoke<GameFolderInfo[]>('list_game_folders')
+export const detectOfficialFolder = () => invoke<string | null>('detect_official_folder')
+export const pickGameFolder = () => invoke<string>('pick_game_folder')
+export const addGameFolder = (path: string, name: string) => invoke<GameFolderInfo[]>('add_game_folder', { path, name })
+export const removeGameFolder = (id: string) => invoke<GameFolderInfo[]>('remove_game_folder', { id })
+export const selectGameFolder = (id: string) => invoke<GameFolderInfo[]>('select_game_folder', { id })
+
 export const listVersions = (limit = 30, kind = 'release') =>
   invoke<DesktopVersion[]>('list_versions', { limit, kind })
 export const listLoaderVersions = (gameVersion: string, loader: string) =>
   invoke<LoaderBuild[]>('list_loader_versions', { gameVersion, loader })
 export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string, withApi?: boolean) =>
   invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation, withApi })
-export const updateInstance = (id: string, memoryMb?: number, javaPath?: string, isolation?: string) =>
-  invoke<DesktopInstance>('update_instance', { id, memoryMb, javaPath, isolation })
+export const updateInstance = (
+  id: string,
+  patch: {
+    memoryMb?: number
+    javaPath?: string
+    isolation?: string
+    favorite?: boolean
+    tag?: string
+    gc?: string
+    jvmArgs?: string
+    windowWidth?: number
+    windowHeight?: number
+    fullscreen?: boolean
+    autoServer?: string
+  },
+) => invoke<DesktopInstance>('update_instance', { id, ...patch })
+export const renameInstance = (id: string, name: string) => invoke<DesktopInstance>('rename_instance', { id, name })
+export const cloneInstance = (id: string, name: string, includeSaves = false) =>
+  invoke<DesktopInstance>('clone_instance', { id, name, includeSaves })
+export const verifyInstance = (id: string) => invoke<VerifyReport>('verify_instance', { id })
+export const repairInstance = (id: string) => invoke<void>('repair_instance', { id })
+export const exportLaunchScript = (id: string, accountUuid: string) =>
+  invoke<string>('export_launch_script', { id, accountUuid })
+export const exportMrpack = (
+  id: string,
+  opts: { includeMods: boolean; includeConfig: boolean; includeResourcepacks: boolean; includeShaderpacks: boolean },
+) => invoke<string>('export_mrpack', { id, ...opts })
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id })
 export const installInstance = (id: string, mirror: boolean) => invoke<void>('install_instance', { id, mirror })
 export const installMod = (instanceId: string, slug: string, category: string, versionId?: string) =>
@@ -97,6 +209,7 @@ export interface CurseProjectHit {
   id: number
   slug: string
   name: string
+  zh_name?: string
   summary: string
   downloads: number
   icon_url: string
@@ -119,17 +232,29 @@ export const removeGameServer = (id: string, address: string) =>
   invoke<void>('remove_game_server', { id, address })
 export const probeGameServer = (address: string) => invoke<number>('probe_game_server', { address })
 export const setNetDirect = (direct: boolean) => invoke<void>('set_net_direct', { direct })
+export const setNetConfig = (proxyMode: string, proxyUrl: string, customMirror?: string) =>
+  invoke<void>('set_net_config', { proxyMode, proxyUrl, customMirror })
 export const listModDeps = (versionId: string) => invoke<{ slug: string; title: string }[]>('list_mod_deps', { versionId })
 export const yggdrasilLogin = (api: string, username: string, password: string) =>
   invoke<DesktopAccount>('yggdrasil_login', { api, username, password })
+export const yggdrasilSkin = (api: string, uuid: string) =>
+  invoke<{ model: string; data_url: string }>('yggdrasil_skin', { api, uuid })
+export const mojangSkin = (uuid: string) =>
+  invoke<{ model: string; data_url: string }>('mojang_skin', { uuid })
 export interface YggServer { name: string; url: string }
 export interface YggPreview { name: string; url: string; insecure: boolean }
 export const previewYggdrasilDrop = (text: string) => invoke<YggPreview>('preview_yggdrasil_drop', { text })
 export const listYggdrasilServers = () => invoke<YggServer[]>('list_yggdrasil_servers')
 export const rememberYggdrasilServer = (name: string, url: string) =>
   invoke<YggServer[]>('remember_yggdrasil_server', { name, url })
-export const launchInstance = (id: string, accountUuid: string, memory: number, preflight = true) =>
-  invoke<number>('launch_instance', { id, accountUuid, memory, preflight })
+export const launchInstance = (
+  id: string,
+  accountUuid: string,
+  memory: number,
+  preflight = true,
+  serverOverride?: string,
+  visibility?: string,
+) => invoke<number>('launch_instance', { id, accountUuid, memory, preflight, serverOverride, visibility })
 export const stopGame = () => invoke<void>('stop_game')
 export const gameRunning = () => invoke<number | null>('game_running')
 export const readLog = (id: string, maxLines = 400) => invoke<string>('read_log', { id, maxLines })
@@ -138,26 +263,10 @@ export const addOfflineAccount = (name: string, skin?: 'steve' | 'alex') =>
   invoke<DesktopAccount[]>('add_offline_account', { name, skin })
 export const removeAccount = (uuid: string) => invoke<DesktopAccount[]>('remove_account', { uuid })
 export const saveAccount = (account: DesktopAccount) => invoke<DesktopAccount[]>('save_account', { account })
-export const getMsClientId = () => invoke<string>('get_ms_client_id')
-export const setMsClientId = (clientId: string) => invoke<void>('set_ms_client_id', { clientId })
+export const refreshMsAccount = (uuid: string) => invoke<DesktopAccount[]>('refresh_ms_account', { uuid })
+export const diagnoseCrash = (id: string) => invoke<Diagnosis>('diagnose_crash', { id })
 export const exportHelpPack = (id: string) => invoke<string>('export_help_pack', { id })
 
-export interface DeviceCode {
-  device_code: string
-  user_code: string
-  verification_uri: string
-  expires_in: number
-  interval: number
-}
-export type DevicePoll =
-  | { status: 'pending' }
-  | { status: 'slow_down' }
-  | { status: 'expired' }
-  | { status: 'declined' }
-  | { status: 'success'; name: string; uuid: string; access_token: string; refresh_token?: string }
-  | { status: 'error'; message: string }
-export const msDeviceCode = (clientId: string) => invoke<DeviceCode>('ms_device_code', { clientId })
-export const msPoll = (clientId: string, deviceCode: string) => invoke<DevicePoll>('ms_poll', { clientId, deviceCode })
 export interface MsSession {
   name: string
   uuid: string
@@ -173,6 +282,14 @@ export interface DesktopModFile {
   enabled: boolean
   bytes: number
 }
+export interface DesktopResourcePack {
+  name: string
+  enabled: boolean
+}
+export interface DesktopShaderPack {
+  name: string
+  enabled: boolean
+}
 export interface DesktopSave {
   folder: string
   name: string
@@ -180,26 +297,50 @@ export interface DesktopSave {
 }
 export interface InstanceContent {
   mods: DesktopModFile[]
-  resourcepacks: string[]
-  shaders: string[]
+  resourcepacks: DesktopResourcePack[]
+  shaders: DesktopShaderPack[]
   saves: DesktopSave[]
   screenshots: string[]
   servers: { name: string; ip: string }[]
+}
+export interface ModUpdateInfo {
+  name: string
+  latest_version_id: string
+  latest_version_number: string
+  filename: string
 }
 export const listInstanceContent = (id: string) => invoke<InstanceContent>('list_instance_content', { id })
 export const setModEnabled = (id: string, name: string, enabled: boolean) =>
   invoke<void>('set_mod_enabled', { id, name, enabled })
 export const deleteMod = (id: string, name: string) =>
   invoke<void>('delete_mod', { id, name })
+export const setResourcepacks = (id: string, enabled: string[]) =>
+  invoke<DesktopResourcePack[]>('set_resourcepacks', { id, enabled })
+export const setActiveShader = (id: string, name?: string) =>
+  invoke<DesktopShaderPack[]>('set_active_shader', { id, name })
+export const readScreenshot = (id: string, name: string) =>
+  invoke<string>('read_screenshot', { id, name })
+export const deleteScreenshot = (id: string, name: string) =>
+  invoke<void>('delete_screenshot', { id, name })
+export const pickAndInstallMods = (id: string) =>
+  invoke<number>('pick_and_install_mods', { id })
+export const checkModUpdates = (id: string) =>
+  invoke<ModUpdateInfo[]>('check_mod_updates', { id })
+export const updateInstanceMod = (id: string, oldName: string, versionId: string) =>
+  invoke<string>('update_instance_mod', { id, oldName, versionId })
 
-/* 事件订阅（安装进度 / 游戏退出） */
+/* 事件订阅 */
 export async function onInstallProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
   const { listen } = await import('@tauri-apps/api/event')
   return listen<InstallProgress>('install-progress', e => cb(e.payload))
 }
-export async function onGameExit(cb: (code: unknown) => void): Promise<() => void> {
+export async function onGameExit(cb: (e: GameExitEvent) => void): Promise<() => void> {
   const { listen } = await import('@tauri-apps/api/event')
-  return listen('game-exit', e => cb(e.payload))
+  return listen<GameExitEvent>('game-exit', e => cb(e.payload))
+}
+export async function onGameLog(cb: (e: GameLogEvent) => void): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<GameLogEvent>('game-log', e => cb(e.payload))
 }
 
 /* 窗口控制 */
@@ -219,3 +360,4 @@ export async function windowStartDragging() {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   await getCurrentWindow().startDragging()
 }
+export const openExternalUrl = (url: string) => invoke<void>('open_external_url', { url })

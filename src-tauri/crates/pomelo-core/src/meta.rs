@@ -401,25 +401,29 @@ pub fn classpath_libraries<'a>(resolved: &'a ResolvedVersion, env: &Env) -> Vec<
         .collect()
 }
 
-/// 当前平台需要解压的 natives：(classifier, artifact)
-pub fn native_artifacts<'a>(resolved: &'a ResolvedVersion, env: &Env) -> Vec<(String, &'a Artifact)> {
+/// 当前平台需要解压的 natives：(classifier, artifact, extract_excludes)
+pub fn native_artifacts<'a>(resolved: &'a ResolvedVersion, env: &Env) -> Vec<(String, &'a Artifact, Vec<String>)> {
+    let arch_bits = if env.arch == "x86" { "32" } else { "64" };
     let mut out = Vec::new();
     for lib in &resolved.libraries {
         if !library_usable(lib, env) {
             continue;
         }
         let Some(natives) = &lib.natives else { continue };
-        let Some(classifier) = natives.get(&env.os) else { continue };
+        let Some(raw_classifier) = natives.get(&env.os) else { continue };
+        let classifier = raw_classifier.replace("${arch}", arch_bits);
         let art = lib
             .downloads
             .as_ref()
             .and_then(|d| {
                 d.classifiers
-                    .get(classifier)
+                    .get(&classifier)
+                    .or_else(|| d.classifiers.get(raw_classifier))
                     .or_else(|| d.classifiers.get(&format!("{}-{}", classifier, env.arch)))
             });
         if let Some(a) = art {
-            out.push((classifier.clone(), a));
+            let excludes = lib.extract.as_ref().map(|e| e.exclude.clone()).unwrap_or_default();
+            out.push((classifier, a, excludes));
         }
     }
     out
@@ -428,11 +432,13 @@ pub fn native_artifacts<'a>(resolved: &'a ResolvedVersion, env: &Env) -> Vec<(St
 /* ---------------- 网络 ---------------- */
 
 fn client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent("PomeloLauncher/0.1 (+https://github.com/pomelo-launcher)")
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(PomeloError::Http)
+    crate::http_client(
+        reqwest::Client::builder()
+            .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .build()
+    .map_err(PomeloError::Http)
 }
 
 pub async fn fetch_manifest(url: &str) -> Result<VersionManifest> {

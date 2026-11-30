@@ -120,21 +120,62 @@ fn scan_common_dirs(candidates: &mut Vec<PathBuf>) {
     }
 }
 
+static JAVA_CACHE: Mutex<Option<Vec<JavaRuntime>>> = Mutex::new(None);
+
 /// 扫描本机 Java（PATH、JAVA_HOME、常见安装目录），去重后探测版本。
 /// 结果在进程内缓存：设置页每次打开都会调用，不能每次都再拉起一批 java.exe。
 pub fn scan_java() -> Vec<JavaRuntime> {
-    static CACHE: Mutex<Option<Vec<JavaRuntime>>> = Mutex::new(None);
-    let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = JAVA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cached) = guard.as_ref() {
         return cached.clone();
     }
-    let found = scan_java_uncached();
+    let found = scan_java_uncached(None);
     *guard = Some(found.clone());
     found
 }
 
-fn scan_java_uncached() -> Vec<JavaRuntime> {
+/// 扫描本机 Java + 数据目录 `<data_root>/java/` 下自动下载的运行时（带缓存）。
+pub fn scan_java_with_root(data_root: &Path) -> Vec<JavaRuntime> {
+    let mut guard = JAVA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        return cached.clone();
+    }
+    let found = scan_java_uncached(Some(data_root));
+    *guard = Some(found.clone());
+    found
+}
+
+/// 清空缓存并重新扫描本机与 `<data_root>/java/` 运行时。
+pub fn rescan_java(data_root: Option<&Path>) -> Vec<JavaRuntime> {
+    let found = scan_java_uncached(data_root);
+    let mut guard = JAVA_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some(found.clone());
+    found
+}
+
+/// Java 版本兼容性评级："recommended" | "compatible" | "incompatible"
+pub fn java_compat(java_major: u32, required: u32) -> &'static str {
+    if java_major == required {
+        "recommended"
+    } else if java_major > required {
+        "compatible"
+    } else {
+        "incompatible"
+    }
+}
+
+fn scan_java_uncached(data_root: Option<&Path>) -> Vec<JavaRuntime> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(root) = data_root {
+        let java_dir = root.join("java");
+        if let Ok(entries) = std::fs::read_dir(java_dir) {
+            for entry in entries.flatten() {
+                if let Some(bin) = crate::runtime::find_java(&entry.path()) {
+                    candidates.push(bin);
+                }
+            }
+        }
+    }
     if let Ok(java_home) = std::env::var("JAVA_HOME") {
         push_if_java(&mut candidates, PathBuf::from(java_home).join("bin").join(exe_name()));
     }

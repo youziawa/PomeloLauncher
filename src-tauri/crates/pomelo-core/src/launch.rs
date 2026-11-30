@@ -1,4 +1,4 @@
-//! 启动流水线：classpath 组装、参数求值/替换、进程拉起。
+//! 启动流水线：classpath 组装、参数求值/替换、GC/窗口/自动进服参数、进程拉起与日志管道。
 
 use crate::auth::OfflineAccount;
 use crate::error::{PomeloError, Result};
@@ -10,6 +10,31 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+
+/// 决定游戏会不会向会话服务器要皮肤。外置登录必须是 `mojang`，离线才是 `legacy`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionKind {
+    Offline,
+    Microsoft,
+    Yggdrasil,
+}
+
+pub fn auth_user_type(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Microsoft => "msa",
+        SessionKind::Yggdrasil => "mojang",
+        SessionKind::Offline => "legacy",
+    }
+}
+
+/// 外置登录的规范要求 UUID 不带连字符，游戏才会拿它去会话服务器查材质。
+pub fn auth_uuid(kind: SessionKind, uuid: &str) -> String {
+    if kind == SessionKind::Yggdrasil {
+        uuid.chars().filter(|c| *c != '-').collect()
+    } else {
+        uuid.to_string()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LaunchPaths {
@@ -88,6 +113,57 @@ fn substitute(template: &str, vars: &HashMap<&str, String>) -> String {
     out
 }
 
+fn gc_flags(gc: Option<&str>) -> &'static [&'static str] {
+    match gc.map(str::trim).unwrap_or("default") {
+        "g1" => &[
+            "-XX:+UseG1GC",
+            "-XX:+UnlockExperimentalVMOptions",
+            "-XX:G1NewSizePercent=20",
+            "-XX:G1ReservePercent=20",
+            "-XX:MaxGCPauseMillis=50",
+            "-XX:G1HeapRegionSize=32M",
+        ],
+        "zgc" => &["-XX:+UseZGC"],
+        "shenandoah" => &["-XX:+UseShenandoahGC"],
+        _ => &[],
+    }
+}
+
+/// 按 shell 规则切分用户自定义 JVM 参数（支持单/双引号包裹路径）。
+pub fn split_args(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in raw.chars() {
+        match (quote, ch) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), c) => cur.push(c),
+            (None, '"') | (None, '\'') => quote = Some(ch),
+            (None, c) if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            (None, c) => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn supports_quick_play(mc_version: &str) -> bool {
+    let nums: Vec<u32> = mc_version
+        .trim()
+        .split('.')
+        .filter_map(|p| p.split('-').next()?.parse::<u32>().ok())
+        .collect();
+    let major = nums.first().copied().unwrap_or(1);
+    let minor = nums.get(1).copied().unwrap_or(0);
+    major >= 2 || (major == 1 && minor >= 20)
+}
+
 /// 构建完整命令行参数（java 之后的部分），纯函数便于测试。
 pub fn build_arguments(
     version: &ResolvedVersion,
@@ -95,8 +171,22 @@ pub fn build_arguments(
     instance: &Instance,
     account: &OfflineAccount,
     memory_mb: u32,
-    is_microsoft: bool,
+    session: SessionKind,
     env: &Env,
+) -> Result<Vec<String>> {
+    build_arguments_with_server(version, paths, instance, account, memory_mb, session, env, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_arguments_with_server(
+    version: &ResolvedVersion,
+    paths: &LaunchPaths,
+    instance: &Instance,
+    account: &OfflineAccount,
+    memory_mb: u32,
+    session: SessionKind,
+    env: &Env,
+    server_override: Option<&str>,
 ) -> Result<Vec<String>> {
     let cp = build_classpath(version, env, paths);
     let mut vars: HashMap<&str, String> = HashMap::new();
@@ -110,17 +200,23 @@ pub fn build_arguments(
     vars.insert("assets_root", paths.assets_dir.to_string_lossy().replace('\\', "/"));
     vars.insert("assets_index_name", version.assets.clone());
     vars.insert("auth_player_name", account.name.clone());
-    vars.insert("auth_uuid", account.uuid.clone());
+    vars.insert("auth_uuid", auth_uuid(session, &account.uuid));
     vars.insert("auth_access_token", account.access_token.clone());
     vars.insert("clientid", String::new());
     vars.insert("auth_xuid", String::new());
-    vars.insert("user_type", if is_microsoft { "msa".into() } else { "legacy".into() });
+    vars.insert("user_type", auth_user_type(session).into());
     vars.insert("version_type", "release".into());
 
     let mut args: Vec<String> = vec![
         format!("-Xmx{}M", memory_mb.max(512)),
         "-Dfile.encoding=UTF-8".to_string(),
     ];
+    for flag in gc_flags(instance.gc.as_deref()) {
+        args.push((*flag).to_string());
+    }
+    if let Some(extra) = instance.jvm_args.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        args.extend(split_args(extra));
+    }
 
     let mut jvm: Vec<String> = version
         .arguments
@@ -157,7 +253,37 @@ pub fn build_arguments(
     };
     args.extend(game_raw.iter().map(|s| substitute(s, &vars)));
 
-    let _ = instance;
+    if instance.fullscreen {
+        args.push("--fullscreen".into());
+    } else if let (Some(w), Some(h)) = (instance.window_width, instance.window_height) {
+        if w >= 320 && h >= 240 {
+            args.push("--width".into());
+            args.push(w.to_string());
+            args.push("--height".into());
+            args.push(h.to_string());
+        }
+    }
+
+    let server = server_override
+        .or(instance.auto_server.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(addr) = server {
+        if supports_quick_play(&instance.mc_version) {
+            args.push("--quickPlayMultiplayer".into());
+            args.push(addr.to_string());
+        } else {
+            let (host, port) = match addr.rsplit_once(':') {
+                Some((h, p)) if p.parse::<u16>().is_ok() => (h, p),
+                _ => (addr, "25565"),
+            };
+            args.push("--server".into());
+            args.push(host.to_string());
+            args.push("--port".into());
+            args.push(port.to_string());
+        }
+    }
+
     Ok(args)
 }
 
@@ -185,31 +311,74 @@ pub fn spawn(java: &Path, args: &[String], game_dir: &Path) -> Result<Child> {
 
 /// 把子进程输出追加到日志文件（供 CLI/桌面端复用）
 pub fn pipe_to_log(child: &mut Child, log_path: &Path) -> Result<()> {
+    pipe_to_log_with_cb(child, log_path, |_| {})
+}
+
+/// 把子进程输出落盘并回调每一行（自动过滤包含 accessToken 的行）。
+pub fn pipe_to_log_with_cb<F>(child: &mut Child, log_path: &Path, on_line: F) -> Result<()>
+where
+    F: Fn(&str) + Send + Sync + 'static,
+{
     use std::io::{BufRead, BufReader, Write};
+    use std::sync::Arc;
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
         .open(log_path)?;
+    let file = Arc::new(std::sync::Mutex::new(file));
+    let cb = Arc::new(on_line);
     if let Some(stdout) = child.stdout.take() {
-        let mut file2 = file.try_clone()?;
+        let f = file.clone();
+        let cb2 = cb.clone();
         std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
-                println!("{}", line);
-                let _ = writeln!(file2, "{}", line);
+                let safe = if line.contains("accessToken") { "<redacted>" } else { &line };
+                if let Ok(mut g) = f.lock() {
+                    let _ = writeln!(g, "{safe}");
+                }
+                cb2(safe);
             }
         });
     }
     if let Some(stderr) = child.stderr.take() {
+        let f = file;
+        let cb2 = cb;
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
-                eprintln!("{}", line);
-                let _ = writeln!(file, "{}", line);
+                let safe = if line.contains("accessToken") { "<redacted>" } else { &line };
+                if let Ok(mut g) = f.lock() {
+                    let _ = writeln!(g, "{safe}");
+                }
+                cb2(safe);
             }
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yggdrasil_session_asks_for_textures() {
+        assert_eq!(auth_user_type(SessionKind::Yggdrasil), "mojang");
+        assert_eq!(auth_user_type(SessionKind::Offline), "legacy");
+        assert_eq!(
+            auth_uuid(SessionKind::Yggdrasil, "853c80ef-3c37-49fd-aa65-1916498c2eab"),
+            "853c80ef3c3749fdaa651916498c2eab"
+        );
+    }
+
+    #[test]
+    fn splits_quoted_jvm_args_and_checks_quick_play() {
+        assert_eq!(split_args(r#"-Dfoo="a b" -XX:+UseZGC"#), vec!["-Dfoo=a b", "-XX:+UseZGC"]);
+        assert!(supports_quick_play("1.20.1"));
+        assert!(supports_quick_play("26.3"));
+        assert!(!supports_quick_play("1.19.4"));
+    }
 }

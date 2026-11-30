@@ -4,10 +4,10 @@
   "version": "0.1.0",
   "identifier": "com.pomeloworks.launcher",
   "build": {
-    "frontendDist": "../../dist",
+    "frontendDist": "../../ui/dist",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "pnpm dev",
-    "beforeBuildCommand": "pnpm build"
+    "beforeDevCommand": "pnpm --dir ../../ui dev",
+    "beforeBuildCommand": "pnpm --dir ../../ui build"
   },
   "app": {
     "windows": [

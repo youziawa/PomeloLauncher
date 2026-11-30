@@ -1,12 +1,13 @@
-/* PomeloLauncher DEMO — 设计系统组件（Pomelo Garden） */
+/* PomeloLauncher — 设计系统组件（Pomelo Garden） */
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { SkinViewer, WalkingAnimation } from 'skinview3d'
-import { IconKind, TagColor, TAG_COLORS } from './mock'
+import { Account, IconKind, TagColor, TAG_COLORS } from './types'
 import { blockForKind, blockForVersion } from './mcBlocks'
 import { ClassicFace, classicSkinUrl } from './officialSkins'
-import { fetchModrinthIcon, headUrl, skinUrl, preloadImage, makeSkinDataURL, isSkinRemoteDisabled, disableSkinRemote } from './net'
+import { fetchModrinthIcon, headUrl, skinUrl, preloadImage, isSkinRemoteDisabled, disableSkinRemote } from './net'
 import { useApp } from './store'
+import { mojangSkin, yggdrasilSkin } from './desktop'
 
 /* ---------------- 图标系统：手绘 SVG，统一 1.8 描边 ---------------- */
 const P: Record<string, React.ReactNode> = {
@@ -14,6 +15,7 @@ const P: Record<string, React.ReactNode> = {
   grid: <><rect x="3" y="3" width="7.5" height="7.5" rx="1.5" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5" /></>,
   package: <><path d="M21 8 12 3 3 8v8l9 5 9-5V8Z" /><path d="m3 8 9 5 9-5" /><path d="M12 13v8" /></>,
   download: <><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M4 21h16" /></>,
+  upload: <><path d="M12 15V3" /><path d="m7 8 5-5 5 5" /><path d="M4 21h16" /></>,
   user: <><circle cx="12" cy="8" r="4" /><path d="M4 21c1.2-3.6 4.2-5.5 8-5.5s6.8 1.9 8 5.5" /></>,
   settings: <><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2.4" /><circle cx="8" cy="17" r="2.4" /></>,
   play: <path d="M7 4.5v15l12-7.5L7 4.5Z" />,
@@ -156,26 +158,8 @@ export function InstanceIcon({ kind, version, versionKind, size = 'md' }: {
   return <div className={cls}><img className="mc-block" src={src} alt="" draggable={false} /></div>
 }
 
-/* ---------------- 账户像素头像 ---------------- */
-export function SkinHead({ skin }: { skin: 'steve' | 'alex' | 'pomelo' }) {
-  const hair = skin === 'alex' ? '#C66B27' : skin === 'pomelo' ? '#5F8230' : '#3B2A1A'
-  const face = skin === 'alex' ? '#E0B088' : skin === 'pomelo' ? '#D9B48F' : '#C69C6D'
-  const eye = skin === 'pomelo' ? '#3E7D3E' : '#3B5DC9'
-  const r = (x: number, y: number, w: number, h: number, f: string) => <rect key={`${x}${y}${w}${h}`} x={x} y={y} width={w} height={h} fill={f} />
-  return (
-    <svg viewBox="0 0 8 8" shapeRendering="crispEdges">
-      {r(0, 0, 8, 8, face)}
-      {r(0, 0, 8, 2, hair)}{r(0, 2, 1, 2, hair)}{r(7, 2, 1, 2, hair)}
-      {r(1, 3, 2, 1, '#FFFFFF')}{r(5, 3, 2, 1, '#FFFFFF')}
-      {r(2, 3, 1, 1, eye)}{r(5, 3, 1, 1, eye)}
-      {r(3, 4, 2, 1, '#A97C50')}
-      {r(2, 6, 4, 1, '#8C6239')}
-    </svg>
-  )
-}
-
 /* ---------------- 3D 皮肤：skinview3d 真实渲染（官方皮肤优先，离线兜底） ---------------- */
-export function Skin3D({ skin = 'steve', name, width = 92, height = 132 }: { skin?: 'steve' | 'alex' | 'pomelo'; name?: string; width?: number; height?: number }) {
+export function Skin3D({ skin = 'steve', name, texture, slim, width = 92, height = 132 }: { skin?: 'steve' | 'alex'; name?: string; texture?: string; slim?: boolean; width?: number; height?: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const { settings } = useApp()
   const motionOff = !settings.motion
@@ -187,38 +171,84 @@ export function Skin3D({ skin = 'steve', name, width = 92, height = 132 }: { ski
     viewer.zoom = 0.9
     viewer.autoRotate = !motionOff
     viewer.animation = motionOff ? null : new WalkingAnimation()
-    const model = skin === 'alex' ? 'slim' : 'default'
-    const classic = skin === 'pomelo' ? makeSkinDataURL('pomelo') : classicSkinUrl(skin === 'alex' ? 'alex' : 'steve')
-    const apply = (url: string, slim: boolean) => {
-      if (!disposed) viewer.loadSkin(url, { model: slim ? 'slim' : 'default' }).catch(() => {})
+    const modelSlim = slim ?? skin === 'alex'
+    const classic = classicSkinUrl(skin === 'alex' ? 'alex' : 'steve')
+    const apply = (url: string, useSlim: boolean) => {
+      if (!disposed) viewer.loadSkin(url, { model: useSlim ? 'slim' : 'default' }).catch(() => {})
     }
-    apply(classic, model === 'slim')
-    if (name && !isSkinRemoteDisabled()) {
+    apply(texture || classic, modelSlim)
+    if (!texture && name && !isSkinRemoteDisabled()) {
       preloadImage(skinUrl(name)).then(u => {
         if (!u) disableSkinRemote()
-        if (!disposed && u) apply(u, model === 'slim')
+        if (!disposed && u) apply(u, modelSlim)
       })
     }
     return () => { disposed = true; viewer.dispose() }
-  }, [skin, name, motionOff, width, height])
+  }, [skin, name, texture, slim, motionOff, width, height])
   return <div className="skin-stage" style={{ width, height }}><canvas ref={canvasRef} style={{ width, height }} aria-label="3D 皮肤预览" /></div>
 }
 
-/* ---------------- 玩家头像：优先真实头像（Mojang 纹理渲染），失败回退本地像素 ---------------- */
-export function PlayerHead({ name, skin, size = 52 }: { name?: string; skin: 'steve' | 'alex' | 'pomelo'; size?: number }) {
+const yggSkinCache = new Map<string, { dataUrl: string; slim: boolean }>()
+
+export function useAccountSkin(account?: Account) {
+  const api = account?.kind === 'authlib' ? account.yggdrasil : undefined
+  const uuid = account && (account.kind === 'authlib' || account.kind === 'microsoft') ? account.id : undefined
+  const key = account?.kind === 'microsoft' && uuid
+    ? `ms|${uuid}`
+    : api && uuid ? `ygg|${api}|${uuid}` : ''
+  const [skin, setSkin] = useState<{ dataUrl: string; slim: boolean } | null>(key ? yggSkinCache.get(key) ?? null : null)
+  useEffect(() => {
+    if (!key || !uuid) { setSkin(null); return }
+    const cached = yggSkinCache.get(key)
+    if (cached) { setSkin(cached); return }
+    let on = true
+    const job = account?.kind === 'microsoft'
+      ? mojangSkin(uuid)
+      : api ? yggdrasilSkin(api, uuid) : Promise.reject(new Error('没有皮肤来源'))
+    job
+      .then(s => {
+        const next = { dataUrl: s.data_url, slim: s.model === 'slim' }
+        yggSkinCache.set(key, next)
+        if (on) setSkin(next)
+      })
+      .catch(() => { if (on) setSkin(null) })
+    return () => { on = false }
+  }, [account?.kind, api, key, uuid])
+  return skin
+}
+
+function SkinFace({ src, size }: { src: string; size: number }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const canvas = ref.current
+    if (!canvas) return
+    const img = new Image()
+    img.onload = () => {
+      const pen = canvas.getContext('2d')
+      if (!pen) return
+      pen.imageSmoothingEnabled = false
+      pen.clearRect(0, 0, size, size)
+      pen.drawImage(img, 8, 8, 8, 8, 0, 0, size, size)
+      pen.drawImage(img, 40, 8, 8, 8, 0, 0, size, size)
+    }
+    img.src = src
+  }, [src, size])
+  return <canvas ref={ref} className="acc-head" width={size} height={size} style={{ width: size, height: size }} aria-label="皮肤头像" />
+}
+
+/* ---------------- 玩家头像：优先真实头像（Mojang/Yggdrasil 纹理渲染），失败回退默认模板 ---------------- */
+export function PlayerHead({ name, skin, texture, size = 52 }: { name?: string; skin: 'steve' | 'alex'; texture?: string; size?: number }) {
   const [failed, setFailed] = useState(false)
-  useEffect(() => setFailed(false), [name])
+  useEffect(() => setFailed(false), [name, texture])
+  if (texture) return <SkinFace src={texture} size={size} />
   const src = name ? headUrl(name, 64) : null
   if (!src || failed) {
-    if (skin === 'steve' || skin === 'alex') {
-      return <ClassicFace skin={skin} size={size} />
-    }
-    return <div className="acc-head" style={{ width: size, height: size }}><SkinHead skin={skin} /></div>
+    return <ClassicFace skin={skin} size={size} />
   }
   return <img className="acc-head" style={{ width: size, height: size }} src={src} alt={`${name} 的头像`} onError={() => setFailed(true)} />
 }
 
-/* ---------------- 资源缩略图：优先 Modrinth 官方 LOGO，失败回退类别图标 ---------------- */
+/* ---------------- 资源缩略图：优先 Modrinth/CurseForge 官方 LOGO，失败回退类别图标 ---------------- */
 const CAT_ICON: Record<string, string> = { mod: 'package', resourcepack: 'image', shader: 'sun', modpack: 'layers', world: 'globe' }
 export function ResourceIcon({ slug, iconUrl, tone, category, size = 46 }: { slug?: string; iconUrl?: string; tone: string; category: string; size?: number }) {
   const [url, setUrl] = useState<string | null>(iconUrl ?? null)
@@ -339,40 +369,18 @@ export function Select({ value, onChange, options, ariaLabel, width, disabled }:
   )
 }
 
-/* ---------------- 杂项 ---------------- */
-export function TagDot({ tag }: { tag: TagColor }) {
-  return <span className="tag-dot" style={{ background: TAG_COLORS[tag] }} title={`颜色标签：${tag}`} />
-}
-
 export function LoaderChip({ loader, version }: { loader: string; version?: string }) {
   if (loader === 'Vanilla') return <span className="chip outline">原版</span>
   return <span className="chip primary">{loader}{version ? ` ${version}` : ''}</span>
 }
 
+export function TagDot({ tag }: { tag?: TagColor }) {
+  if (!tag) return null
+  const info = TAG_COLORS[tag]
+  return <span className="tag-dot" style={{ background: info.hex }} title={`标签：${info.label}`} />
+}
+
 export function PingChip({ ping }: { ping: number }) {
   const cls = ping < 60 ? 'success' : ping < 150 ? 'accent' : 'danger'
   return <span className={`chip ${cls} num`}>{ping} ms</span>
-}
-
-/* 演示用像素截图（几何场景） */
-export function PixelShot({ variant }: { variant: number }) {
-  const scenes = [
-    { sky: '#BFE3F2', sun: '#F2C14E', hill: '#8FBF4D', hill2: '#6E9A38', dirt: '#8A6244' },
-    { sky: '#F5C88A', sun: '#E8853D', hill: '#7BA23F', hill2: '#5F8230', dirt: '#75513A' },
-    { sky: '#2A3550', sun: '#E8EAE3', hill: '#3E5A3E', hill2: '#2E452E', dirt: '#4A3B2A' },
-    { sky: '#DCE6F2', sun: '#FFFFFF', hill: '#E8F0F5', hill2: '#C8D8E5', dirt: '#9FB4CC' },
-  ]
-  const s = scenes[variant % scenes.length]
-  const r = (x: number, y: number, w: number, h: number, f: string) => <rect key={`${x}${y}${w}${h}${f}`} x={x} y={y} width={w} height={h} fill={f} />
-  return (
-    <svg viewBox="0 0 32 18" shapeRendering="crispEdges">
-      {r(0, 0, 32, 18, s.sky)}
-      {r(24, 2, 4, 4, s.sun)}
-      {r(0, 10, 32, 8, s.hill)}
-      {r(0, 12, 12, 6, s.hill2)}{r(20, 13, 12, 5, s.hill2)}
-      {r(6, 6, 2, 4, '#6E4F2E')}{r(4, 4, 6, 3, s.hill2)}
-      {r(14, 14, 6, 4, s.dirt)}{r(15, 13, 4, 1, s.hill2)}
-      {r(26, 15, 3, 3, s.dirt)}
-    </svg>
-  )
 }

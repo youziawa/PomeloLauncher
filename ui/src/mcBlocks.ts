@@ -12,7 +12,7 @@ import sculk from './assets/mc/sculk.png'
 import copper from './assets/mc/copper.png'
 import tnt from './assets/mc/tnt.png'
 import command from './assets/mc/command.png'
-import type { IconKind } from './mock'
+import type { IconKind } from './types'
 
 const FOOLS = new Set([
   '15w14a', '1.RV-Pre1', '3D Shareware v1.34', '20w14infinite', '22w13oneblock',

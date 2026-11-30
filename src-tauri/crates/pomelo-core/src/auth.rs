@@ -86,11 +86,13 @@ pub struct McProfile {
 }
 
 fn http() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
-        .user_agent("PomeloLauncher/0.1")
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(PomeloError::Http)
+    crate::http_client(
+        reqwest::Client::builder()
+            .user_agent("PomeloLauncher/0.1")
+            .timeout(std::time::Duration::from_secs(30)),
+    )
+    .build()
+    .map_err(PomeloError::Http)
 }
 
 /// 发起设备码流程
@@ -216,7 +218,7 @@ async fn login_minecraft_rps(ms_access_token: &str, d_prefix: bool) -> Result<(M
         .error_for_status()?
         .json()
         .await?;
-    let xsts: XboxToken = client
+    let xsts_resp = client
         .post("https://xsts.auth.xboxlive.com/xsts/authorize")
         .json(&serde_json::json!({
             "Properties": { "SandboxId": "RETAIL", "UserTokens": [xbl.token] },
@@ -224,10 +226,21 @@ async fn login_minecraft_rps(ms_access_token: &str, d_prefix: bool) -> Result<(M
             "TokenType": "JWT"
         }))
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    if !xsts_resp.status().is_success() {
+        let body = xsts_resp.text().await.unwrap_or_default();
+        let xerr = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("XErr").and_then(|x| x.as_u64()));
+        return Err(PomeloError::Auth(match xerr {
+            Some(2148916233) => "该 Microsoft 账户尚未创建 Xbox 档案。请先登录 xbox.com 创建 Xbox 玩家代号后重试。".into(),
+            Some(2148916235) => "当前账户所在国家/地区暂不支持 Xbox Live 服务。".into(),
+            Some(2148916236) | Some(2148916237) => "该账户需要完成成人验证后才能登录 Xbox Live。".into(),
+            Some(2148916238) => "该账户属于未成年人账户，需要家长在 Microsoft 家庭组中将其添加并允许游戏权限。".into(),
+            _ => format!("Xbox XSTS 授权失败：{body}"),
+        }));
+    }
+    let xsts: XboxToken = xsts_resp.json().await?;
     let uhs = xbl.display_claims.xui.first().map(|x| x.uhs.clone()).unwrap_or_default();
     let mc: McLogin = client
         .post("https://api.minecraftservices.com/authentication/login_with_xbox")
@@ -237,14 +250,17 @@ async fn login_minecraft_rps(ms_access_token: &str, d_prefix: bool) -> Result<(M
         .error_for_status()?
         .json()
         .await?;
-    let profile: McProfile = client
+    let prof_resp = client
         .get("https://api.minecraftservices.com/minecraft/profile")
         .bearer_auth(&mc.access_token)
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    if prof_resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(PomeloError::Auth(
+            "该微软账户尚未购买 Minecraft Java 版，或还未在 minecraft.net / 官方启动器设置过游戏昵称。".into(),
+        ));
+    }
+    let profile: McProfile = prof_resp.error_for_status()?.json().await?;
     Ok((profile, mc.access_token))
 }
 
@@ -332,6 +348,37 @@ pub async fn finish_msa_code(code: &str) -> Result<BrowserSession> {
         uuid: profile.id,
         access_token,
         refresh_token: ms.refresh_token,
+    })
+}
+
+/// 使用 refresh_token 静默续期微软正版令牌。
+pub async fn refresh_msa_token(refresh_token: &str) -> Result<BrowserSession> {
+    let rt = refresh_token.trim();
+    if rt.is_empty() || rt == "keyring" {
+        return Err(PomeloError::Auth("缺少可用的微软刷新令牌，请重新登录。".into()));
+    }
+    let resp = http()?
+        .post(MSA_TOKEN)
+        .form(&[
+            ("client_id", MSA_CLIENT_ID),
+            ("refresh_token", rt),
+            ("grant_type", "refresh_token"),
+            ("redirect_uri", MSA_REDIRECT),
+            ("scope", MSA_SCOPE),
+        ])
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(PomeloError::Auth(format!("微软令牌续期失败（请重新登录）：{body}")));
+    }
+    let ms: MsToken = resp.json().await?;
+    let (profile, access_token) = login_minecraft_rps(&ms.access_token, false).await?;
+    Ok(BrowserSession {
+        name: profile.name,
+        uuid: profile.id,
+        access_token,
+        refresh_token: ms.refresh_token.or_else(|| Some(rt.to_string())),
     })
 }
 

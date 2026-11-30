@@ -1,0 +1,211 @@
+# PomeloLauncher 内置崩溃诊断规则库（Apache-2.0，支持社区扩展）
+# 运行时同时读取 <data_root>/rules/crash/*.toml 合并规则。
+
+[[rules]]
+id = "java-version-mismatch"
+severity = "fatal"
+title = "Java 版本不匹配"
+patterns = [
+  "UnsupportedClassVersionError",
+  "has been compiled by a more recent version of the Java Runtime",
+  "requires Java",
+  "需要 Java",
+  "Unrecognized option:",
+  "Could not create the Java Virtual Machine",
+  "Unrecognized VM option",
+]
+cause = "当前启动使用的 Java 版本与游戏或模组要求不兼容（通常过高或过低）。"
+suggestion = "在实例「设置 → Java 运行时」中选择推荐版本，或切回「自动匹配」由启动器自动准备对应 Java。"
+
+[[rules]]
+id = "missing-dependency"
+severity = "fatal"
+title = "缺少前置模组或版本不兼容"
+patterns = [
+  "Incompatible mods found",
+  "Mod resolution failed",
+  "Missing or unsupported mandatory dependencies",
+  "ModResolutionException",
+  "MissingModsException",
+  "Requires .*? to be installed",
+  "requires any version of",
+]
+cause = "加载器（Fabric / Forge / NeoForge / Quilt）在解析模组依赖时发现缺少前置库，或模组版本与当前游戏版本不匹配。"
+suggestion = "查看详情日志里的缺失模组名称，前往「资源中心」搜索安装对应前置或更换为当前 MC 版本的模组。"
+
+[[rules]]
+id = "loader-mismatch"
+severity = "fatal"
+title = "加载器与模组不匹配"
+patterns = [
+  "is a Fabric mod",
+  "is a Forge mod",
+  "InvalidModFileException",
+  "Not a valid mod file",
+]
+cause = "在 Forge/NeoForge 实例里放入了 Fabric 模组，或在 Fabric 实例里放入了 Forge 模组。"
+suggestion = "检查最近添加的模组，删除或替换为当前加载器对应的版本。"
+
+[[rules]]
+id = "mixin-conflict"
+severity = "fatal"
+title = "模组 Mixin 注入冲突"
+patterns = [
+  "MixinApplyError",
+  "Mixin apply for mod",
+  "InjectionError",
+  "MixinTransformerError",
+  "InvalidInjectionException",
+]
+cause = "多个模组同时修改了游戏同一段底层代码，导致 Mixin 注入冲突。"
+suggestion = "尝试禁用下方定位到的疑似肇事模组后重启，或将冲突模组更新到彼此兼容的版本。"
+
+[[rules]]
+id = "out-of-memory"
+severity = "fatal"
+title = "JVM 堆内存耗尽（OOM）"
+patterns = [
+  "java.lang.OutOfMemoryError",
+  "GC overhead limit exceeded",
+  "Java heap space",
+]
+cause = "分配给游戏的最大内存（-Xmx）不足以支撑当前模组、光影或高清资源包。"
+suggestion = "在实例「设置 → 内存分配」中适当调高内存（建议大型整合包 6–8 GB，不超过物理内存 70%）。"
+
+[[rules]]
+id = "32bit-memory-limit"
+severity = "fatal"
+title = "32 位 Java 内存上限受阻"
+patterns = [
+  "Invalid maximum heap size",
+  "The specified size exceeds the maximum representable size",
+  "Could not reserve enough space for",
+]
+cause = "分配内存超过可用虚拟内存或误用了 32 位 Java。"
+suggestion = "在设置中切换为 64 位 Java（推荐 Java 17 / 21 / 25），并确保分配内存不超过本机可用空闲内存。"
+
+[[rules]]
+id = "opengl-driver"
+severity = "fatal"
+title = "显卡驱动或 OpenGL 环境异常"
+patterns = [
+  "GLFW error 65542",
+  "GLFW error 65543",
+  "WGL: The driver does not appear to support OpenGL",
+  "Pixel format not accelerated",
+  "EXCEPTION_ACCESS_VIOLATION.*?(atio6axx|nvoglv64|ig9icd64|ig75icd64)",
+]
+cause = "系统显卡驱动过旧、缺失 OpenGL 支持，或远程桌面/核显驱动与游戏渲染冲突。"
+suggestion = "更新核显与独立显卡驱动至官方最新版，并在显卡控制面板中指定游戏使用独立显卡运行。"
+
+[[rules]]
+id = "shader-compile-error"
+severity = "major"
+title = "光影着色器编译失败"
+patterns = [
+  "Shader compilation failed",
+  "Failed to compile shader",
+  "Iris.*?ShaderCompileException",
+  "net.coderbot.iris.shaderpack.error",
+  "net.irisshaders.iris",
+]
+cause = "当前启用的光影包与游戏版本、显卡驱动或渲染优化模组不兼容。"
+suggestion = "在实例「光影」页暂时关闭光影，或更换兼容当前版本的光影包。"
+
+[[rules]]
+id = "server-only-mod"
+severity = "fatal"
+title = "误将服务端专用模组放入客户端"
+patterns = [
+  "Attempted to load class net/minecraft/client",
+  "DistExecutor.*?CLIENT",
+  "Cannot load class .* in environment type CLIENT",
+  "invalid dist DEDICATED_SERVER",
+]
+cause = "mods 目录中存在仅限服务端（Dedicated Server）使用的模组，客户端无法加载。"
+suggestion = "在实例「模组」页禁用或删除服务端专用模组后重试。"
+
+[[rules]]
+id = "lwjgl-native-error"
+severity = "fatal"
+title = "LWJGL 原生库缺失或架构不匹配"
+patterns = [
+  "Failed to locate library: lwjgl",
+  "no lwjgl in java.library.path",
+  "UnsatisfiedLinkError: .*?lwjgl",
+]
+cause = "natives 本地库尚未解压完整，或 Java 架构（x64/ARM64）与本地库不一致。"
+suggestion = "在实例「设置」中执行「检查并修复完整性」，或确认使用了 64 位 Java。"
+
+[[rules]]
+id = "corrupted-world-nbt"
+severity = "major"
+title = "世界存档或实体数据损坏"
+patterns = [
+  "Exception reading .*?level.dat",
+  "Failed to load chunk",
+  "Ticking entity",
+  "Ticking block entity",
+  "ZipException: incorrect header check",
+]
+cause = "存档文件异常关闭导致损坏，或某个模组方块/实体在区块更新时触发异常。"
+suggestion = "先在实例「存档」页备份存档，再尝试还原此前备份或使用工具清理异常实体。"
+
+[[rules]]
+id = "file-lock-or-permission"
+severity = "major"
+title = "游戏文件被占用或权限不足"
+patterns = [
+  "AccessDeniedException",
+  "FileSystemException.*?另一个程序正在使用此文件",
+  "The process cannot access the file because it is being used by another process",
+]
+cause = "已有另一个 Minecraft 进程或杀毒软件/编辑器正在占用实例内的文件。"
+suggestion = "关闭重复的游戏窗口或占用文件的程序后再重新启动。"
+
+[[rules]]
+id = "port-in-use"
+severity = "minor"
+title = "局域网/内置端口已被占用"
+patterns = [
+  "Address already in use",
+  "FAILED TO BIND TO PORT",
+]
+cause = "本地网络端口被其他程序或残留进程占用。"
+suggestion = "检查后台是否残留 Java 进程，或更换局域网开放端口。"
+
+[[rules]]
+id = "datapack-or-resource-error"
+severity = "major"
+title = "数据包或资源包解析错误"
+patterns = [
+  "Failed to validate datapack",
+  "ResourceLocationException",
+  "Couldn't parse data file",
+]
+cause = "资源包、数据包或某个模组的 JSON/战利品表格式存在语法错误。"
+suggestion = "在实例「资源包」页暂时停用最近添加的资源包或排查对应模组。"
+
+[[rules]]
+id = "ssl-or-network-auth"
+severity = "minor"
+title = "网络验证或 TLS 握手失败"
+patterns = [
+  "SSLHandshakeException",
+  "PKIX path building failed",
+  "AuthenticationException: The authentication servers are currently not reachable",
+]
+cause = "系统代理异常、TLS 证书链不完整或正版验证服务器暂时不可达。"
+suggestion = "在「设置 → 下载 → 网络代理」中切换系统代理/直连，或检查外置皮肤站地址。"
+
+[[rules]]
+id = "jvm-native-crash"
+severity = "fatal"
+title = "JVM 底层崩溃（hs_err）"
+patterns = [
+  "A fatal error has been detected by the Java Runtime Environment",
+  "EXCEPTION_ACCESS_VIOLATION",
+  "SIGSEGV",
+]
+cause = "Java 虚拟机在执行本地代码（通常为显卡驱动或 JNI 模组）时触发段错误。"
+suggestion = "导出脱敏求助包（已附带日志与环境信息），并尝试关闭光影或更新显卡驱动。"

@@ -1,11 +1,16 @@
 /* 账户页 + 添加账户向导（微软浏览器登录 / 离线 / authlib-injector 皮肤站） */
 import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
-import { Icon, SkinHead, Modal, PlayerHead } from '../ui'
+import { Icon, Modal, PlayerHead, useAccountSkin } from '../ui'
 import { listYggdrasilServers, msBrowserLogin, saveAccount, yggdrasilLogin, YggServer } from '../desktop'
-import { uid } from '../mock'
+import { Account, uid } from '../types'
 import { ClassicFace, type ClassicSkin } from '../officialSkins'
 import { chineseNameWarning } from '../accountName'
+
+function AccountFace({ account }: { account: Account }) {
+  const worn = useAccountSkin(account)
+  return <PlayerHead name={account.kind === 'microsoft' ? account.name : undefined} skin={account.skin} texture={worn?.dataUrl} />
+}
 
 export default function Accounts() {
   const app = useApp()
@@ -20,7 +25,7 @@ export default function Accounts() {
       <div className="acc-grid">
         {app.accounts.map(a => (
           <div key={a.id} className="card acc-tile">
-            <PlayerHead name={a.kind === 'microsoft' ? a.name : undefined} skin={a.skin} />
+            <AccountFace account={a} />
             <div className="who">
               <div className="name">
                 {a.name}
@@ -51,8 +56,7 @@ export default function Accounts() {
   )
 }
 
-/* 桌面版添加账户：Microsoft 浏览器登录 / 离线 */
-function DesktopAddAccount() {
+export function AddAccountModal() {
   const app = useApp()
   const preset = app.modal?.type === 'add-account' ? app.modal.yggdrasil : undefined
   const [tab, setTab] = useState<'ms' | 'offline' | 'authlib'>(preset ? 'authlib' : 'ms')
@@ -67,7 +71,7 @@ function DesktopAddAccount() {
   useEffect(() => {
     if (tab !== 'authlib') return
     let on = true
-    listYggdrasilServers().then(list => { if (on) setKnown(list) }).catch(() => { /* 旧核心没有这份名单时忽略 */ })
+    listYggdrasilServers().then(list => { if (on) setKnown(list) }).catch(() => {})
     return () => { on = false }
   }, [tab])
   const nickWarning = chineseNameWarning(nick)
@@ -179,8 +183,4 @@ function DesktopAddAccount() {
       )}
     </Modal>
   )
-}
-
-export function AddAccountModal() {
-  return <DesktopAddAccount />
 }

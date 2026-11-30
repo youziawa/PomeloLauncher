@@ -1,15 +1,29 @@
-//! 实例目录内容：模组启停、资源包/光影文件名、存档（level.dat 的 LevelName）。
-//! level.dat 是公开的 gzip NBT，这里只读世界名，不依赖其他启动器的实现。
+//! 实例目录内容：模组启停/本地导入/更新、资源包优先级(options.txt)、光影(iris.properties)、截图、存档与服务器列表。
 
+use base64::Engine as _;
+use serde::Serialize;
+use sha1::{Digest, Sha1};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModFile {
     pub name: String,
     pub enabled: bool,
     pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ResourcePackInfo {
+    pub name: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ShaderInfo {
+    pub name: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,6 +31,20 @@ pub struct SaveInfo {
     pub folder: String,
     pub name: String,
     pub modified_secs: u64,
+}
+
+pub fn safe_file_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains("..")
+        || name.contains(['/', '\\', ':', '\0', '*', '?', '"', '<', '>', '|'])
+    {
+        None
+    } else {
+        Some(name)
+    }
 }
 
 pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
@@ -43,7 +71,6 @@ pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
     out
 }
 
-/// 启用/禁用：`name.jar` ↔ `name.jar.disabled`。`name` 必须是单个文件名。
 pub fn set_mod_enabled(game_dir: &Path, name: &str, enabled: bool) -> std::io::Result<()> {
     let file = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法文件名"))?;
     let jar = if let Some(base) = file.strip_suffix(".disabled") {
@@ -66,7 +93,6 @@ pub fn set_mod_enabled(game_dir: &Path, name: &str, enabled: bool) -> std::io::R
     Ok(())
 }
 
-/// 删除 mods 目录里的这一个模组（启用中的 `.jar` 和禁用中的 `.jar.disabled`）。
 pub fn delete_mod(game_dir: &Path, name: &str) -> std::io::Result<()> {
     let file = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法文件名"))?;
     let jar = if let Some(base) = file.strip_suffix(".disabled") {
@@ -90,6 +116,46 @@ pub fn delete_mod(game_dir: &Path, name: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 将用户选择的本地 `.jar` 复制到实例 `mods/` 目录。
+pub fn install_local_mods(game_dir: &Path, paths: &[PathBuf]) -> std::io::Result<usize> {
+    let mods_dir = game_dir.join("mods");
+    fs::create_dir_all(&mods_dir)?;
+    let mut copied = 0;
+    for src in paths {
+        if !src.is_file() {
+            continue;
+        }
+        let Some(raw_name) = src.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(name) = safe_file_name(raw_name) else { continue };
+        if !name.to_ascii_lowercase().ends_with(".jar") {
+            continue;
+        }
+        fs::copy(src, mods_dir.join(name))?;
+        copied += 1;
+    }
+    Ok(copied)
+}
+
+pub fn sha1_of_mod(game_dir: &Path, name: &str) -> std::io::Result<Option<String>> {
+    let Some(file) = safe_file_name(name) else { return Ok(None) };
+    let mods = game_dir.join("mods");
+    let path = [mods.join(file), mods.join(format!("{file}.disabled"))]
+        .into_iter()
+        .find(|p| p.is_file());
+    let Some(path) = path else { return Ok(None) };
+    let mut f = fs::File::open(path)?;
+    let mut h = Sha1::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(Some(hex::encode(h.finalize())))
+}
+
 pub fn list_named_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else { return out };
@@ -103,6 +169,180 @@ pub fn list_named_files(dir: &Path) -> Vec<String> {
     out.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
     out
 }
+
+/* ---------------- 资源包启停与优先级（options.txt） ---------------- */
+
+pub fn read_enabled_resourcepacks(game_dir: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(game_dir.join("options.txt")) else {
+        return Vec::new();
+    };
+    let Some(line) = text.lines().find(|l| l.starts_with("resourcePacks:")) else {
+        return Vec::new();
+    };
+    let raw = line.trim_start_matches("resourcePacks:").trim();
+    let Ok(arr) = serde_json::from_str::<Vec<String>>(raw) else {
+        return Vec::new();
+    };
+    arr.into_iter()
+        .filter_map(|item| item.strip_prefix("file/").map(str::to_string))
+        .rev() // options.txt 靠后者优先级更高，反转使 UI 顶部为最高优先级
+        .collect()
+}
+
+pub fn write_enabled_resourcepacks(game_dir: &Path, enabled_top_first: &[String]) -> std::io::Result<()> {
+    let mut entries = vec!["vanilla".to_string()];
+    for name in enabled_top_first.iter().rev() {
+        if let Some(safe) = safe_file_name(name) {
+            entries.push(format!("file/{safe}"));
+        }
+    }
+    let val = serde_json::to_string(&entries).unwrap_or_else(|_| "[\"vanilla\"]".into());
+    let new_line = format!("resourcePacks:{val}");
+    let path = game_dir.join("options.txt");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    if let Some(pos) = lines.iter().position(|l| l.starts_with("resourcePacks:")) {
+        lines[pos] = new_line;
+    } else {
+        lines.push(new_line);
+    }
+    fs::create_dir_all(game_dir)?;
+    fs::write(path, format!("{}\n", lines.join("\n")))?;
+    Ok(())
+}
+
+pub fn list_resourcepacks(game_dir: &Path) -> Vec<ResourcePackInfo> {
+    let files = list_named_files(&game_dir.join("resourcepacks"));
+    let enabled = read_enabled_resourcepacks(game_dir);
+    let mut out = Vec::new();
+    for name in &enabled {
+        if files.iter().any(|f| f == name) {
+            out.push(ResourcePackInfo { name: name.clone(), enabled: true });
+        }
+    }
+    for name in files {
+        if !enabled.iter().any(|e| e == &name) {
+            out.push(ResourcePackInfo { name, enabled: false });
+        }
+    }
+    out
+}
+
+/* ---------------- 光影启停（config/iris.properties & optionsshaders.txt） ---------------- */
+
+pub fn read_active_shader(game_dir: &Path) -> Option<String> {
+    if let Ok(text) = fs::read_to_string(game_dir.join("config").join("iris.properties")) {
+        let mut enabled = true;
+        let mut pack: Option<String> = None;
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("enableShaders=") {
+                enabled = v.trim() != "false";
+            } else if let Some(v) = line.strip_prefix("shaderPack=") {
+                let v = v.trim();
+                if !v.is_empty() && v != "(internal)" && v != "OFF" {
+                    pack = Some(v.to_string());
+                }
+            }
+        }
+        if enabled && pack.is_some() {
+            return pack;
+        }
+    }
+    if let Ok(text) = fs::read_to_string(game_dir.join("optionsshaders.txt")) {
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("shaderPack=") {
+                let v = v.trim();
+                if !v.is_empty() && v != "(internal)" && v != "OFF" {
+                    return Some(v.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn set_active_shader(game_dir: &Path, name: Option<&str>) -> std::io::Result<()> {
+    let chosen = match name {
+        Some(n) if !n.trim().is_empty() => Some(
+            safe_file_name(n)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法光影文件名"))?
+                .to_string(),
+        ),
+        _ => None,
+    };
+    let iris_path = game_dir.join("config").join("iris.properties");
+    fs::create_dir_all(iris_path.parent().unwrap())?;
+    let existing = fs::read_to_string(&iris_path).unwrap_or_default();
+    let mut lines: Vec<String> = existing
+        .lines()
+        .filter(|l| !l.starts_with("shaderPack=") && !l.starts_with("enableShaders="))
+        .map(str::to_string)
+        .collect();
+    if let Some(pack) = &chosen {
+        lines.push(format!("shaderPack={pack}"));
+        lines.push("enableShaders=true".into());
+    } else {
+        lines.push("shaderPack=".into());
+        lines.push("enableShaders=false".into());
+    }
+    fs::write(iris_path, format!("{}\n", lines.join("\n")))?;
+
+    let opt_path = game_dir.join("optionsshaders.txt");
+    if opt_path.is_file() {
+        let old = fs::read_to_string(&opt_path).unwrap_or_default();
+        let mut opt_lines: Vec<String> = old
+            .lines()
+            .filter(|l| !l.starts_with("shaderPack="))
+            .map(str::to_string)
+            .collect();
+        opt_lines.push(format!("shaderPack={}", chosen.as_deref().unwrap_or("OFF")));
+        fs::write(opt_path, format!("{}\n", opt_lines.join("\n")))?;
+    }
+    Ok(())
+}
+
+pub fn list_shaders(game_dir: &Path) -> Vec<ShaderInfo> {
+    let active = read_active_shader(game_dir);
+    list_named_files(&game_dir.join("shaderpacks"))
+        .into_iter()
+        .map(|name| ShaderInfo {
+            enabled: active.as_deref() == Some(&name),
+            name,
+        })
+        .collect()
+}
+
+/* ---------------- 截图预览与删除 ---------------- */
+
+pub fn read_screenshot_data_url(game_dir: &Path, name: &str) -> std::io::Result<String> {
+    let safe = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法截图文件名"))?;
+    let lower = safe.to_ascii_lowercase();
+    let mime = if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "仅支持 PNG/JPG 截图"));
+    };
+    let path = game_dir.join("screenshots").join(safe);
+    let meta = fs::metadata(&path)?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "截图超过 20MB 限制"));
+    }
+    let bytes = fs::read(&path)?;
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes)))
+}
+
+pub fn delete_screenshot(game_dir: &Path, name: &str) -> std::io::Result<()> {
+    let safe = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法截图文件名"))?;
+    let path = game_dir.join("screenshots").join(safe);
+    if !path.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "截图不存在"));
+    }
+    fs::remove_file(path)
+}
+
+/* ---------------- 存档与服务器 ---------------- */
 
 pub fn list_saves(game_dir: &Path) -> Vec<SaveInfo> {
     let mut out = Vec::new();
@@ -296,15 +536,6 @@ fn write_string_tag(buf: &mut Vec<u8>, name: &str, value: &str) {
     write_nbt_str(buf, value);
 }
 
-fn safe_file_name(name: &str) -> Option<&str> {
-    let name = name.trim();
-    if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-        None
-    } else {
-        Some(name)
-    }
-}
-
 pub fn read_level_name(path: &Path) -> Option<String> {
     let file = fs::File::open(path).ok()?;
     let mut dec = flate2::read::GzDecoder::new(file);
@@ -412,7 +643,6 @@ mod tests {
 
     #[test]
     fn reads_level_name_inside_data_compound() {
-        // compound "" { compound "Data" { string "LevelName" = "柚子小镇" } }
         let world = "柚子小镇".as_bytes();
         let mut nbt = vec![10, 0, 0];
         nbt.push(10);
@@ -440,7 +670,32 @@ mod tests {
         assert!(!mods.join("gone.jar.disabled").exists());
         assert!(mods.join("keep.jar").is_file());
         assert!(delete_mod(&dir, "../keep.jar").is_err());
+        assert!(safe_file_name("C:evil.jar").is_none());
         assert!(mods.join("keep.jar").is_file());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resourcepack_and_shader_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("pomelo-rp-sh-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("resourcepacks")).unwrap();
+        fs::create_dir_all(dir.join("shaderpacks")).unwrap();
+        fs::write(dir.join("resourcepacks").join("a.zip"), b"a").unwrap();
+        fs::write(dir.join("resourcepacks").join("b.zip"), b"b").unwrap();
+        fs::write(dir.join("options.txt"), "fov:70.0\n").unwrap();
+
+        write_enabled_resourcepacks(&dir, &["b.zip".into(), "a.zip".into()]).unwrap();
+        let list = list_resourcepacks(&dir);
+        assert_eq!(list[0], ResourcePackInfo { name: "b.zip".into(), enabled: true });
+        assert_eq!(list[1], ResourcePackInfo { name: "a.zip".into(), enabled: true });
+        assert!(fs::read_to_string(dir.join("options.txt")).unwrap().contains("fov:70.0"));
+
+        fs::write(dir.join("shaderpacks").join("bsl.zip"), b"s").unwrap();
+        set_active_shader(&dir, Some("bsl.zip")).unwrap();
+        assert_eq!(read_active_shader(&dir).as_deref(), Some("bsl.zip"));
+        set_active_shader(&dir, None).unwrap();
+        assert_eq!(read_active_shader(&dir), None);
         let _ = fs::remove_dir_all(&dir);
     }
 

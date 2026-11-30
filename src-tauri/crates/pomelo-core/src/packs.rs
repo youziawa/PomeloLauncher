@@ -5,7 +5,7 @@ use crate::error::{PomeloError, Result};
 use serde::Deserialize;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackKind {
@@ -240,10 +240,11 @@ pub fn extract_prefixes(pack: &Path, game_dir: &Path, prefixes: &[&str]) -> Resu
             name.strip_prefix(&prefix).map(|s| s.to_string())
         });
         let Some(rel) = rel else { continue };
-        if rel.is_empty() || rel.ends_with('/') || rel.contains("..") {
+        if rel.is_empty() || rel.ends_with('/') {
             continue;
         }
-        let dest = game_dir.join(PathBuf::from(&rel));
+        let Ok(safe) = crate::mrpack::safe_rel(&rel) else { continue };
+        let dest = game_dir.join(safe);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }

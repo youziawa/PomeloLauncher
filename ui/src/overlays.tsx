@@ -1,113 +1,41 @@
-/* 弹层：首启向导 / 崩溃诊断 / 新建实例 / 依赖安装确认 */
+/* 弹层：真实崩溃诊断 / 新建实例 / 依赖安装确认 / 整合包导出 */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from './store'
-import { Icon, Logo, Modal, Select } from './ui'
-import { CRASH_INFO, uid, LoaderType } from './mock'
-import { isDesktop, listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
+import { Icon, Modal, Select } from './ui'
+import { Instance, LoaderType, ResourceItem } from './types'
+import { listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
 import { blockForVersion } from './mcBlocks'
-import { chineseNameWarning } from './accountName'
 
-/* ---------------- 首启向导（三步开玩） ---------------- */
-export function Wizard() {
-  const app = useApp()
-  const [step, setStep] = useState(0)
-  const [mode, setMode] = useState<'ms' | 'offline'>('ms')
-  const [nick, setNick] = useState('')
-  const nickWarning = chineseNameWarning(nick)
-
-  const finish = () => {
-    app.closeWizard()
-    if (app.desktop) {
-      app.toast('欢迎使用 PomeloLauncher 桌面版：请到「实例」新建实例并安装游戏文件', 'success')
-      return
-    }
-    app.setCurrentId('i2')
-    app.toast('欢迎使用 PomeloLauncher！已为你准备好 1.21.4 正式版', 'success')
-  }
-
-  return (
-    <div className="wizard-scrim">
-      <div className="wizard" role="dialog" aria-modal="true" aria-label="欢迎向导">
-        {step === 0 && (
-          <>
-            <div className="logo-big"><Logo size={64} /></div>
-            <h1>欢迎来到 PomeloLauncher</h1>
-            <p className="lead">柚子启动器 · 剥开即玩。三步开始你的 Minecraft 之旅。</p>
-            <div className="opts">
-              {!app.desktop && (
-                <button className="opt" onClick={() => { setMode('ms'); setStep(1) }}>
-                  <Icon name="shield" />
-                  <span><span className="t">正版登录</span><br /><span className="s">打开浏览器登录 Microsoft 账户，完成后自动回来</span></span>
-                </button>
-              )}
-              <button className="opt" onClick={() => { setMode('offline'); setStep(1) }}>
-                <Icon name="user" />
-                <span><span className="t">先离线试试</span><br /><span className="s">{app.desktop ? '桌面版当前支持离线账户，随时可升级正版' : '本地昵称即可游玩，随时可升级正版'}</span></span>
-              </button>
-            </div>
-          </>
-        )}
-        {step === 1 && mode === 'ms' && (
-          <>
-            <h1>授权 Microsoft 账户</h1>
-            <p className="lead">在手机或另一台设备打开 <span className="mono">microsoft.com/link</span>，输入设备码：</p>
-            <div className="device-code">POML-8K2F</div>
-            <p className="muted small" style={{ margin: '12px 0 18px' }}>设备码流对国内网络更友好；也可在设置中配置代理。</p>
-            <button className="btn primary block lg" onClick={() => { app.addAccount({ id: uid('a'), name: '柚子玩家_正版', kind: 'microsoft', skin: 'steve' }); setStep(2) }}>
-              我已完成授权（演示）
-            </button>
-          </>
-        )}
-        {step === 1 && mode === 'offline' && (
-          <>
-            <h1>起个游戏昵称</h1>
-            <p className="lead">离线账户无法进入启用正版验证的服务器，其余功能完全一致。</p>
-            <div className="field" style={{ marginBottom: 18 }}>
-              <input className="input" value={nick} onChange={e => setNick(e.target.value)} maxLength={16} placeholder="例如 Steve" style={{ fontSize: '1.1rem', padding: '10px 14px' }} />
-              <span className="hint">3–16 个字符。Minecraft 通常不能使用中文游戏名。</span>
-              {nickWarning && <span className="hint" style={{ color: 'var(--danger)' }}>{nickWarning}</span>}
-            </div>
-            <button className="btn primary block lg" disabled={nick.trim().length < 3 || !!nickWarning}
-              onClick={() => { app.addAccount({ id: uid('a'), name: nick.trim(), kind: 'offline', skin: 'steve' }); setStep(2) }}>
-              继续
-            </button>
-          </>
-        )}
-        {step === 2 && (
-          <>
-            <h1>一切就绪</h1>
-            <p className="lead">已为你准备最新正式版，其余交给默认值：</p>
-            <div className="ready-list">
-              <div className="it"><Icon name="check" />Minecraft 1.21.4 正式版（新实例安装需你确认，不会自动下载）</div>
-              <div className="it"><Icon name="check" />Java 21 自动匹配与下载，无需手动安装</div>
-              <div className="it"><Icon name="check" />内存智能分配 4 GB，BMCLAPI 镜像优先</div>
-              <div className="it"><Icon name="check" />版本文件共用一份，新实例默认完全隔离模组和存档</div>
-            </div>
-            <button className="btn primary block lg" onClick={finish}><Icon name="play" />开始使用</button>
-          </>
-        )}
-        <div className="steps-dots">
-          {[0, 1, 2].map(i => <i key={i} className={step === i ? 'on' : ''} />)}
-        </div>
-        {step < 2 && (
-          <div style={{ textAlign: 'center', marginTop: 10 }}>
-            <button className="btn quiet sm" onClick={app.closeWizard}>跳过向导</button>
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-/* ---------------- 崩溃诊断弹窗（桌面：真实日志诊断；浏览器：演示） ---------------- */
+/* ---------------- 崩溃诊断弹窗 ---------------- */
 export function CrashModal() {
   const app = useApp()
   const [showDetail, setShowDetail] = useState(false)
   const real = app.crashReport
-  const title = real?.title ?? CRASH_INFO.title
-  const cause = real?.cause ?? CRASH_INFO.cause
-  const suggestion = real?.suggestion ?? CRASH_INFO.suggestion
-  const detail = real ? real.log : CRASH_INFO.detail
+  if (!real) return null
+
+  const sevClass = real.severity === 'fatal' ? 'fatal' : real.severity === 'major' ? 'warn' : 'info'
+  const sevLabel = real.severity === 'fatal' ? '严重' : real.severity === 'major' ? '主要' : '提示'
+
+  const copySummary = () => {
+    const tail = real.log.split(/\r?\n/).slice(-30).join('\n')
+    const md = [
+      `## Minecraft 崩溃诊断摘要 (${real.ruleId})`,
+      `- **问题**: ${real.title} [${sevLabel}]`,
+      `- **退出码**: ${real.code}`,
+      real.culpritMod ? `- **疑似罪魁模组**: \`${real.culpritMod}\`` : '',
+      `- **大概率原因**: ${real.cause}`,
+      `- **建议操作**: ${real.suggestion}`,
+      '',
+      '```log',
+      tail,
+      '```',
+    ].filter(Boolean).join('\n')
+    navigator.clipboard.writeText(md).then(
+      () => app.toast('已复制 AI 诊断摘要 (Markdown)', 'success'),
+      () => app.toast('复制失败，请手动查看详情', 'warning'),
+    )
+  }
+
   return (
     <Modal title="崩溃诊断" onClose={app.closeModal} className="crash-modal"
       footer={<>
@@ -117,23 +45,33 @@ export function CrashModal() {
       <div className="crash-head">
         <div className="ic"><Icon name="alert" /></div>
         <div>
-          <h3>{title}</h3>
-          <p className="muted small">
-            {real ? `进程退出码 ${real.code} · 已读取实例 logs/latest.log` : '实例：崩溃演示实例 · 退出码 1 · 已自动收集 latest.log 与 crash-report'}
-          </p>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h3 style={{ margin: 0 }}>{real.title}</h3>
+            <span className={`diag-badge ${sevClass}`}>{sevLabel}</span>
+            <span className="chip outline mono" style={{ fontSize: '0.72rem' }}>{real.ruleId}</span>
+          </div>
+          <p className="muted small" style={{ marginTop: 4 }}>进程退出码 {real.code} · 已读取实例 logs/latest.log</p>
         </div>
       </div>
       <div className="crash-cause">
-        <b>大概率原因：</b>{cause}
+        <b>大概率原因：</b>{real.cause}
+        {real.culpritMod && (
+          <div style={{ marginTop: 6 }}>
+            <b>定位疑似模组：</b><span className="mono">{real.culpritMod}</span>
+          </div>
+        )}
       </div>
-      <p className="small"><Icon name="zap" size={14} /> <b>建议：</b>{suggestion}</p>
+      <p className="small"><Icon name="zap" size={14} /> <b>建议：</b>{real.suggestion}</p>
       <div className="crash-actions">
-        {!real && (
-          <button className="btn primary block" onClick={app.fixAndRelaunch}><Icon name="zap" />禁用 ExampleConflict 并重试</button>
+        {real.culpritMod && (
+          <button className="btn primary block" onClick={app.disableCulpritAndRelaunch}>
+            <Icon name="play" />禁用 {real.culpritMod} 并重新启动
+          </button>
         )}
         <button className="btn soft block" onClick={app.exportHelp}><Icon name="download" />导出求助包（已自动脱敏）</button>
+        <button className="btn ghost block" onClick={copySummary}><Icon name="copy" />复制 AI 诊断摘要 (Markdown)</button>
       </div>
-      {showDetail && <pre className="crash-detail">{detail}</pre>}
+      {showDetail && <pre className="crash-detail">{real.log}</pre>}
     </Modal>
   )
 }
@@ -147,44 +85,13 @@ const KIND_TABS: { id: string; label: string }[] = [
   { id: 'all', label: '全部' },
 ]
 
-const LOADERS: { id: LoaderType; hint: string; installs: boolean }[] = [
-  { id: 'Vanilla', hint: '不安装加载器', installs: true },
-  { id: 'Fabric', hint: '创建时安装所选版本', installs: true },
-  { id: 'Quilt', hint: '创建时安装所选版本', installs: true },
-  { id: 'Forge', hint: '创建时运行 Forge 官方安装器', installs: true },
-  { id: 'NeoForge', hint: '创建时运行 NeoForge 官方安装器', installs: true },
+const LOADERS: { id: LoaderType; hint: string }[] = [
+  { id: 'Vanilla', hint: '不安装加载器' },
+  { id: 'Fabric', hint: '创建时安装所选版本' },
+  { id: 'Quilt', hint: '创建时安装所选版本' },
+  { id: 'Forge', hint: '创建时运行 Forge 官方安装器' },
+  { id: 'NeoForge', hint: '创建时运行 NeoForge 官方安装器' },
 ]
-
-const DEMO_VERSIONS: DesktopVersion[] = [
-  { id: '1.21.4', kind: 'release', latest: true },
-  { id: '1.21.1', kind: 'release' },
-  { id: '1.21', kind: 'release' },
-  { id: '1.20.6', kind: 'release' },
-  { id: '1.20.4', kind: 'release' },
-  { id: '1.20.1', kind: 'release' },
-  { id: '1.19.4', kind: 'release' },
-  { id: '1.19.2', kind: 'release' },
-  { id: '1.18.2', kind: 'release' },
-  { id: '1.17.1', kind: 'release' },
-  { id: '1.16.5', kind: 'release' },
-  { id: '1.12.2', kind: 'release' },
-  { id: '1.8.9', kind: 'release' },
-  { id: '1.7.10', kind: 'release' },
-  { id: '24w14a', kind: 'snapshot' },
-  { id: 'b1.7.3', kind: 'old_beta' },
-  { id: 'a1.2.6', kind: 'old_alpha' },
-]
-
-const DEMO_BUILDS: Record<string, LoaderBuild[]> = {
-  Fabric: [
-    { version: '0.16.10', stable: true },
-    { version: '0.16.9', stable: true },
-    { version: '0.15.11', stable: true },
-  ],
-  Quilt: [{ version: '0.27.1', stable: true }, { version: '0.26.4', stable: false }],
-  Forge: [{ version: '47.3.0', stable: true }, { version: '47.2.0', stable: false }],
-  NeoForge: [{ version: '21.1.72', stable: true }, { version: '21.1.1', stable: false }],
-}
 
 function kindMatches(kind: string, tab: string) {
   if (tab === 'all') return true
@@ -194,13 +101,12 @@ function kindMatches(kind: string, tab: string) {
 
 export function NewInstanceModal() {
   const app = useApp()
-  const desktop = isDesktop()
-  const [versions, setVersions] = useState<DesktopVersion[]>(desktop ? [] : DEMO_VERSIONS)
-  const [verState, setVerState] = useState<'loading' | 'ready' | 'error'>(desktop ? 'loading' : 'ready')
+  const [versions, setVersions] = useState<DesktopVersion[]>([])
+  const [verState, setVerState] = useState<'loading' | 'ready' | 'error'>('loading')
   const [tab, setTab] = useState('release')
   const [query, setQuery] = useState('')
-  const [ver, setVer] = useState(desktop ? '' : '1.21.4')
-  const [name, setName] = useState(desktop ? '' : '1.21.4')
+  const [ver, setVer] = useState('')
+  const [name, setName] = useState('')
   const nameDirty = useRef(false)
   const [loader, setLoader] = useState<LoaderType>('Vanilla')
   const [builds, setBuilds] = useState<LoaderBuild[]>([])
@@ -210,35 +116,20 @@ export function NewInstanceModal() {
 
   useEffect(() => {
     let on = true
-    const apply = (list: DesktopVersion[]) => {
-      if (!on || list.length === 0) return
-      setVersions(list)
-      const pick = list.find(v => v.latest && v.kind === 'release') ?? list.find(v => v.kind === 'release') ?? list[0]
-      if (pick) {
-        setVer(pick.id)
-        setName(n => nameDirty.current ? n : pick.id)
-      }
-      setVerState('ready')
-    }
-    if (desktop) {
-      listVersions(0, 'all').then(apply).catch(() => { if (on) setVerState('error') })
-    } else {
-      fetch('https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json')
-        .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.json() })
-        .then((man: { versions?: { id: string; type: string }[]; latest?: { release?: string; snapshot?: string } }) => {
-          const latestRelease = man.latest?.release
-          const latestSnapshot = man.latest?.snapshot
-          const list = (man.versions ?? []).map(v => ({
-            id: v.id,
-            kind: v.type,
-            latest: v.id === latestRelease || v.id === latestSnapshot,
-          }))
-          apply(list)
-        })
-        .catch(() => { /* 浏览器跨域失败时沿用内置目录 */ })
-    }
+    listVersions(0, 'all')
+      .then(list => {
+        if (!on || list.length === 0) return
+        setVersions(list)
+        const pick = list.find(v => v.latest && v.kind === 'release') ?? list.find(v => v.kind === 'release') ?? list[0]
+        if (pick) {
+          setVer(pick.id)
+          setName(n => nameDirty.current ? n : pick.id)
+        }
+        setVerState('ready')
+      })
+      .catch(() => { if (on) setVerState('error') })
     return () => { on = false }
-  }, [desktop])
+  }, [])
 
   useEffect(() => {
     if (loader === 'Vanilla' || !ver) {
@@ -249,47 +140,17 @@ export function NewInstanceModal() {
     }
     let on = true
     setBuildState('loading')
-    const apply = (list: LoaderBuild[]) => {
-      if (!on) return
-      setBuilds(list)
-      const pick = list.find(b => b.stable) ?? list[0]
-      setLoaderVer(pick?.version ?? '')
-      setBuildState(list.length ? 'ready' : 'ready')
-    }
-    const fallback = () => apply(DEMO_BUILDS[loader] ?? [])
-    if (desktop) {
-      listLoaderVersions(ver, loader.toLowerCase())
-        .then(apply)
-        .catch(() => { if (on) { setBuilds([]); setLoaderVer(''); setBuildState('error') } })
-    } else if (loader === 'Fabric' || loader === 'Quilt') {
-      const base = loader === 'Quilt'
-        ? `https://meta.quiltmc.org/v3/versions/loader/${encodeURIComponent(ver)}`
-        : `https://meta.fabricmc.net/v2/versions/loader/${encodeURIComponent(ver)}`
-      fetch(base)
-        .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.json() })
-        .then((rows: { loader?: { version?: string; stable?: boolean } }[]) => {
-          const list = rows.map(row => ({ version: row.loader?.version ?? '', stable: !!row.loader?.stable })).filter(b => b.version)
-          if (list.length === 0) fallback()
-          else apply(list)
-        })
-        .catch(fallback)
-    } else {
-      const url = loader === 'NeoForge'
-        ? `https://bmclapi2.bangbang93.com/neoforge/list/${encodeURIComponent(ver)}`
-        : `https://bmclapi2.bangbang93.com/forge/minecraft/${encodeURIComponent(ver)}`
-      fetch(url)
-        .then(r => { if (!r.ok) throw new Error(String(r.status)); return r.json() })
-        .then((rows: { version?: string }[]) => {
-          const list = rows.map(row => row.version).filter((v): v is string => !!v)
-          list.sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
-          const unique = [...new Set(list)].map((version, i) => ({ version, stable: i === 0 }))
-          if (unique.length === 0) fallback()
-          else apply(unique)
-        })
-        .catch(fallback)
-    }
+    listLoaderVersions(ver, loader.toLowerCase())
+      .then(list => {
+        if (!on) return
+        setBuilds(list)
+        const pick = list.find(b => b.stable) ?? list[0]
+        setLoaderVer(pick?.version ?? '')
+        setBuildState('ready')
+      })
+      .catch(() => { if (on) { setBuilds([]); setLoaderVer(''); setBuildState('error') } })
     return () => { on = false }
-  }, [desktop, loader, ver])
+  }, [loader, ver])
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -298,7 +159,7 @@ export function NewInstanceModal() {
 
   const pickVersion = (id: string) => {
     setVer(id)
-    if (!nameDirty) setName(id)
+    if (!nameDirty.current) setName(id)
   }
 
   const loaderMeta = LOADERS.find(l => l.id === loader)!
@@ -397,7 +258,7 @@ export function NewInstanceModal() {
 }
 
 /* ---------------- 依赖安装确认（含实例选择） ---------------- */
-export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
+export function InstallModal({ res }: { res: ResourceItem }) {
   const app = useApp()
   const [withDeps, setWithDeps] = useState(true)
   const [target, setTarget] = useState(app.currentId)
@@ -412,10 +273,9 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
   const curse = res.source === 'curseforge'
   const blocked = curse && (isPack || res.category === 'world')
   const targetInst = app.instances.find(i => i.id === target)
-  const desktop = isDesktop()
 
   useEffect(() => {
-    if (!desktop || isPack || blocked) return
+    if (isPack || blocked) return
     let on = true
     setLoading(true)
     setErr('')
@@ -442,10 +302,10 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
       setLoading(false)
     }
     return () => { on = false }
-  }, [desktop, res.slug, res.curseId, curse, isPack, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
+  }, [res.slug, res.curseId, curse, isPack, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
 
   useEffect(() => {
-    if (!desktop || curse || !picked) {
+    if (curse || !picked) {
       setLiveDeps([])
       return
     }
@@ -454,7 +314,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
       .then(list => { if (on) setLiveDeps(list.map(d => ({ id: d.slug, name: d.title }))) })
       .catch(() => { if (on) setLiveDeps([]) })
     return () => { on = false }
-  }, [desktop, curse, picked])
+  }, [curse, picked])
 
   const shown = versions.filter(v => channel === 'all' || v.version_type === channel)
   useEffect(() => {
@@ -469,12 +329,12 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
         <span className="muted small dl-foot-note">{selected ? `${selected.version_number} · ${selected.filename}` : '先选择一个版本'}</span>
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>取消</button>
-        <button className="btn primary" disabled={blocked || (desktop && (curse || !!res.slug) && !isPack && !picked)}
+        <button className="btn primary" disabled={blocked || ((curse || !!res.slug) && !isPack && !picked)}
           onClick={() => app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && liveDeps.length > 0, isPack ? undefined : target, picked || undefined)}>
           <Icon name="download" />安装所选版本
         </button>
       </>}>
-      <p className="small muted" style={{ marginBottom: 12 }}>{res.name} · {isPack ? '将创建新实例并下载整合包' : '选择实例和要下载的文件版本'}</p>
+      <p className="small muted" style={{ marginBottom: 12 }}>{res.name} · {isPack ? '请使用实例页导入整合包' : '选择实例和要下载的文件版本'}</p>
       {!isPack && (
         <div className="field" style={{ marginBottom: 12 }}>
           <label>安装到实例</label>
@@ -486,7 +346,7 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
         </div>
       )}
       {blocked && <p className="hint">整合包和世界还不能直接装进实例。模组、资源包和光影可以选文件下载。</p>}
-      {desktop && (curse || res.slug) && !isPack && !blocked && (
+      {(curse || res.slug) && !isPack && !blocked && (
         <>
           <div className="dl-tabs" style={{ marginBottom: 8 }}>
             <button type="button" className={`chip ${onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(true)}>仅当前实例</button>
@@ -529,18 +389,55 @@ export function InstallModal({ res }: { res: import('./mock').ResourceItem }) {
           <p className="muted small" style={{ marginTop: 8 }}>缺少前置会导致启动失败，建议一并安装。</p>
         </div>
       )}
-      {res.deps && liveDeps.length === 0 && (
-        <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent', marginTop: 12 }}>
-          <div style={{ fontWeight: 600, marginBottom: 8 }}><Icon name="alert" size={14} /> 需要以下前置模组：</div>
-          {res.deps.map(d => (
-            <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '4px 0', cursor: 'pointer' }}>
-              <input type="checkbox" checked={withDeps} onChange={e => setWithDeps(e.target.checked)} style={{ accentColor: 'var(--primary)', width: 15, height: 15 }} />
-              <span>{d.name}</span>
-            </label>
-          ))}
-          <p className="muted small" style={{ marginTop: 8 }}>缺少前置会导致启动失败，建议一并安装。</p>
+    </Modal>
+  )
+}
+
+/* ---------------- 导出整合包 (.mrpack) 弹窗 ---------------- */
+export function ExportPackModal({ inst }: { inst: Instance }) {
+  const app = useApp()
+  const [includeMods, setIncludeMods] = useState(true)
+  const [includeConfig, setIncludeConfig] = useState(true)
+  const [includeResourcepacks, setIncludeResourcepacks] = useState(true)
+  const [includeShaderpacks, setIncludeShaderpacks] = useState(false)
+  const [busy, setBusy] = useState(false)
+
+  const submit = () => {
+    setBusy(true)
+    app.exportPack(inst.id, { includeMods, includeConfig, includeResourcepacks, includeShaderpacks })
+      .finally(() => { setBusy(false); app.closeModal() })
+  }
+
+  return (
+    <Modal title={`导出整合包 · ${inst.name}`} onClose={app.closeModal}
+      footer={<>
+        <button className="btn ghost" onClick={app.closeModal}>取消</button>
+        <button className="btn primary" disabled={busy} onClick={submit}>
+          <Icon name="package" size={15} />{busy ? '正在打包…' : '选择位置并导出 .mrpack'}
+        </button>
+      </>}>
+      <p className="small muted">将按 Modrinth 标准格式导出整合包 manifest 与 overrides 目录，可用于分享或在任意支持 .mrpack 的启动器中导入。</p>
+      <div className="field" style={{ marginTop: 12 }}>
+        <label>包含内容</label>
+        <div className="export-checks">
+          <label className="export-check">
+            <input type="checkbox" checked={includeMods} onChange={e => setIncludeMods(e.target.checked)} />
+            <span>模组 (mods/)</span>
+          </label>
+          <label className="export-check">
+            <input type="checkbox" checked={includeConfig} onChange={e => setIncludeConfig(e.target.checked)} />
+            <span>配置文件 (config/)</span>
+          </label>
+          <label className="export-check">
+            <input type="checkbox" checked={includeResourcepacks} onChange={e => setIncludeResourcepacks(e.target.checked)} />
+            <span>资源包 (resourcepacks/)</span>
+          </label>
+          <label className="export-check">
+            <input type="checkbox" checked={includeShaderpacks} onChange={e => setIncludeShaderpacks(e.target.checked)} />
+            <span>光影包 (shaderpacks/)</span>
+          </label>
         </div>
-      )}
+      </div>
     </Modal>
   )
 }
