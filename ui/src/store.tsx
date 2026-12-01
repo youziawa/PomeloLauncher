@@ -7,7 +7,7 @@ import {
 import {
   listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
-  installMod as installDesktopMod, installCurseFile, importMrpack, setNetConfig,
+  installMod as installDesktopMod, installCurseFile, installCurseDep, importMrpack, setNetConfig,
   loadConfig, saveConfig, getSystemMemory, AppConfig, SystemMemoryStats,
   readLog as readDesktopLog, exportHelpPack, diagnoseCrash,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame,
@@ -712,7 +712,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           off = await attachTaskProgress(taskId, msg => `${msg} → ${target.name}`)
           if (withDeps && res.deps) {
             for (const dep of res.deps) {
-              await installDesktopMod(target.id, dep.id, 'mod', undefined, taskId)
+              if (dep.installed) continue
+              if (dep.disabledFile) {
+                await setModEnabled(target.id, dep.disabledFile, true)
+                continue
+              }
+              if (dep.curseId) {
+                await installCurseDep(target.id, dep.curseId, dep.id, dep.name, settings.curseforgeKey, taskId)
+              } else {
+                await installDesktopMod(target.id, dep.id, 'mod', undefined, taskId, true)
+              }
             }
           }
           const fname = fromCurse

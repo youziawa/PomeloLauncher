@@ -22,6 +22,8 @@ pub struct ModrinthFile {
 pub struct ModrinthVersion {
     pub id: String,
     #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
     pub name: String,
     pub version_number: String,
     pub files: Vec<ModrinthFile>,
@@ -109,6 +111,7 @@ pub async fn latest_version(
 
 #[derive(Debug, Clone)]
 pub struct RequiredProject {
+    pub project_id: String,
     pub slug: String,
     pub title: String,
 }
@@ -135,12 +138,17 @@ pub async fn required_projects(version_id: &str) -> Result<Vec<RequiredProject>>
     let projects: Vec<ProjectBrief> = resp.json().await?;
     Ok(projects
         .into_iter()
-        .map(|p| RequiredProject { slug: p.slug, title: p.title })
+        .map(|p| RequiredProject {
+            project_id: p.id,
+            slug: p.slug,
+            title: p.title,
+        })
         .collect())
 }
 
 #[derive(Deserialize)]
 struct ProjectBrief {
+    id: String,
     slug: String,
     title: String,
 }
@@ -218,6 +226,24 @@ pub async fn check_updates(
     });
     let resp = client()?
         .post(format!("{MODRINTH_API}/version_files/update"))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?;
+    Ok(resp.json().await?)
+}
+
+/// 批量按本地模组 SHA1 反查对应的 Modrinth 版本与所属项目 ID（POST /v2/version_files）。
+pub async fn lookup_hashes(hashes: &[String]) -> Result<HashMap<String, ModrinthVersion>> {
+    if hashes.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let body = serde_json::json!({
+        "hashes": hashes,
+        "algorithm": "sha1",
+    });
+    let resp = client()?
+        .post(format!("{MODRINTH_API}/version_files"))
         .json(&body)
         .send()
         .await?

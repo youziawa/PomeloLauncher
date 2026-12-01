@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from './store'
 import { Icon, Modal, Select } from './ui'
-import { Instance, LoaderType, ResourceItem } from './types'
+import { Instance, LoaderType, ResourceDep, ResourceItem } from './types'
 import { listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
 import { blockForVersion } from './mcBlocks'
 
@@ -276,7 +276,7 @@ export function InstallModal({ res }: { res: ResourceItem }) {
   const [picked, setPicked] = useState('')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
-  const [liveDeps, setLiveDeps] = useState<{ id: string; name: string }[]>([])
+  const [liveDeps, setLiveDeps] = useState<ResourceDep[]>([])
   const isPack = res.category === 'modpack'
   const curse = res.source === 'curseforge'
   const blocked = curse && (isPack || res.category === 'world')
@@ -313,16 +313,31 @@ export function InstallModal({ res }: { res: ResourceItem }) {
   }, [res.slug, res.curseId, curse, isPack, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
 
   useEffect(() => {
-    if (curse || !picked) {
+    if (!picked || isPack || blocked) {
       setLiveDeps([])
       return
     }
     let on = true
-    listModDeps(picked)
-      .then(list => { if (on) setLiveDeps(list.map(d => ({ id: d.slug, name: d.title }))) })
+    listModDeps(picked, {
+      instanceId: target || undefined,
+      source: curse ? 'curseforge' : 'modrinth',
+      curseModId: res.curseId,
+      apiKey: app.settings.curseforgeKey.trim(),
+    })
+      .then(list => {
+        if (!on) return
+        setLiveDeps(list.map(d => ({
+          id: d.slug,
+          name: d.title,
+          curseId: d.curse_id,
+          installed: d.installed,
+          installedFile: d.installed_file,
+          disabledFile: d.disabled_file,
+        })))
+      })
       .catch(() => { if (on) setLiveDeps([]) })
     return () => { on = false }
-  }, [curse, picked])
+  }, [curse, picked, target, isPack, blocked, res.curseId, app.settings.curseforgeKey])
 
   const shown = versions.filter(v => channel === 'all' || v.version_type === channel)
   useEffect(() => {
@@ -331,6 +346,8 @@ export function InstallModal({ res }: { res: ResourceItem }) {
   const selected = versions.find(v => v.id === picked)
   const typeLabel = (tp: string) => tp === 'beta' ? 'Beta' : tp === 'alpha' ? 'Alpha' : t('instModal.typeRelease')
   const displayTitle = app.locale === 'en' ? res.name : res.zhName
+  const missingDeps = liveDeps.filter(d => !d.installed)
+  const allDepsInstalled = liveDeps.length > 0 && missingDeps.length === 0
 
   return (
     <Modal title={t('instModal.title', { name: displayTitle })} onClose={app.closeModal} className="mod-install"
@@ -339,7 +356,7 @@ export function InstallModal({ res }: { res: ResourceItem }) {
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>{t('common.cancel')}</button>
         <button className="btn primary" disabled={blocked || ((curse || !!res.slug) && !isPack && !picked)}
-          onClick={() => app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && liveDeps.length > 0, isPack ? undefined : target, picked || undefined)}>
+          onClick={() => app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && missingDeps.length > 0, isPack ? undefined : target, picked || undefined)}>
           <Icon name="download" />{t('instModal.installSelected')}
         </button>
       </>}>
@@ -387,15 +404,35 @@ export function InstallModal({ res }: { res: ResourceItem }) {
         </>
       )}
       {liveDeps.length > 0 && (
-        <div className="card pad" style={{ background: 'var(--warning-soft)', borderColor: 'transparent', marginTop: 12 }}>
-          <div style={{ fontWeight: 600, marginBottom: 8 }}><Icon name="alert" size={14} /> {t('instModal.depsTitle')}</div>
+        <div className="card pad" style={{ background: allDepsInstalled ? 'var(--success-soft)' : 'var(--warning-soft)', borderColor: 'transparent', marginTop: 12 }}>
+          <div style={{ fontWeight: 600, marginBottom: 8 }}>
+            <Icon name={allDepsInstalled ? 'check' : 'alert'} size={14} /> {t('instModal.depsTitle')}
+          </div>
           {liveDeps.map(d => (
-            <label key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '4px 0', cursor: 'pointer' }}>
-              <input type="checkbox" checked={withDeps} onChange={e => setWithDeps(e.target.checked)} style={{ accentColor: 'var(--primary)', width: 15, height: 15 }} />
+            <label key={`${d.id}-${d.curseId ?? ''}`} style={{ display: 'flex', alignItems: 'center', gap: 9, padding: '4px 0', cursor: d.installed ? 'default' : 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={d.installed ? true : withDeps}
+                disabled={d.installed}
+                onChange={e => setWithDeps(e.target.checked)}
+                style={{ accentColor: 'var(--primary)', width: 15, height: 15 }}
+              />
               <span>{d.name}</span>
+              {d.installed && (
+                <span className="chip success" style={{ marginLeft: 'auto' }}>
+                  <Icon name="check" size={11} />{t('instModal.depInstalled', { file: d.installedFile ?? d.id })}
+                </span>
+              )}
+              {!d.installed && d.disabledFile && (
+                <span className="chip accent" style={{ marginLeft: 'auto' }}>
+                  {t('instModal.depDisabledWillEnable', { file: d.disabledFile })}
+                </span>
+              )}
             </label>
           ))}
-          <p className="muted small" style={{ marginTop: 8 }}>{t('instModal.depsHint')}</p>
+          <p className="muted small" style={{ marginTop: 8 }}>
+            {allDepsInstalled ? t('instModal.allDepsInstalled') : t('instModal.depsHint')}
+          </p>
         </div>
       )}
     </Modal>

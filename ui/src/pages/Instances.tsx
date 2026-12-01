@@ -486,6 +486,7 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
   const [updates, setUpdates] = useState<Record<string, ModUpdateInfo>>({})
   const [checking, setChecking] = useState(false)
   const [updatingName, setUpdatingName] = useState<string | null>(null)
+  const [confirmMod, setConfirmMod] = useState<DesktopModFile | null>(null)
 
   const allMods = data?.mods ?? []
   const mods = allMods.filter(m => q === '' || m.name.toLowerCase().includes(q.toLowerCase()))
@@ -529,9 +530,13 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
       .catch(e => app.toast(t('mods.updateFailed', { err: String(e) }), 'danger'))
       .finally(() => setUpdatingName(null))
   }
-  const remove = (m: DesktopModFile) => {
-    if (!window.confirm(t('mods.deleteConfirm', { name: m.name }))) return
-    deleteMod(id, m.name).then(() => { app.toast(t('mods.deletedToast', { name: m.name }), 'success'); reload() }).catch(e => app.toast(String(e), 'danger'))
+  const confirmDelete = () => {
+    if (!confirmMod) return
+    const target = confirmMod
+    setConfirmMod(null)
+    deleteMod(id, target.name)
+      .then(() => { app.toast(t('mods.deletedToast', { name: target.name }), 'success'); reload() })
+      .catch(e => app.toast(String(e), 'danger'))
   }
 
   return (
@@ -595,11 +600,21 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
                     <Icon name="download" size={13} />{updatingName === m.name ? t('mods.updating') : t('mods.updateBtn')}
                   </button>
                 )}
-                <button className="iconbtn danger" onClick={() => remove(m)} aria-label={`${t('common.delete')} ${m.name}`}><Icon name="trash" /></button>
+                <button className="iconbtn danger" onClick={() => setConfirmMod(m)} aria-label={`${t('common.delete')} ${m.name}`}><Icon name="trash" /></button>
               </div>
             )
           })}
         </div>
+      )}
+      {confirmMod && (
+        <Modal title={t('mods.deleteTitle')} onClose={() => setConfirmMod(null)}
+          footer={<>
+            <button type="button" className="btn ghost" onClick={() => setConfirmMod(null)}>{t('common.cancel')}</button>
+            <button type="button" className="btn danger" onClick={confirmDelete}>{t('common.delete')}</button>
+          </>}>
+          <p style={{ marginTop: 0 }}>{t('mods.deleteConfirm', { name: confirmMod.display_name || confirmMod.name })}</p>
+          <p className="muted small mono">{confirmMod.name}</p>
+        </Modal>
       )}
     </div>
   )
@@ -711,10 +726,15 @@ function RealSaves({ id }: { id: string }) {
   const app = useApp()
   const t = app.t
   const { data, err, reload } = useContent(id)
+  const [confirmSave, setConfirmSave] = useState<{ folder: string; name: string } | null>(null)
   const saves = data?.saves ?? []
-  const remove = (folder: string, name: string) => {
-    if (!window.confirm(t('saves.deleteConfirm', { name }))) return
-    deleteSave(id, folder).then(() => { app.toast(t('saves.deletedToast', { name }), 'success'); reload() }).catch(e => app.toast(String(e), 'danger'))
+  const confirmDelete = () => {
+    if (!confirmSave) return
+    const target = confirmSave
+    setConfirmSave(null)
+    deleteSave(id, target.folder)
+      .then(() => { app.toast(t('saves.deletedToast', { name: target.name }), 'success'); reload() })
+      .catch(e => app.toast(String(e), 'danger'))
   }
   return (
     <div>
@@ -735,10 +755,19 @@ function RealSaves({ id }: { id: string }) {
                 </div>
               </div>
               <button className="iconbtn" title={t('saves.backupTip')} onClick={() => backupSave(id, s.folder).then(path => app.toast(t('saves.backupToast', { path }), 'success')).catch(e => app.toast(String(e), 'danger'))} aria-label={`${t('saves.backupTip')} ${s.name}`}><Icon name="copy" /></button>
-              <button className="iconbtn danger" title={t('saves.deleteTip')} onClick={() => remove(s.folder, s.name)} aria-label={`${t('saves.deleteTip')} ${s.name}`}><Icon name="trash" /></button>
+              <button className="iconbtn danger" title={t('saves.deleteTip')} onClick={() => setConfirmSave({ folder: s.folder, name: s.name })} aria-label={`${t('saves.deleteTip')} ${s.name}`}><Icon name="trash" /></button>
             </div>
           ))}
         </div>
+      )}
+      {confirmSave && (
+        <Modal title={t('saves.deleteTitle')} onClose={() => setConfirmSave(null)}
+          footer={<>
+            <button type="button" className="btn ghost" onClick={() => setConfirmSave(null)}>{t('common.cancel')}</button>
+            <button type="button" className="btn danger" onClick={confirmDelete}>{t('common.delete')}</button>
+          </>}>
+          <p style={{ marginTop: 0 }}>{t('saves.deleteConfirm', { name: confirmSave.name })}</p>
+        </Modal>
       )}
     </div>
   )
@@ -813,6 +842,7 @@ function RealScreenshots({ id }: { id: string }) {
   const names = data?.screenshots ?? []
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
   const [preview, setPreview] = useState<{ name: string; src: string } | null>(null)
+  const [confirmShot, setConfirmShot] = useState<string | null>(null)
 
   useEffect(() => {
     let active = true
@@ -825,8 +855,10 @@ function RealScreenshots({ id }: { id: string }) {
     return () => { active = false }
   }, [id, names.join('|')])
 
-  const remove = (name: string) => {
-    if (!window.confirm(t('shot.deleteConfirm', { name }))) return
+  const confirmDelete = () => {
+    if (!confirmShot) return
+    const name = confirmShot
+    setConfirmShot(null)
     deleteScreenshot(id, name)
       .then(() => { app.toast(t('shot.deletedToast', { name }), 'success'); setPreview(null); reload() })
       .catch(e => app.toast(String(e), 'danger'))
@@ -852,7 +884,7 @@ function RealScreenshots({ id }: { id: string }) {
               </button>
               <div className="cap-row">
                 <span title={name}>{name}</span>
-                <button className="iconbtn danger" onClick={() => remove(name)} aria-label={`${t('common.delete')} ${name}`}><Icon name="trash" size={13} /></button>
+                <button className="iconbtn danger" onClick={() => setConfirmShot(name)} aria-label={`${t('common.delete')} ${name}`}><Icon name="trash" size={13} /></button>
               </div>
             </div>
           ))}
@@ -861,10 +893,19 @@ function RealScreenshots({ id }: { id: string }) {
       {preview && (
         <Modal title={preview.name} wide onClose={() => setPreview(null)}
           footer={<>
-            <button className="btn danger" onClick={() => remove(preview.name)}><Icon name="trash" size={14} />{t('shot.deleteBtn')}</button>
+            <button className="btn danger" onClick={() => setConfirmShot(preview.name)}><Icon name="trash" size={14} />{t('shot.deleteBtn')}</button>
             <button className="btn ghost" onClick={() => setPreview(null)}>{t('common.close')}</button>
           </>}>
           <img className="lightbox-img" src={preview.src} alt={preview.name} />
+        </Modal>
+      )}
+      {confirmShot && (
+        <Modal title={t('shot.deleteTitle')} onClose={() => setConfirmShot(null)}
+          footer={<>
+            <button type="button" className="btn ghost" onClick={() => setConfirmShot(null)}>{t('common.cancel')}</button>
+            <button type="button" className="btn danger" onClick={confirmDelete}>{t('common.delete')}</button>
+          </>}>
+          <p style={{ marginTop: 0 }}>{t('shot.deleteConfirm', { name: confirmShot })}</p>
         </Modal>
       )}
     </div>

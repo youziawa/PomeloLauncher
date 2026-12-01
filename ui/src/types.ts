@@ -100,6 +100,15 @@ export interface Mod {
 
 export type ResCategory = 'mod' | 'resourcepack' | 'shader' | 'modpack' | 'world'
 
+export interface ResourceDep {
+  id: string
+  name: string
+  curseId?: number
+  installed?: boolean
+  installedFile?: string
+  disabledFile?: string
+}
+
 export interface ResourceItem {
   id: string
   name: string
@@ -109,7 +118,7 @@ export interface ResourceItem {
   downloads: string
   versions: string[]
   loader?: string
-  deps?: { id: string; name: string }[]
+  deps?: ResourceDep[]
   tone: string
   slug?: string
   source?: 'modrinth' | 'curseforge'

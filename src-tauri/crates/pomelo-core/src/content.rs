@@ -13,6 +13,7 @@ pub struct ModFile {
     pub enabled: bool,
     pub bytes: u64,
     pub mod_id: Option<String>,
+    pub provides: Vec<String>,
     pub display_name: Option<String>,
     pub version: Option<String>,
     pub description: Option<String>,
@@ -166,6 +167,7 @@ pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
                 enabled,
                 bytes,
                 mod_id: meta_info.mod_id,
+                provides: meta_info.provides,
                 display_name: meta_info.display_name,
                 version: meta_info.version,
                 description: meta_info.description,
@@ -180,10 +182,131 @@ pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
 #[derive(Default, Clone)]
 pub struct JarModMeta {
     pub mod_id: Option<String>,
+    pub provides: Vec<String>,
     pub display_name: Option<String>,
     pub version: Option<String>,
     pub description: Option<String>,
     pub loaders: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalModMatch {
+    Enabled(String),
+    Disabled(String),
+}
+
+fn norm_mod_token(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn expand_mod_aliases(norm: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    if norm.is_empty() {
+        return keys;
+    }
+    keys.push(norm.to_string());
+    const GROUPS: &[&[&str]] = &[
+        &["fabricapi", "fabric", "fabricapibase"],
+        &["qsl", "qfapi", "quiltbase", "quiltedfabricapi"],
+        &["architecturyapi", "architectury"],
+        &["clothconfig", "clothconfig2"],
+        &["owolib", "owo"],
+        &["yacl", "yetanotherconfiglib", "yetanotherconfiglibv3"],
+        &["moonlight", "selene"],
+        &["cardinalcomponentsapi", "cardinalcomponents", "cardinalcomponentsbase"],
+        &["curioscontinuation", "curios"],
+        &["geckolib", "geckolib3", "geckolib4"],
+    ];
+    for group in GROUPS {
+        if group.contains(&norm) {
+            for &alias in *group {
+                if !keys.iter().any(|k| k == alias) {
+                    keys.push(alias.to_string());
+                }
+            }
+        }
+    }
+    keys
+}
+
+fn filename_stem_before_version(name: &str) -> &str {
+    let base = name
+        .strip_suffix(".disabled")
+        .unwrap_or(name)
+        .strip_suffix(".jar")
+        .unwrap_or(name);
+    let bytes = base.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'-' | b'_' | b'+') {
+            if let Some(&next) = bytes.get(idx + 1) {
+                if next.is_ascii_digit() {
+                    return &base[..idx];
+                }
+            }
+        }
+    }
+    base
+}
+
+/// 检查目标实例的已扫描模组列表中是否已存在目标前置模组。
+pub fn find_local_mod_match(mods: &[ModFile], slug: &str, title: Option<&str>) -> Option<LocalModMatch> {
+    let mut wanted = expand_mod_aliases(&norm_mod_token(slug));
+    if let Some(t) = title {
+        let tn = norm_mod_token(t);
+        if tn.len() >= 4 {
+            for k in expand_mod_aliases(&tn) {
+                if !wanted.iter().any(|w| w == &k) {
+                    wanted.push(k);
+                }
+            }
+        }
+    }
+    if wanted.is_empty() {
+        return None;
+    }
+
+    let matches_mod = |m: &ModFile| -> bool {
+        if let Some(mid) = &m.mod_id {
+            for k in expand_mod_aliases(&norm_mod_token(mid)) {
+                if wanted.contains(&k) {
+                    return true;
+                }
+            }
+        }
+        for p in &m.provides {
+            for k in expand_mod_aliases(&norm_mod_token(p)) {
+                if wanted.contains(&k) {
+                    return true;
+                }
+            }
+        }
+        if let Some(dn) = &m.display_name {
+            let dn_norm = norm_mod_token(dn);
+            if dn_norm.len() >= 4 && wanted.contains(&dn_norm) {
+                return true;
+            }
+        }
+        let stem_norm = norm_mod_token(filename_stem_before_version(&m.name));
+        if stem_norm.len() >= 4 {
+            for k in expand_mod_aliases(&stem_norm) {
+                if wanted.contains(&k) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    if let Some(enabled) = mods.iter().find(|m| m.enabled && matches_mod(m)) {
+        return Some(LocalModMatch::Enabled(enabled.name.clone()));
+    }
+    if let Some(disabled) = mods.iter().find(|m| !m.enabled && matches_mod(m)) {
+        return Some(LocalModMatch::Disabled(disabled.name.clone()));
+    }
+    None
 }
 
 fn clean_opt(s: Option<&str>) -> Option<String> {
@@ -219,17 +342,25 @@ fn manifest_impl_version(archive: &mut zip::ZipArchive<fs::File>) -> Option<Stri
 
 fn parse_mods_toml(text: &str, default_loader: &str, out: &mut JarModMeta) {
     if let Ok(val) = toml::from_str::<toml::Value>(text) {
-        if let Some(first) = val.get("mods").and_then(|v| v.as_array()).and_then(|a| a.first()) {
-            out.mod_id = out.mod_id.clone().or_else(|| clean_opt(first.get("modId").and_then(|v| v.as_str())));
-            out.display_name = out
-                .display_name
-                .clone()
-                .or_else(|| clean_opt(first.get("displayName").and_then(|v| v.as_str())));
-            out.version = out.version.clone().or_else(|| clean_opt(first.get("version").and_then(|v| v.as_str())));
-            out.description = out
-                .description
-                .clone()
-                .or_else(|| clean_opt(first.get("description").and_then(|v| v.as_str())));
+        if let Some(arr) = val.get("mods").and_then(|v| v.as_array()) {
+            for (idx, item) in arr.iter().enumerate() {
+                if idx == 0 {
+                    out.mod_id = out.mod_id.clone().or_else(|| clean_opt(item.get("modId").and_then(|v| v.as_str())));
+                    out.display_name = out
+                        .display_name
+                        .clone()
+                        .or_else(|| clean_opt(item.get("displayName").and_then(|v| v.as_str())));
+                    out.version = out.version.clone().or_else(|| clean_opt(item.get("version").and_then(|v| v.as_str())));
+                    out.description = out
+                        .description
+                        .clone()
+                        .or_else(|| clean_opt(item.get("description").and_then(|v| v.as_str())));
+                } else if let Some(extra_id) = clean_opt(item.get("modId").and_then(|v| v.as_str())) {
+                    if !out.provides.contains(&extra_id) {
+                        out.provides.push(extra_id);
+                    }
+                }
+            }
         }
     }
     if !out.loaders.iter().any(|l| l == default_loader) {
@@ -259,6 +390,15 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
             out.display_name = clean_opt(v.get("name").and_then(|x| x.as_str()));
             out.version = clean_opt(v.get("version").and_then(|x| x.as_str()));
             out.description = clean_opt(v.get("description").and_then(|x| x.as_str()));
+            if let Some(arr) = v.get("provides").and_then(|x| x.as_array()) {
+                for p in arr {
+                    if let Some(id) = clean_opt(p.as_str()) {
+                        if !out.provides.contains(&id) {
+                            out.provides.push(id);
+                        }
+                    }
+                }
+            }
         }
         out.loaders.push("fabric".into());
     }
@@ -274,6 +414,16 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
             out.description = out
                 .description
                 .or_else(|| clean_opt(meta.and_then(|m| m.get("description")).and_then(|x| x.as_str())));
+            if let Some(arr) = ql.and_then(|q| q.get("provides")).and_then(|x| x.as_array()) {
+                for p in arr {
+                    let id = p.as_str().or_else(|| p.get("id").and_then(|x| x.as_str()));
+                    if let Some(clean) = clean_opt(id) {
+                        if !out.provides.contains(&clean) {
+                            out.provides.push(clean);
+                        }
+                    }
+                }
+            }
         }
         if !out.loaders.iter().any(|l| l == "quilt") {
             out.loaders.push("quilt".into());
@@ -996,5 +1146,61 @@ mod tests {
         assert_eq!(sod.loaders, vec!["fabric"]);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_installed_and_disabled_dependency_mods() {
+        let mods = vec![
+            ModFile {
+                name: "fabric-api-0.105.0+1.21.1.jar".into(),
+                enabled: true,
+                bytes: 100,
+                mod_id: Some("fabric-api".into()),
+                provides: vec!["fabric".into()],
+                display_name: Some("Fabric API".into()),
+                version: Some("0.105.0".into()),
+                description: None,
+                loaders: vec!["fabric".into()],
+            },
+            ModFile {
+                name: "architectury-13.0.8-fabric.jar".into(),
+                enabled: true,
+                bytes: 100,
+                mod_id: Some("architectury".into()),
+                provides: vec![],
+                display_name: Some("Architectury".into()),
+                version: Some("13.0.8".into()),
+                description: None,
+                loaders: vec!["fabric".into()],
+            },
+            ModFile {
+                name: "yet_another_config_lib_v3-3.6.1.jar".into(),
+                enabled: false,
+                bytes: 100,
+                mod_id: Some("yet_another_config_lib_v3".into()),
+                provides: vec![],
+                display_name: Some("YetAnotherConfigLib".into()),
+                version: Some("3.6.1".into()),
+                description: None,
+                loaders: vec!["fabric".into()],
+            },
+        ];
+
+        assert_eq!(
+            find_local_mod_match(&mods, "fabric-api", Some("Fabric API")),
+            Some(LocalModMatch::Enabled("fabric-api-0.105.0+1.21.1.jar".into()))
+        );
+        assert_eq!(
+            find_local_mod_match(&mods, "architectury-api", Some("Architectury API")),
+            Some(LocalModMatch::Enabled("architectury-13.0.8-fabric.jar".into()))
+        );
+        assert_eq!(
+            find_local_mod_match(&mods, "yacl", Some("YetAnotherConfigLib")),
+            Some(LocalModMatch::Disabled("yet_another_config_lib_v3-3.6.1.jar".into()))
+        );
+        assert_eq!(
+            find_local_mod_match(&mods, "cloth-config", Some("Cloth Config API")),
+            None
+        );
     }
 }

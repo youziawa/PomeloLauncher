@@ -233,8 +233,14 @@ export const exportMrpack = (
 ) => invoke<string>('export_mrpack', { id, ...opts })
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id })
 export const installInstance = (id: string, mirror: boolean, taskId?: string) => invoke<void>('install_instance', { id, mirror, taskId })
-export const installMod = (instanceId: string, slug: string, category: string, versionId?: string, taskId?: string) =>
-  invoke<string>('install_mod', { instanceId, slug, category, versionId, taskId })
+export const installMod = (
+  instanceId: string,
+  slug: string,
+  category: string,
+  versionId?: string,
+  taskId?: string,
+  skipIfInstalled?: boolean,
+) => invoke<string>('install_mod', { instanceId, slug, category, versionId, taskId, skipIfInstalled })
 
 export interface ModVersionChoice {
   id: string
@@ -266,6 +272,14 @@ export const listCurseFiles = (apiKey: string, modId: number, gameVersion?: stri
   invoke<ModVersionChoice[]>('list_curse_files', { apiKey, modId, gameVersion, loader })
 export const installCurseFile = (instanceId: string, modId: number, fileId: number, category: string, apiKey: string, taskId?: string) =>
   invoke<string>('install_curse_file', { instanceId, modId, fileId, category, apiKey, taskId })
+export const installCurseDep = (
+  instanceId: string,
+  modId: number,
+  slug: string,
+  title: string | undefined,
+  apiKey: string,
+  taskId?: string,
+) => invoke<string>('install_curse_dep', { instanceId, modId, slug, title, apiKey, taskId })
 export const importMrpack = (taskId?: string) => invoke<string>('import_mrpack', { taskId })
 export const deleteSave = (id: string, folder: string) => invoke<void>('delete_save', { id, folder })
 export const backupSave = (id: string, folder: string) => invoke<string>('backup_save', { id, folder })
@@ -277,7 +291,25 @@ export const probeGameServer = (address: string) => invoke<number>('probe_game_s
 export const setNetDirect = (direct: boolean) => invoke<void>('set_net_direct', { direct })
 export const setNetConfig = (proxyMode: string, proxyUrl: string, customMirror?: string) =>
   invoke<void>('set_net_config', { proxyMode, proxyUrl, customMirror })
-export const listModDeps = (versionId: string) => invoke<{ slug: string; title: string }[]>('list_mod_deps', { versionId })
+export interface ModDepInfo {
+  slug: string
+  title: string
+  project_id: string
+  curse_id?: number
+  installed: boolean
+  installed_file?: string
+  disabled_file?: string
+}
+export const listModDeps = (
+  versionId: string,
+  opts?: { instanceId?: string; source?: 'modrinth' | 'curseforge'; curseModId?: number; apiKey?: string },
+) => invoke<ModDepInfo[]>('list_mod_deps', {
+  versionId,
+  instanceId: opts?.instanceId,
+  source: opts?.source,
+  curseModId: opts?.curseModId,
+  apiKey: opts?.apiKey,
+})
 export const yggdrasilLogin = (api: string, username: string, password: string) =>
   invoke<DesktopAccount>('yggdrasil_login', { api, username, password })
 export const yggdrasilSkin = (api: string, uuid: string) =>

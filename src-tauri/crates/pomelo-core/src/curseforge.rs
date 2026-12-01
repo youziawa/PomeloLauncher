@@ -34,6 +34,7 @@ pub struct CurseFile {
     pub loaders: Vec<String>,
     pub sha1: Option<String>,
     pub size: u64,
+    pub required_mod_ids: Vec<i64>,
 }
 
 /// 本项目分类 → CurseForge classId。空或 all 表示不限。
@@ -147,6 +148,25 @@ pub async fn resolve_download(api_key: &str, mod_id: i64, file_id: i64) -> Resul
     Ok((link.data, file))
 }
 
+/// 查询 CurseForge 指定文件声明的必需前置模组（relationType == 3）。
+pub async fn required_projects(api_key: &str, mod_id: i64, file_id: i64) -> Result<Vec<CurseProject>> {
+    let meta_url = format!("{CURSEFORGE_API}/mods/{mod_id}/files/{file_id}");
+    let wrapped: ApiOne<CfFile> = get_json(api_key, &meta_url, &[]).await?;
+    let file = CurseFile::from(wrapped.data);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dep_id in file.required_mod_ids {
+        if dep_id <= 0 || dep_id == mod_id || !seen.insert(dep_id) {
+            continue;
+        }
+        let dep_url = format!("{CURSEFORGE_API}/mods/{dep_id}");
+        if let Ok(wrapped_mod) = get_json::<ApiOne<CfMod>>(api_key, &dep_url, &[]).await {
+            out.push(CurseProject::from(wrapped_mod.data));
+        }
+    }
+    Ok(out)
+}
+
 fn client() -> Result<reqwest::Client> {
     crate::http_client(reqwest::Client::builder()
         .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
@@ -238,6 +258,17 @@ struct CfFile {
     game_versions: Vec<String>,
     #[serde(default)]
     hashes: Vec<CfHash>,
+    #[serde(default)]
+    dependencies: Vec<CfDependency>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfDependency {
+    #[serde(default)]
+    mod_id: i64,
+    #[serde(default)]
+    relation_type: i32,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +301,12 @@ impl From<CfFile> for CurseFile {
     fn from(f: CfFile) -> Self {
         let (game_versions, loaders) = split_game_versions(f.game_versions);
         let sha1 = f.hashes.into_iter().find(|h| h.algo == 1).map(|h| h.value);
+        let required_mod_ids = f
+            .dependencies
+            .into_iter()
+            .filter(|d| d.relation_type == 3 && d.mod_id > 0)
+            .map(|d| d.mod_id)
+            .collect();
         Self {
             id: f.id,
             display_name: if f.display_name.is_empty() { f.file_name.clone() } else { f.display_name },
@@ -285,6 +322,7 @@ impl From<CfFile> for CurseFile {
             loaders,
             sha1,
             size: f.file_length,
+            required_mod_ids,
         }
     }
 }
