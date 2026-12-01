@@ -50,8 +50,10 @@ pub struct VersionPatch {
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct VersionJson {
     pub id: String,
-    #[serde(rename = "inheritsFrom", default)]
+    #[serde(rename = "inheritsFrom", default, skip_serializing_if = "Option::is_none")]
     pub inherits_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jar: Option<String>,
     #[serde(rename = "mainClass", default)]
     pub main_class: Option<String>,
     #[serde(default)]
@@ -524,6 +526,60 @@ pub async fn fetch_version_json(url: &str) -> Result<VersionJson> {
     Ok(resp.json::<VersionJson>().await?)
 }
 
+/// 从清单拉取指定版本 JSON（仅返回内存对象，不向 `versions/<mc_version>` 落盘）。
+pub async fn fetch_version_from_manifest(version_id: &str, manifest_url: &str) -> Result<VersionJson> {
+    let manifest = fetch_manifest_fallback(&[manifest_url, OFFICIAL_MANIFEST]).await?;
+    let summary = manifest
+        .versions
+        .iter()
+        .find(|v| v.id == version_id)
+        .ok_or_else(|| PomeloError::NotFound(format!("版本 {} 不在清单中", version_id)))?;
+    fetch_version_json_with_mirror(&summary.url, manifest_url).await
+}
+
+/// 将 `inheritsFrom` 链（`chain[0]` 为加载器子版本，末尾为原版）合并为独立自包含的「目录即实例」版本 JSON。
+/// 同时写入 HMCL 兼容的 `patches` 元信息，便于 HMCL / PCL / BakaXL 等启动器直接识别游戏版本与加载器。
+pub fn merge_chain_to_standalone(
+    instance_id: &str,
+    mc_version: &str,
+    loader: &str,
+    loader_version: Option<&str>,
+    chain: &[VersionJson],
+) -> Result<VersionJson> {
+    let resolved = resolve_chain(chain)?;
+    let root = chain.last().ok_or_else(|| PomeloError::NotFound("版本链为空".into()))?;
+    let first = chain.first().unwrap();
+    let mut patches = vec![VersionPatch {
+        id: "game".into(),
+        version: Some(mc_version.to_string()),
+        ..Default::default()
+    }];
+    if loader != "vanilla" {
+        patches.push(VersionPatch {
+            id: loader.to_string(),
+            version: loader_version.map(str::to_string),
+            ..Default::default()
+        });
+    }
+    Ok(VersionJson {
+        id: instance_id.to_string(),
+        inherits_from: None,
+        jar: Some(instance_id.to_string()),
+        main_class: Some(resolved.main_class),
+        assets: Some(resolved.assets),
+        asset_index: resolved.asset_index,
+        downloads: resolved.downloads,
+        libraries: resolved.libraries,
+        arguments: Some(resolved.arguments),
+        minecraft_arguments: resolved.minecraft_arguments,
+        java_version: resolved.java_version,
+        logging: resolved.logging,
+        kind: resolved.kind,
+        release_time: first.release_time.clone().or_else(|| root.release_time.clone()),
+        patches,
+    })
+}
+
 /// 当使用镜像清单（如 BMCLAPI）时，清单内 `versions[].url` 仍可能指向官方 `piston-meta.mojang.com`，
 /// 将其改写为同源镜像地址（如 `https://bmclapi2.bangbang93.com/v1/packages/...`）。
 pub fn mirror_meta_url(url: &str, manifest_url: &str) -> Option<String> {
@@ -640,5 +696,44 @@ mod tests {
             Some("https://mirror.example.com/v1/packages/abc/1.16.5.json")
         );
         assert_eq!(mirror_meta_url(official_url, OFFICIAL_MANIFEST), None);
+    }
+
+    #[test]
+    fn merges_loader_and_vanilla_into_standalone_instance_json() {
+        let vanilla = VersionJson {
+            id: "1.21.1".into(),
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            assets: Some("17".into()),
+            libraries: vec![Library { name: "com.mojang:brigadier:1.0.18".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let fabric = VersionJson {
+            id: "fabric-loader-0.20.1-1.21.1".into(),
+            inherits_from: Some("1.21.1".into()),
+            main_class: Some("net.fabricmc.loader.impl.launch.knot.KnotClient".into()),
+            libraries: vec![Library { name: "net.fabricmc:fabric-loader:0.20.1".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let merged = merge_chain_to_standalone(
+            "My-Fabric-Pack",
+            "1.21.1",
+            "fabric",
+            Some("0.20.1"),
+            &[fabric, vanilla],
+        )
+        .unwrap();
+        assert_eq!(merged.id, "My-Fabric-Pack");
+        assert!(merged.inherits_from.is_none());
+        assert_eq!(merged.jar.as_deref(), Some("My-Fabric-Pack"));
+        assert_eq!(
+            merged.main_class.as_deref(),
+            Some("net.fabricmc.loader.impl.launch.knot.KnotClient")
+        );
+        assert_eq!(merged.patches.len(), 2);
+        assert_eq!(merged.patches[0].id, "game");
+        assert_eq!(merged.patches[0].version.as_deref(), Some("1.21.1"));
+        assert_eq!(merged.patches[1].id, "fabric");
+        assert_eq!(merged.patches[1].version.as_deref(), Some("0.20.1"));
+        assert_eq!(merged.libraries.len(), 2);
     }
 }

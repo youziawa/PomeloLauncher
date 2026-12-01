@@ -474,6 +474,29 @@ async fn create_instance(
     Ok(store.load(&inst.id).unwrap_or(inst))
 }
 
+async fn load_vanilla_json_for(
+    store: &InstanceStore,
+    mc_version: &str,
+    mirror: bool,
+) -> Result<pomelo_core::meta::VersionJson, String> {
+    let local = store.versions_dir().join(mc_version).join(format!("{mc_version}.json"));
+    if local.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&local) {
+            if let Ok(vj) = serde_json::from_str::<pomelo_core::meta::VersionJson>(&raw) {
+                return Ok(vj);
+            }
+        }
+    }
+    let manifest_url = if mirror {
+        pomelo_core::meta::BMCLAPI_MANIFEST
+    } else {
+        pomelo_core::meta::OFFICIAL_MANIFEST
+    };
+    pomelo_core::meta::fetch_version_from_manifest(mc_version, manifest_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 async fn materialize_loader(
     app: &tauri::AppHandle,
     launcher_root: &std::path::Path,
@@ -493,6 +516,8 @@ async fn materialize_loader(
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
+    let dir = store.versions_dir().join(&inst.id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if loader == "fabric" || loader == "quilt" {
         let base = if loader == "quilt" {
             pomelo_core::loaders::QUILT_META
@@ -502,20 +527,12 @@ async fn materialize_loader(
         let (profile_id, profile) = pomelo_core::loaders::meta_profile(base, &inst.mc_version, want.as_deref())
             .await
             .map_err(|e| e.to_string())?;
-        let dir = store.versions_dir().join(&profile_id);
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        std::fs::write(
-            dir.join(format!("{profile_id}.json")),
-            serde_json::to_vec_pretty(&profile).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        inst.launch_version = Some(profile_id);
         let marker = if loader == "quilt" {
             "org.quiltmc:quilt-loader:"
         } else {
             "net.fabricmc:fabric-loader:"
         };
-        inst.loader_version = profile
+        let resolved_loader_ver = profile
             .libraries
             .iter()
             .find_map(|l| {
@@ -526,12 +543,49 @@ async fn materialize_loader(
                 }
             })
             .or_else(|| want);
+        inst.loader_version = resolved_loader_ver.clone();
+        let vanilla = load_vanilla_json_for(store, &inst.mc_version, mirror).await?;
+        let standalone = pomelo_core::meta::merge_chain_to_standalone(
+            &inst.id,
+            &inst.mc_version,
+            &loader,
+            resolved_loader_ver.as_deref(),
+            &[profile, vanilla],
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            dir.join(format!("{}.json", inst.id)),
+            serde_json::to_vec_pretty(&standalone).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = profile_id;
+        inst.launch_version = Some(inst.id.clone());
         store.save(inst).map_err(|e| e.to_string())?;
         install_chain(app, store, inst, mirror, concurrency, task_id, ctrl).await?;
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
-    install_chain(app, store, inst, mirror, concurrency, task_id, ctrl).await
+    if loader == "vanilla" {
+        let vanilla = load_vanilla_json_for(store, &inst.mc_version, mirror).await?;
+        let standalone = pomelo_core::meta::merge_chain_to_standalone(
+            &inst.id,
+            &inst.mc_version,
+            "vanilla",
+            None,
+            &[vanilla],
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            dir.join(format!("{}.json", inst.id)),
+            serde_json::to_vec_pretty(&standalone).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        inst.launch_version = Some(inst.id.clone());
+        store.save(inst).map_err(|e| e.to_string())?;
+    }
+    install_chain(app, store, inst, mirror, concurrency, task_id, ctrl).await?;
+    *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -561,27 +615,24 @@ async fn change_instance_loader(
         .map(str::to_string);
     if next_loader == "vanilla" {
         inst.loader_version = None;
-        inst.installed = is_installed(&store, &inst);
-        store.save(&inst).map_err(|e| e.to_string())?;
-    } else {
-        store.save(&inst).map_err(|e| e.to_string())?;
-        materialize_loader(
-            &app,
-            &state.store.root,
-            &store,
-            &mut inst,
-            cfg.source != "official",
-            cfg.concurrency,
-            task_id.as_deref(),
-            &ctrl,
-        )
-        .await?;
-        if with_api.unwrap_or(false) && (next_loader == "fabric" || next_loader == "quilt") {
-            let slug = if next_loader == "quilt" { "qsl" } else { "fabric-api" };
-            install_slug(&store, &inst, slug, &next_loader, &ctrl)
-                .await
-                .map_err(|e| format!("加载器已安装，但前置库下载失败：{e}"))?;
-        }
+    }
+    store.save(&inst).map_err(|e| e.to_string())?;
+    materialize_loader(
+        &app,
+        &state.store.root,
+        &store,
+        &mut inst,
+        cfg.source != "official",
+        cfg.concurrency,
+        task_id.as_deref(),
+        &ctrl,
+    )
+    .await?;
+    if with_api.unwrap_or(false) && (next_loader == "fabric" || next_loader == "quilt") {
+        let slug = if next_loader == "quilt" { "qsl" } else { "fabric-api" };
+        install_slug(&store, &inst, slug, &next_loader, &ctrl)
+            .await
+            .map_err(|e| format!("加载器已安装，但前置库下载失败：{e}"))?;
     }
     let updated = store.load(&id).unwrap_or(inst);
     Ok(to_instance_view(&store, updated))
@@ -1282,15 +1333,14 @@ async fn install_with_loader(
 ) -> Result<(), String> {
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let mut inst = store.load(id).map_err(|e| e.to_string())?;
-    let loader_missing = inst.loader != "vanilla"
-        && match inst.launch_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            None => true,
-            Some(lv) => !store.versions_dir().join(lv).join(format!("{lv}.json")).is_file(),
-        };
-    if loader_missing {
+    let json_missing = match inst.launch_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(lv) => !store.versions_dir().join(lv).join(format!("{lv}.json")).is_file(),
+    };
+    if json_missing {
         if inst.loader == "forge" || inst.loader == "neoforge" {
-            run_official_installer(app, launcher_root, store, &inst, task_id, ctrl).await?;
-        } else if inst.loader == "fabric" || inst.loader == "quilt" {
+            run_official_installer(app, launcher_root, store, &inst, mirror, task_id, ctrl).await?;
+        } else {
             return Box::pin(materialize_loader(
                 app,
                 launcher_root,
@@ -1313,6 +1363,7 @@ async fn run_official_installer(
     launcher_root: &std::path::Path,
     store: &InstanceStore,
     inst: &Instance,
+    mirror: bool,
     task_id: Option<&str>,
     ctrl: &DownloadControl,
 ) -> Result<(), String> {
@@ -1448,8 +1499,50 @@ async fn run_official_installer(
         }
     }
     let version_id = found.ok_or_else(|| "安装器已结束，但没有找到版本 JSON".to_string())?;
+    let forge_json_path = versions.join(&version_id).join(format!("{version_id}.json"));
+    let forge_json: pomelo_core::meta::VersionJson = serde_json::from_str(
+        &std::fs::read_to_string(&forge_json_path).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let vanilla_json = load_vanilla_json_for(store, &inst.mc_version, mirror).await?;
+    let standalone = pomelo_core::meta::merge_chain_to_standalone(
+        &inst.id,
+        &inst.mc_version,
+        &inst.loader,
+        Some(&loader_version),
+        &[forge_json, vanilla_json],
+    )
+    .map_err(|e| e.to_string())?;
+    let inst_ver_dir = versions.join(&inst.id);
+    std::fs::create_dir_all(&inst_ver_dir).map_err(|e| e.to_string())?;
+    std::fs::write(
+        inst_ver_dir.join(format!("{}.json", inst.id)),
+        serde_json::to_vec_pretty(&standalone).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if version_id != inst.id {
+        let src_jar = versions.join(&version_id).join(format!("{version_id}.jar"));
+        let dst_jar = inst_ver_dir.join(format!("{}.jar", inst.id));
+        if src_jar.is_file() && !dst_jar.is_file() {
+            let _ = std::fs::copy(&src_jar, &dst_jar);
+        }
+        let used_by_other = store.list().iter().any(|o| {
+            o.id != inst.id && pomelo_core::instance::launch_id(o) == version_id
+        });
+        if !used_by_other {
+            let _ = std::fs::remove_dir_all(versions.join(&version_id));
+        }
+    }
+    if !existing_versions.contains(&inst.mc_version) && inst.mc_version != inst.id {
+        let used_by_other = store.list().iter().any(|o| {
+            o.id != inst.id && pomelo_core::instance::launch_id(o) == inst.mc_version
+        });
+        if !used_by_other {
+            let _ = std::fs::remove_dir_all(versions.join(&inst.mc_version));
+        }
+    }
     let mut saved = store.load(&inst.id).map_err(|e| e.to_string())?;
-    saved.launch_version = Some(version_id);
+    saved.launch_version = Some(inst.id.clone());
     saved.loader_version = Some(loader_version);
     store.save(&saved).map_err(|e| e.to_string())?;
     Ok(())

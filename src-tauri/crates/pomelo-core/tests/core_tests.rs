@@ -83,11 +83,13 @@ fn inherits_chain_merges_libraries_and_arguments() {
         kind: Some("release".into()),
         release_time: None,
         inherits_from: None,
+        jar: None,
         patches: vec![],
     };
     let child = VersionJson {
         id: "fabric-loader-0.16.9-1.21.4".into(),
         inherits_from: Some("1.21.4".into()),
+        jar: None,
         main_class: Some("net.fabricmc.loader.impl.launch.knot.KnotClient".into()),
         assets: None,
         asset_index: None,

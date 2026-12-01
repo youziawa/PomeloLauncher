@@ -426,6 +426,36 @@ impl InstanceStore {
         cloned.window_height = src.window_height;
         cloned.fullscreen = src.fullscreen;
         cloned.auto_server = src.auto_server.clone();
+
+        // 复制独立版本 JSON / JAR 至克隆实例目录（目录即实例）
+        let src_lv = launch_id(&src);
+        let src_json = self.versions_dir().join(&src_lv).join(format!("{src_lv}.json"));
+        let dst_ver_dir = self.versions_dir().join(&cloned.id);
+        let _ = std::fs::create_dir_all(&dst_ver_dir);
+        if src_json.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&src_json) {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("id".into(), serde_json::Value::String(cloned.id.clone()));
+                        if obj.get("inheritsFrom").is_none() {
+                            obj.insert("jar".into(), serde_json::Value::String(cloned.id.clone()));
+                        }
+                    }
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
+                        let _ = std::fs::write(dst_ver_dir.join(format!("{}.json", cloned.id)), bytes);
+                        cloned.launch_version = Some(cloned.id.clone());
+                    }
+                }
+            }
+        }
+        let src_jar = self.versions_dir().join(&src_lv).join(format!("{src_lv}.jar"));
+        let fallback_jar = self.versions_dir().join(&src.mc_version).join(format!("{}.jar", src.mc_version));
+        let chosen_jar = if src_jar.is_file() { Some(src_jar) } else if fallback_jar.is_file() { Some(fallback_jar) } else { None };
+        if let Some(sj) = chosen_jar {
+            let _ = std::fs::copy(sj, dst_ver_dir.join(format!("{}.jar", cloned.id)));
+        }
+
+        cloned.installed = is_installed(self, &cloned);
         self.save(&cloned)?;
         self.ensure_layout(&cloned)?;
 
@@ -620,6 +650,11 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// 校验实例目录结构是否完整（供 UI 显示“已安装”）。
 /// 注意：非原版实例必须拥有 `launch_version` 且对应加载器 JSON 存在，否则不能误判为已安装而回退原版。
 pub fn is_installed(store: &InstanceStore, inst: &Instance) -> bool {
+    let self_json = store.versions_dir().join(&inst.id).join(format!("{}.json", inst.id));
+    let self_jar = store.versions_dir().join(&inst.id).join(format!("{}.jar", inst.id));
+    if self_json.is_file() && self_jar.is_file() {
+        return true;
+    }
     let base_jar = store
         .versions_dir()
         .join(&inst.mc_version)
