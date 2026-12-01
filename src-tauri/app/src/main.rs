@@ -188,11 +188,22 @@ struct InstanceView {
     has_custom_icon: bool,
 }
 
-fn to_instance_view(store: &InstanceStore, inst: Instance) -> InstanceView {
+fn to_instance_view_with_cache(
+    store: &InstanceStore,
+    inst: Instance,
+    mods_cache: &mut std::collections::HashMap<PathBuf, usize>,
+) -> InstanceView {
     let gdir = store.game_dir_of(&inst);
-    let mods_count = pomelo_core::content::list_mods(&gdir).len();
+    let mods_count = *mods_cache
+        .entry(gdir.clone())
+        .or_insert_with(|| pomelo_core::content::count_mods(&gdir));
     let has_custom_icon = store.icon_path(&inst.id).is_file();
     InstanceView { inst, mods_count, has_custom_icon }
+}
+
+fn to_instance_view(store: &InstanceStore, inst: Instance) -> InstanceView {
+    let mut cache = std::collections::HashMap::new();
+    to_instance_view_with_cache(store, inst, &mut cache)
 }
 
 #[tauri::command]
@@ -201,11 +212,14 @@ async fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>,
     tokio::task::spawn_blocking(move || {
         let _ = pomelo_core::folders::adopt_versions(&store);
         let mut list = store.list();
+        let mut mods_cache = std::collections::HashMap::new();
+        let mut out = Vec::with_capacity(list.len());
         for inst in &mut list {
-            let _ = store.ensure_layout(inst);
+            store.adopt_legacy_if_needed(inst);
             inst.installed = is_installed(&store, inst);
+            out.push(to_instance_view_with_cache(&store, inst.clone(), &mut mods_cache));
         }
-        list.into_iter().map(|i| to_instance_view(&store, i)).collect()
+        out
     })
     .await
     .map_err(|e| e.to_string())
@@ -1515,6 +1529,7 @@ async fn launch_instance(
 ) -> Result<u32, String> {
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
+    let _ = store.ensure_layout(&inst);
     if inst.loader != "vanilla" {
         let lv = inst
             .launch_version
@@ -2228,20 +2243,30 @@ fn folder_infos(root: &std::path::Path) -> Vec<GameFolderInfo> {
 }
 
 #[tauri::command]
-fn list_game_folders(state: State<AppState>) -> Vec<GameFolderInfo> {
-    folder_infos(&state.store.root)
+async fn list_game_folders(state: State<'_, AppState>) -> Result<Vec<GameFolderInfo>, String> {
+    let root = state.store.root.clone();
+    tokio::task::spawn_blocking(move || folder_infos(&root))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn detect_official_folder(state: State<AppState>) -> Option<String> {
-    let official = pomelo_core::folders::official_minecraft_dir()?;
-    let existing = folder_infos(&state.store.root);
-    let s = official.display().to_string();
-    if existing.iter().any(|f| f.path.eq_ignore_ascii_case(&s)) {
-        None
-    } else {
-        Some(s)
-    }
+async fn detect_official_folder(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let root = state.store.root.clone();
+    tokio::task::spawn_blocking(move || {
+        let Some(official) = pomelo_core::folders::official_minecraft_dir() else {
+            return None;
+        };
+        let existing = folder_infos(&root);
+        let s = official.display().to_string();
+        if existing.iter().any(|f| f.path.eq_ignore_ascii_case(&s)) {
+            None
+        } else {
+            Some(s)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2254,27 +2279,47 @@ fn pick_game_folder(app: tauri::AppHandle) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn add_game_folder(state: State<AppState>, path: String, name: String) -> Result<Vec<GameFolderInfo>, String> {
-    pomelo_core::folders::add(&state.store.root, std::path::Path::new(&path), &name).map_err(|e| e.to_string())?;
-    Ok(folder_infos(&state.store.root))
+async fn add_game_folder(state: State<'_, AppState>, path: String, name: String) -> Result<Vec<GameFolderInfo>, String> {
+    let root = state.store.root.clone();
+    tokio::task::spawn_blocking(move || {
+        pomelo_core::folders::add(&root, std::path::Path::new(&path), &name).map_err(|e| e.to_string())?;
+        Ok(folder_infos(&root))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn remove_game_folder(state: State<AppState>, id: String) -> Result<Vec<GameFolderInfo>, String> {
-    pomelo_core::folders::remove(&state.store.root, &id).map_err(|e| e.to_string())?;
-    Ok(folder_infos(&state.store.root))
+async fn remove_game_folder(state: State<'_, AppState>, id: String) -> Result<Vec<GameFolderInfo>, String> {
+    let root = state.store.root.clone();
+    tokio::task::spawn_blocking(move || {
+        pomelo_core::folders::remove(&root, &id).map_err(|e| e.to_string())?;
+        Ok(folder_infos(&root))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn select_game_folder(state: State<AppState>, id: String) -> Result<Vec<GameFolderInfo>, String> {
-    pomelo_core::folders::select(&state.store.root, &id).map_err(|e| e.to_string())?;
-    Ok(folder_infos(&state.store.root))
+async fn select_game_folder(state: State<'_, AppState>, id: String) -> Result<Vec<GameFolderInfo>, String> {
+    let root = state.store.root.clone();
+    tokio::task::spawn_blocking(move || {
+        pomelo_core::folders::select(&root, &id).map_err(|e| e.to_string())?;
+        Ok(folder_infos(&root))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn rename_game_folder(state: State<AppState>, id: String, name: String) -> Result<Vec<GameFolderInfo>, String> {
-    pomelo_core::folders::rename(&state.store.root, &id, &name).map_err(|e| e.to_string())?;
-    Ok(folder_infos(&state.store.root))
+async fn rename_game_folder(state: State<'_, AppState>, id: String, name: String) -> Result<Vec<GameFolderInfo>, String> {
+    let root = state.store.root.clone();
+    tokio::task::spawn_blocking(move || {
+        pomelo_core::folders::rename(&root, &id, &name).map_err(|e| e.to_string())?;
+        Ok(folder_infos(&root))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2287,9 +2332,11 @@ fn open_game_folder(state: State<AppState>, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn rescan_game_folder(state: State<AppState>) -> Result<usize, String> {
+async fn rescan_game_folder(state: State<'_, AppState>) -> Result<usize, String> {
     let store = store_of(&state);
-    Ok(pomelo_core::folders::adopt_versions(&store))
+    tokio::task::spawn_blocking(move || pomelo_core::folders::adopt_versions(&store))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

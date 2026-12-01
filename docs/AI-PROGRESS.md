@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-12-01 02:42 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Neon)
+> 最后更新：2026-12-01 10:42 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -156,6 +156,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 | 2026-12-01 01:38 | Antigravity(Gemini 4 Neon) | 完成 M1/M2 全阶段交付与安全审计：`pomelo-downloader` `.part` 覆盖修复+4段Range分片+自定义镜像+HTTP/SOCKS5代理；`.minecraft/versions/<id>/pomelo.json` 标准布局接轨HMCL/SJMCL与智能认领；`rules/crash/default.toml`（16规则）+禁用罪魁模组重跑+AI诊断摘要；90+模组中英词典、资源包`options.txt`/光影`iris.properties`、截图缩略图灯箱、实时`game-log`流、GC/JVM/窗口/直连、实例克隆改名校验修复与`.mrpack`/脱敏脚本导出、`AppConfig`导入导出与缓存清理；UI动效细节与Pomelo Garden一致打磨 | `pnpm --dir ui typecheck` 0错、`pnpm --dir ui build` 通过、`cargo test --workspace` 55 项全过（core 42+core_tests 10+downloader 3）、MSVC release `pomelo-launcher.exe` 编译通过（19.11 MB，PE subsystem=2）；已清理中间构建缓存 | 桌面UI端到端交互目视与 M3 联机/多语言扩展 |
 | 2026-12-01 02:02 | Antigravity(Gemini 4 Neon) | 修复「新建实例」无反馈/重复提交问题：`NewInstanceModal` 增加防连点锁与提交态按钮、`store.tsx::createInstance` 点击即关闭弹窗并用加载器安装时自动创建下载任务跳转下载页订阅 `onInstallProgress` 实时展示进度与速率 | `pnpm --dir ui typecheck`、`pnpm --dir ui build`、MSVC release `pomelo-launcher.exe` 重编（19.11 MB，PE subsystem=2） | 可视化启动实机测试新建实例流程 |
 | 2026-12-01 02:42 | Antigravity(Gemini 4 Neon) | 修复 Forge/Fabric/NeoForge/Quilt 模组加载全链路并复刻 HMCL/SJMCL 目录与实例管理：`meta.rs` 支持 HMCL `patches`/Maven `@ext`/离线懒加载清单；`launch.rs` 补全 `${classpath_separator}` 与 BootstrapLauncher `-DignoreList`；`instance.rs` 修复 `is_installed` 非原版必须校验加载器 JSON、新增跨目录迁移 `migrate_instance` 与自定义图标；`folders.rs` 认领 HMCL `patches`+`hmclversion.cfg` 并支持目录重命名与实例计数；`content.rs` 解析 `.jar` 真实模组元信息与加载器匹配检查；`main.rs` 安装器自动生成 `launcher_profiles.json`、跳过空 URL 本地库、硬拦截未装加载器防回退原版，并新增在线换装加载器/快捷子目录/跨目录迁移/桌面快捷方式 `--launch`；前端升级多目录栏、加载器筛选、模组元信息与不匹配提示、加载器管理器与迁移弹窗 | `cargo test --workspace` 60 项全过（core 47+core_tests 10+downloader 3）；真实联网 `loader_e2e`（Fabric 1.21.4 + NeoForge 1.21.1 官方安装器+启动参数生成）57.41s 通过；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 可视化实机手点验证（如加载器切换、跨目录迁移与桌面快捷方式） |
+| 2026-12-01 10:42 | Antigravity(Gemini 4 Carbon) | 优化游戏目录导入与版本列表加载性能：`content::count_mods` O(1) 目录项计数（列表页不再全量解压模组 `.jar`）+ `list_mods` mtime/size 进程缓存与并发解析；`folders::adopt_versions` 轻量反序列化 `LightVersionJson` + `std::thread::scope` 8 线程并发认领；`folder_instance_count` 零 JSON 解析目录计数；`list_instances` 按共享目录去重计数并移除热路径 `ensure_layout` 建目录写操作；目录管理命令全面异步化 `spawn_blocking`；前端消除重复请求 `listGameFolders` 并增加加载中提示 | `cargo test --workspace` 61 项全过（含 50 版本+100 模组并发单测 `adopts_many_versions_and_counts_mods_quickly`，`pomelo-core` 48 项共 0.24s）；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe`（19.55 MB，PE subsystem=2）并已清缓存 | 可直接导入大型 `.minecraft` 实机体验加载速度 |
 
 ## 7. 归档
 

@@ -124,6 +124,7 @@ interface Ctx {
   page: Page; go: (p: Page) => void
   detailId: string | null; openDetail: (id: string | null) => void
   instances: Instance[]
+  loadingInstances: boolean
   currentId: string; setCurrentId: (id: string) => void
   accounts: Account[]; currentAccId: string; setCurrentAccId: (id: string) => void
   addAccount: (a: Account) => void; removeAccount: (id: string) => void
@@ -226,6 +227,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [page, setPage] = useState<Page>('home')
   const [detailId, setDetailId] = useState<string | null>(null)
   const [instances, setInstances] = useState<Instance[]>([])
+  const [loadingInstances, setLoadingInstances] = useState(true)
   const [currentId, setCurrentId] = useState('')
   const [accounts, setAccounts] = useState<Account[]>([])
   const [currentAccId, setCurrentAccId] = useState('')
@@ -290,6 +292,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setConfigLoaded(true)
       })
       .catch(() => { if (alive) setConfigLoaded(true) })
+    setLoadingInstances(true)
     listDesktopInstances()
       .then(list => {
         if (!alive) return
@@ -300,6 +303,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       })
       .catch(e => console.warn('list_instances failed', e))
+      .finally(() => { if (alive) setLoadingInstances(false) })
     listDesktopAccounts()
       .then(accs => {
         if (!alive) return
@@ -451,6 +455,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const reloadInstances = useCallback(() => {
+    setLoadingInstances(true)
     return listDesktopInstances()
       .then(list => {
         const mapped = list.map(mapDesktopInstance)
@@ -459,6 +464,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setDetailId(prev => (prev && mapped.some(i => i.id === prev) ? prev : null))
       })
       .catch(e => { console.warn('reload instances failed', e); throw e })
+      .finally(() => setLoadingInstances(false))
   }, [])
 
   const refreshAccounts = useCallback(() => {
@@ -657,7 +663,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     page,
     go: p => { setPage(p); setDetailId(null) },
     detailId, openDetail: setDetailId,
-    instances, currentId, setCurrentId,
+    instances, loadingInstances, currentId, setCurrentId,
     accounts, currentAccId, setCurrentAccId,
     addAccount: a => {
       addOfflineAccount(a.name, a.skin === 'alex' ? 'alex' : 'steve')

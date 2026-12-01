@@ -52,11 +52,28 @@ pub fn safe_file_name(name: &str) -> Option<&str> {
     }
 }
 
-pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
-    let mut out = Vec::new();
+/// 仅通过目录项统计模组文件数，不打开也不解压 `.jar`（供列表页 O(1) 卡片展示）。
+pub fn count_mods(game_dir: &Path) -> usize {
     let Ok(entries) = fs::read_dir(game_dir.join("mods")) else {
-        return out;
+        return 0;
     };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().map(|t| t.is_file()).unwrap_or(false) && {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                s.ends_with(".jar") || s.ends_with(".jar.disabled")
+            }
+        })
+        .count()
+}
+
+pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
+    let Ok(entries) = fs::read_dir(game_dir.join("mods")) else {
+        return Vec::new();
+    };
+    let mut raw_items: Vec<(PathBuf, String, bool, u64, u64)> = Vec::new();
     for entry in entries.flatten() {
         let Ok(meta) = entry.metadata() else { continue };
         if !meta.is_file() {
@@ -70,23 +87,97 @@ pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
         } else {
             continue;
         };
-        let meta_info = inspect_mod_jar(&entry.path());
-        out.push(ModFile {
-            name,
-            enabled,
-            bytes: meta.len(),
-            mod_id: meta_info.mod_id,
-            display_name: meta_info.display_name,
-            version: meta_info.version,
-            description: meta_info.description,
-            loaders: meta_info.loaders,
-        });
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        raw_items.push((entry.path(), name, enabled, meta.len(), mtime));
     }
+
+    static MOD_META_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, (u64, u64, JarModMeta)>>,
+    > = std::sync::OnceLock::new();
+    let cache = MOD_META_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    let mut cached_hits: Vec<Option<JarModMeta>> = vec![None; raw_items.len()];
+    let mut misses: Vec<(usize, PathBuf, u64, u64)> = Vec::new();
+    if let Ok(guard) = cache.lock() {
+        for (idx, (path, _, _, bytes, mtime)) in raw_items.iter().enumerate() {
+            if let Some((cm, cb, meta)) = guard.get(path) {
+                if *cm == *mtime && *cb == *bytes {
+                    cached_hits[idx] = Some(meta.clone());
+                    continue;
+                }
+            }
+            misses.push((idx, path.clone(), *bytes, *mtime));
+        }
+    } else {
+        for (idx, (path, _, _, bytes, mtime)) in raw_items.iter().enumerate() {
+            misses.push((idx, path.clone(), *bytes, *mtime));
+        }
+    }
+
+    if !misses.is_empty() {
+        let parsed: Vec<(usize, PathBuf, u64, u64, JarModMeta)> = if misses.len() <= 4 {
+            misses
+                .into_iter()
+                .map(|(idx, p, b, m)| {
+                    let meta = inspect_mod_jar(&p);
+                    (idx, p, b, m, meta)
+                })
+                .collect()
+        } else {
+            let workers = misses.len().min(8);
+            let chunk_size = misses.len().div_ceil(workers);
+            std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for chunk in misses.chunks(chunk_size) {
+                    handles.push(s.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|(idx, p, b, m)| (*idx, p.clone(), *b, *m, inspect_mod_jar(p)))
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+            })
+        };
+        if let Ok(mut guard) = cache.lock() {
+            for (idx, p, b, m, meta) in parsed {
+                cached_hits[idx] = Some(meta.clone());
+                guard.insert(p, (m, b, meta));
+            }
+        } else {
+            for (idx, _, _, _, meta) in parsed {
+                cached_hits[idx] = Some(meta);
+            }
+        }
+    }
+
+    let mut out: Vec<ModFile> = raw_items
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_, name, enabled, bytes, _))| {
+            let meta_info = cached_hits[idx].take().unwrap_or_default();
+            ModFile {
+                name,
+                enabled,
+                bytes,
+                mod_id: meta_info.mod_id,
+                display_name: meta_info.display_name,
+                version: meta_info.version,
+                description: meta_info.description,
+                loaders: meta_info.loaders,
+            }
+        })
+        .collect();
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct JarModMeta {
     pub mod_id: Option<String>,
     pub display_name: Option<String>,

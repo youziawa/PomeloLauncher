@@ -538,6 +538,12 @@ impl InstanceStore {
         Ok(())
     }
 
+    pub fn adopt_legacy_if_needed(&self, inst: &Instance) {
+        if self.legacy_instance_dir(&inst.id).join(".minecraft").is_dir() {
+            let _ = self.adopt_legacy(inst);
+        }
+    }
+
     fn adopt_legacy(&self, inst: &Instance) -> std::io::Result<()> {
         let old = self.legacy_instance_dir(&inst.id).join(".minecraft");
         if !old.is_dir() {

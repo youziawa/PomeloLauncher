@@ -93,7 +93,11 @@ function GameFolderRail({ onSwitched }: { onSwitched?: () => void }) {
   const [switching, setSwitching] = useState<string | null>(null)
   const [rescanning, setRescanning] = useState(false)
   const load = () => { listGameFolders().then(setFolders).catch(e => app.toast(String(e), 'danger')) }
-  useEffect(() => { load() }, [app.instances.length])
+  useEffect(() => { load() }, [])
+  useEffect(() => {
+    if (app.loadingInstances) return
+    setFolders(prev => prev.map(f => f.active ? { ...f, instance_count: app.instances.length } : f))
+  }, [app.instances.length, app.loadingInstances])
   const useFolder = (id: string) => {
     if (folders.some(f => f.id === id && f.active) || switching) return
     setSwitching(id)
@@ -286,7 +290,11 @@ function List() {
                 { value: 'name', label: '名称排序' },
               ]} />
             </div>
-            {list.length === 0 ? (
+            {app.loadingInstances && app.instances.length === 0 ? (
+              <div className="card">
+                <Empty icon="folder" title="正在快速读取版本目录…" hint="正在并发解析版本清单与隔离状态，请稍候" />
+              </div>
+            ) : list.length === 0 ? (
               <div className="card">
                 <Empty
                   icon="grid"

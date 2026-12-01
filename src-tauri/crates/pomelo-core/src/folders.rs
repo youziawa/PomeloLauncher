@@ -2,8 +2,8 @@
 
 use crate::error::{PomeloError, Result};
 use crate::instance::{is_installed, validate_instance_id, Instance, InstanceStore};
-use crate::meta::VersionJson;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 const CURRENT: &str = "current";
@@ -130,8 +130,32 @@ pub fn rename(launcher_root: &Path, id: &str, new_name: &str) -> Result<Vec<Game
     Ok(saved.folders)
 }
 
+/// 零 JSON 解析的轻量目录实例计数：直接统计 `versions/` 与遗留 `instances/` 有效目录项。
 pub fn folder_instance_count(folder: &GameFolder) -> usize {
-    store_for(folder).list().len()
+    let store = store_for(folder);
+    let mut ids = HashSet::new();
+    if let Ok(entries) = std::fs::read_dir(store.versions_dir()) {
+        for entry in entries.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let dir = entry.path();
+            if dir.join("pomelo.json").is_file() || dir.join(format!("{name}.json")).is_file() {
+                ids.insert(name);
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(store.instances_dir()) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && entry.path().join("instance.json").is_file()
+            {
+                ids.insert(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    ids.len()
 }
 
 pub fn folder_shared_path(folder: &GameFolder) -> PathBuf {
@@ -171,7 +195,33 @@ pub fn official_minecraft_dir() -> Option<PathBuf> {
     candidate.filter(|p| p.is_dir())
 }
 
-/// 从版本 JSON 及其 `inheritsFrom` 推导真实游戏版本、加载器与版本隔离模式（接轨 HMCL/SJMCL）。
+#[derive(Deserialize, Default)]
+struct LightVersionJson {
+    #[serde(rename = "inheritsFrom", default)]
+    inherits_from: Option<String>,
+    #[serde(rename = "mainClass", default)]
+    main_class: Option<String>,
+    #[serde(default)]
+    libraries: Vec<LightLib>,
+    #[serde(default)]
+    patches: Vec<LightPatch>,
+}
+
+#[derive(Deserialize, Default)]
+struct LightLib {
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Deserialize, Default)]
+struct LightPatch {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+/// 从版本 JSON 及其 `inheritsFrom` 推导真实游戏版本、加载器与版本隔离模式（接轨 HMCL/SJMCL，轻量反序列化）。
 fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<String>, Option<String>) {
     let mut mc_version = id.to_string();
     let mut loader = "vanilla".to_string();
@@ -182,7 +232,7 @@ fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<Str
     let Ok(text) = std::fs::read_to_string(&json_path) else {
         return (mc_version, loader, loader_version, launch_version);
     };
-    let Ok(vj) = serde_json::from_str::<VersionJson>(&text) else {
+    let Ok(vj) = serde_json::from_str::<LightVersionJson>(&text) else {
         return (mc_version, loader, loader_version, launch_version);
     };
 
@@ -260,30 +310,40 @@ fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<Str
     (mc_version, loader, loader_version, launch_version)
 }
 
-/// 智能扫描外部 `.minecraft/versions/*` 目录，自动生成 `pomelo.json` 并兼容已有实例。
+/// 并行轻量扫描外部 `.minecraft/versions/*` 目录，自动生成 `pomelo.json` 并兼容已有实例。
 pub fn adopt_versions(store: &InstanceStore) -> usize {
     let Ok(entries) = std::fs::read_dir(store.versions_dir()) else { return 0 };
-    let existing = store.list();
-    let mut added = 0;
+    let mut known = HashSet::new();
+    for i in store.list() {
+        known.insert(i.id.clone());
+        if let Some(stripped) = i.id.strip_prefix("mc-") {
+            known.insert(stripped.to_string());
+        }
+        if let Some(lv) = i.launch_version {
+            known.insert(lv);
+        }
+    }
+
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
+        if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            continue;
+        }
         let name = entry.file_name().to_string_lossy().to_string();
-        if validate_instance_id(&name).is_err() {
+        if validate_instance_id(&name).is_err() || known.contains(&name) {
             continue;
         }
         let ver_dir = entry.path();
-        if !ver_dir.is_dir() {
+        if ver_dir.join("pomelo.json").is_file() || !ver_dir.join(format!("{name}.json")).is_file() {
             continue;
         }
-        let json = ver_dir.join(format!("{name}.json"));
-        if !json.is_file() || ver_dir.join("pomelo.json").is_file() {
-            continue;
-        }
-        if existing
-            .iter()
-            .any(|i| i.id == name || i.id == format!("mc-{name}") || i.launch_version.as_deref() == Some(&name))
-        {
-            continue;
-        }
+        candidates.push((name, ver_dir));
+    }
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    let adopt_one = |name: String, ver_dir: PathBuf| -> usize {
         let (mc_version, loader, loader_version, launch_version) = inspect_version(&store.versions_dir(), &name);
         let isolated = ver_dir.join("mods").is_dir() || ver_dir.join("saves").is_dir() || ver_dir.join("config").is_dir();
 
@@ -348,11 +408,24 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             version_isolated_layout: true,
         };
         inst.installed = is_installed(store, &inst);
-        if store.save(&inst).is_ok() {
-            added += 1;
-        }
+        usize::from(store.save(&inst).is_ok())
+    };
+
+    if candidates.len() <= 4 {
+        candidates.into_iter().map(|(n, d)| adopt_one(n, d)).sum()
+    } else {
+        let workers = candidates.len().min(8);
+        let chunk_size = candidates.len().div_ceil(workers);
+        std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for chunk in candidates.chunks(chunk_size) {
+                handles.push(s.spawn(move || {
+                    chunk.iter().map(|(n, d)| adopt_one(n.clone(), d.clone())).sum::<usize>()
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap_or(0)).sum()
+        })
     }
-    added
 }
 
 fn read(launcher_root: &Path) -> Saved {
@@ -389,10 +462,15 @@ fn read(launcher_root: &Path) -> Saved {
             }
             continue;
         }
-        let fixed = recognize(launcher_root, folder);
-        if fixed != *folder {
-            dirty = true;
-            *folder = fixed;
+        if folder.shared.is_none()
+            || Path::new(&folder.root).starts_with(launcher_root.join("game-folders"))
+            || folder.root.starts_with(r"\\?\")
+        {
+            let fixed = recognize(launcher_root, folder);
+            if fixed != *folder {
+                dirty = true;
+                *folder = fixed;
+            }
         }
     }
     if dirty {
@@ -603,6 +681,44 @@ mod tests {
         let id = folders.iter().find(|f| f.name == "旧名字").unwrap().id.clone();
         let renamed = rename(&root, &id, "新名字").unwrap();
         assert!(renamed.iter().any(|f| f.id == id && f.name == "新名字"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adopts_many_versions_and_counts_mods_quickly() {
+        let root = temp("perf");
+        let shared = root.join("large-mc");
+        let versions = shared.join("versions");
+        for i in 0..50 {
+            let id = format!("1.21.1-v{i}");
+            let vdir = versions.join(&id);
+            std::fs::create_dir_all(&vdir).unwrap();
+            std::fs::write(
+                vdir.join(format!("{id}.json")),
+                r#"{"id":"x","inheritsFrom":"1.21.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.9"}]}"#,
+            )
+            .unwrap();
+        }
+        let mods_dir = shared.join("mods");
+        std::fs::create_dir_all(&mods_dir).unwrap();
+        for i in 0..100 {
+            std::fs::write(mods_dir.join(format!("mod-{i}.jar")), b"dummy").unwrap();
+        }
+        let t0 = std::time::Instant::now();
+        let store = InstanceStore::in_place(&shared);
+        assert_eq!(adopt_versions(&store), 50);
+        assert_eq!(adopt_versions(&store), 0);
+        assert_eq!(crate::content::count_mods(&shared), 100);
+        let folder = GameFolder {
+            id: "test".into(),
+            name: "test".into(),
+            root: shared.display().to_string(),
+            shared: Some(shared.display().to_string()),
+            instances: Some(shared.join("pomelo-instances").display().to_string()),
+            builtin: false,
+        };
+        assert_eq!(folder_instance_count(&folder), 50);
+        assert!(t0.elapsed().as_millis() < 2000);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
