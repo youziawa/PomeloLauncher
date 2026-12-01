@@ -35,6 +35,8 @@ pub struct Instance {
     #[serde(default = "default_memory")]
     pub memory_mb: u32,
     #[serde(default)]
+    pub auto_memory: Option<bool>,
+    #[serde(default)]
     pub java_path: Option<String>,
     #[serde(default)]
     pub installed: bool,
@@ -375,6 +377,7 @@ impl InstanceStore {
             loader_version: None,
             created_at: chrono_like_now(),
             memory_mb: default_memory(),
+            auto_memory: None,
             java_path: None,
             installed: false,
             last_played: None,
@@ -412,6 +415,7 @@ impl InstanceStore {
         let mut cloned = self.create(new_name, &src.mc_version, &src.loader, &src.isolation)?;
         cloned.loader_version = src.loader_version.clone();
         cloned.memory_mb = src.memory_mb;
+        cloned.auto_memory = src.auto_memory;
         cloned.java_path = src.java_path.clone();
         cloned.installed = src.installed;
         cloned.launch_version = src.launch_version.clone();

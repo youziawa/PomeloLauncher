@@ -172,7 +172,7 @@ fn launch_arguments_substitution() {
         isolation: "full".into(),
         favorite: false, tag: None, play_time_secs: 0, gc: Some("g1".into()),
         jvm_args: Some("-Ddemo=1".into()), window_width: Some(1280), window_height: Some(720),
-        fullscreen: false, auto_server: Some("mc.example:25565".into()), version_isolated_layout: true,
+        fullscreen: false, auto_server: Some("mc.example:25565".into()), auto_memory: None, version_isolated_layout: true,
     };
     let account = pomelo_core::auth::OfflineAccount::new("Steve");
     let args = build_arguments(&resolved, &paths, &inst, &account, 2048, SessionKind::Offline, &env).unwrap();

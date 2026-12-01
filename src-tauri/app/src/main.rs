@@ -161,6 +161,11 @@ fn get_cache_stats(state: State<AppState>) -> CacheStats {
 }
 
 #[tauri::command]
+fn get_system_memory() -> pomelo_core::config::SystemMemoryStats {
+    pomelo_core::config::query_system_memory()
+}
+
+#[tauri::command]
 fn clear_cache(state: State<AppState>) -> Result<u64, String> {
     let store = store_of(&state);
     pomelo_core::config::clear_temp_cache(&state.store.root, &store.shared_dir()).map_err(|e| e.to_string())
@@ -269,6 +274,7 @@ async fn create_instance(
         .create(&name, &version, &loader, isolation.as_deref().unwrap_or(&cfg.isolation))
         .map_err(|e| e.to_string())?;
     inst.memory_mb = cfg.memory;
+    inst.auto_memory = Some(cfg.auto_memory);
     inst.gc = Some(cfg.default_gc.clone());
     inst.loader_version = loader_version
         .as_deref()
@@ -410,6 +416,7 @@ fn update_instance(
     state: State<AppState>,
     id: String,
     memory_mb: Option<u32>,
+    auto_memory: Option<bool>,
     java_path: Option<String>,
     isolation: Option<String>,
     favorite: Option<bool>,
@@ -420,17 +427,37 @@ fn update_instance(
     window_height: Option<u32>,
     fullscreen: Option<bool>,
     auto_server: Option<String>,
-) -> Result<Instance, String> {
+) -> Result<InstanceView, String> {
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
+    let was_off = pomelo_core::instance::normalize_isolation(&inst.isolation) == "off";
     if let Some(m) = memory_mb {
-        inst.memory_mb = m.clamp(512, 32768);
+        inst.memory_mb = m.clamp(512, 65536);
+    }
+    if let Some(am) = auto_memory {
+        inst.auto_memory = Some(am);
     }
     if let Some(j) = java_path {
         inst.java_path = if j.trim().is_empty() { None } else { Some(j) };
     }
     if let Some(mode) = isolation {
-        inst.isolation = pomelo_core::instance::normalize_isolation(&mode);
+        let next = pomelo_core::instance::normalize_isolation(&mode);
+        if was_off && next != "off" {
+            let cfg = pomelo_core::config::load_config(&state.store.root);
+            if inst.auto_memory.is_none() {
+                inst.auto_memory = Some(cfg.auto_memory);
+            }
+            if inst.memory_mb == 4096 && cfg.memory != 4096 {
+                inst.memory_mb = cfg.memory;
+            }
+            if inst.gc.is_none() {
+                inst.gc = Some(cfg.default_gc.clone());
+            }
+            if inst.java_path.is_none() && !cfg.java_path.trim().is_empty() {
+                inst.java_path = Some(cfg.java_path.clone());
+            }
+        }
+        inst.isolation = next;
     }
     if let Some(fav) = favorite {
         inst.favorite = fav;
@@ -458,7 +485,7 @@ fn update_instance(
     }
     store.save(&inst).map_err(|e| e.to_string())?;
     store.ensure_layout(&inst).map_err(|e| e.to_string())?;
-    Ok(inst)
+    Ok(to_instance_view(&store, inst))
 }
 
 #[tauri::command]
@@ -566,7 +593,11 @@ async fn export_launch_script(
 ) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let store = store_of(&state);
-    let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let raw_inst = store.load(&id).map_err(|e| e.to_string())?;
+    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let sys_mem = pomelo_core::config::query_system_memory();
+    let mods_count = pomelo_core::content::count_mods(&store.game_dir_of(&raw_inst));
+    let (inst, eff_memory, _) = pomelo_core::config::resolve_effective_instance(&cfg, &raw_inst, &sys_mem, mods_count);
     let chain = pomelo_core::meta::load_version_chain(
         &store.versions_dir(),
         &pomelo_core::instance::launch_id(&inst),
@@ -611,7 +642,7 @@ async fn export_launch_script(
         Some(a) => OfflineAccount { name: a.name, uuid: a.uuid, access_token: "TOKEN".into() },
         None => OfflineAccount::new("Player"),
     };
-    let args = pomelo_core::launch::build_arguments(&resolved, &paths, &inst, &account, inst.memory_mb, session, &env)
+    let args = pomelo_core::launch::build_arguments(&resolved, &paths, &inst, &account, eff_memory, session, &env)
         .map_err(|e| e.to_string())?;
     let ext = if cfg!(windows) { "bat" } else { "sh" };
     let default_name = format!("launch-{}.{ext}", inst.id);
@@ -1530,6 +1561,11 @@ async fn launch_instance(
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
     let _ = store.ensure_layout(&inst);
+    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let sys_mem = pomelo_core::config::query_system_memory();
+    let mods_count = pomelo_core::content::count_mods(&store.game_dir_of(&inst));
+    let (eff_inst, eff_memory, uses_global) =
+        pomelo_core::config::resolve_effective_instance(&cfg, &inst, &sys_mem, mods_count);
     if inst.loader != "vanilla" {
         let lv = inst
             .launch_version
@@ -1562,7 +1598,7 @@ async fn launch_instance(
         .and_then(|j| j.component.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| pomelo_core::runtime::component_for(required).to_string());
-    let java_path = match &inst.java_path {
+    let java_path = match &eff_inst.java_path {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
         _ => {
             let runtimes = scan_java_with_root(&state.store.root);
@@ -1588,9 +1624,10 @@ async fn launch_instance(
     if !paths.client_jar.exists() {
         return Err(format!("客户端文件不存在，请先安装 {}", inst.mc_version));
     }
+    let effective_mem = if eff_memory >= 512 { eff_memory } else { memory };
     if preflight.unwrap_or(true) {
-        if memory < 512 {
-            return Err("内存低于 512MB，请在实例设置里调高后再启动".into());
+        if effective_mem < 512 {
+            return Err("内存低于 512MB，请在设置里调高后再启动".into());
         }
         let seen = scan_java_with_root(&state.store.root)
             .into_iter()
@@ -1645,9 +1682,9 @@ async fn launch_instance(
     let mut args = pomelo_core::launch::build_arguments_with_server(
         &resolved,
         &paths,
-        &inst,
+        &eff_inst,
         &account,
-        memory,
+        effective_mem,
         session,
         &env,
         server_override.as_deref(),
@@ -1672,10 +1709,12 @@ async fn launch_instance(
     let app_log = app.clone();
     let log_inst_id = inst.id.clone();
     let diag_head = format!(
-        "[Pomelo] Launch version={} loader={}({}) mainClass={} gameDir={} java={}",
+        "[Pomelo] Launch version={} loader={}({}) settings={} memory={}M mainClass={} gameDir={} java={}",
         resolved.id,
         inst.loader,
         inst.loader_version.as_deref().unwrap_or("-"),
+        if uses_global { "global" } else { "isolated" },
+        effective_mem,
         resolved.main_class,
         paths.game_dir.display(),
         java_path.display()
@@ -2532,6 +2571,7 @@ fn main() {
             export_config,
             import_config,
             get_cache_stats,
+            get_system_memory,
             clear_cache,
             list_java,
             rescan_java_cmd,

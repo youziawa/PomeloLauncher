@@ -15,9 +15,16 @@ export interface AppConfig {
   font_scale: number
   visibility: string
   memory: number
+  auto_memory: boolean
   preflight: boolean
   isolation: 'off' | 'saves' | 'full'
   default_gc: string
+  java_path: string
+  jvm_args: string
+  window_width: number
+  window_height: number
+  fullscreen: boolean
+  auto_server: string
   source: string
   custom_mirror: string
   concurrency: number
@@ -26,6 +33,12 @@ export interface AppConfig {
   telemetry: boolean
   redact: boolean
   curseforge_key: string
+}
+
+export interface SystemMemoryStats {
+  total_mb: number
+  available_mb: number
+  used_mb: number
 }
 
 export interface CacheStats {
@@ -51,6 +64,7 @@ export interface DesktopInstance {
   loader_version?: string
   created_at: string
   memory_mb: number
+  auto_memory?: boolean
   java_path?: string
   installed: boolean
   last_played?: string
@@ -137,6 +151,7 @@ export const saveConfig = (config: AppConfig) => invoke<AppConfig>('save_config'
 export const exportConfig = () => invoke<string>('export_config')
 export const importConfig = () => invoke<AppConfig>('import_config')
 export const getCacheStats = () => invoke<CacheStats>('get_cache_stats')
+export const getSystemMemory = () => invoke<SystemMemoryStats>('get_system_memory')
 export const clearCache = () => invoke<number>('clear_cache')
 
 export const listJava = () => invoke<JavaInfo[]>('list_java')
@@ -179,6 +194,7 @@ export const updateInstance = (
   id: string,
   patch: {
     memoryMb?: number
+    autoMemory?: boolean
     javaPath?: string
     isolation?: string
     favorite?: boolean

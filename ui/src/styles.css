@@ -890,6 +890,49 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .export-check { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; font-size: 0.88rem; }
 .export-check:has(input:checked) { border-color: var(--primary); background: var(--primary-soft); }
 
+/* 内存分配器与全局/独立设置指示 */
+.mem-box {
+  display: flex; flex-direction: column; gap: 10px; width: 100%;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface-2);
+}
+.mem-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.mem-auto-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 0.9rem; }
+.mem-readout { display: inline-flex; align-items: baseline; gap: 6px; }
+.mem-gib { font-size: 1.05rem; font-weight: 700; color: var(--primary); }
+.mem-controls { display: flex; align-items: center; gap: 12px; }
+.mem-slider { flex: 1; accent-color: var(--primary); cursor: pointer; }
+.mem-input-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.mem-num { width: 88px; text-align: right; height: 32px; padding: 4px 8px; }
+.mem-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+.mem-bar {
+  display: flex; height: 10px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--border) 65%, transparent);
+}
+.mem-seg { height: 100%; transition: width 180ms var(--ease); }
+.mem-seg.used { background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.mem-seg.alloc.ok { background: var(--primary); }
+.mem-seg.alloc.warn { background: var(--warning); }
+.mem-seg.alloc.danger { background: var(--danger); }
+.mem-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 0.78rem; color: var(--muted); }
+.mem-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.mem-legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.mem-legend .dot.used { background: color-mix(in srgb, var(--muted) 55%, transparent); }
+.mem-legend .dot.alloc.ok { background: var(--primary); }
+.mem-legend .dot.alloc.warn { background: var(--warning); }
+.mem-legend .dot.alloc.danger { background: var(--danger); }
+.mem-legend .dot.free { border: 1px solid var(--border-strong); background: var(--surface); }
+.mem-warn {
+  display: flex; align-items: center; gap: 7px; font-size: 0.8rem;
+  color: var(--warning); background: var(--warning-soft);
+  padding: 7px 10px; border-radius: 8px;
+}
+.global-banner {
+  display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
+  border-radius: 12px; border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border));
+  background: var(--primary-soft);
+}
+
 [data-motion="off"] *, [data-motion="off"] *::before, [data-motion="off"] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;

@@ -2,13 +2,13 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import {
   Instance, Account, ResourceItem, DownloadTask, IconKind,
-  uid, LoaderType, TagColor,
+  uid, LoaderType, TagColor, recommendMemoryMB,
 } from './types'
 import {
   listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
   installMod as installDesktopMod, installCurseFile, importMrpack, setNetConfig,
-  loadConfig, saveConfig, AppConfig,
+  loadConfig, saveConfig, getSystemMemory, AppConfig, SystemMemoryStats,
   readLog as readDesktopLog, exportHelpPack, diagnoseCrash,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame,
   onInstallProgress, onGameExit, onGameLog, onQuickLaunch,
@@ -33,6 +33,7 @@ export interface Settings {
   fontScale: number
   visibility: string
   memory: number
+  autoMemory: boolean
   preflight: boolean
   source: string
   customMirror: string
@@ -44,13 +45,20 @@ export interface Settings {
   curseforgeKey: string
   isolation: 'off' | 'saves' | 'full'
   defaultGc: string
+  javaPath: string
+  jvmArgs: string
+  windowWidth: number
+  windowHeight: number
+  fullscreen: boolean
+  autoServer: string
 }
 
 const defaultSettings: Settings = {
   theme: 'light', accent: 'green', wallpaper: false, motion: true, fontScale: 100,
-  visibility: 'hide', memory: 4096, preflight: true,
+  visibility: 'hide', memory: 4096, autoMemory: true, preflight: true,
   source: 'bmclapi', customMirror: '', concurrency: 8, proxy: 'system', proxyUrl: '',
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', defaultGc: 'g1',
+  javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
 }
 
 export function fromAppConfig(c: AppConfig): Settings {
@@ -62,6 +70,7 @@ export function fromAppConfig(c: AppConfig): Settings {
     fontScale: c.font_scale || 100,
     visibility: c.visibility || 'hide',
     memory: c.memory || 4096,
+    autoMemory: c.auto_memory !== false,
     preflight: c.preflight !== false,
     source: c.source || 'bmclapi',
     customMirror: c.custom_mirror || '',
@@ -73,6 +82,12 @@ export function fromAppConfig(c: AppConfig): Settings {
     curseforgeKey: c.curseforge_key || '',
     isolation: c.isolation === 'off' || c.isolation === 'saves' ? c.isolation : 'full',
     defaultGc: c.default_gc || 'g1',
+    javaPath: c.java_path || '',
+    jvmArgs: c.jvm_args || '',
+    windowWidth: c.window_width || 854,
+    windowHeight: c.window_height || 480,
+    fullscreen: !!c.fullscreen,
+    autoServer: c.auto_server || '',
   }
 }
 
@@ -85,9 +100,16 @@ function toAppConfig(s: Settings): AppConfig {
     font_scale: s.fontScale,
     visibility: s.visibility,
     memory: s.memory,
+    auto_memory: s.autoMemory,
     preflight: s.preflight,
     isolation: s.isolation,
     default_gc: s.defaultGc,
+    java_path: s.javaPath,
+    jvm_args: s.jvmArgs,
+    window_width: s.windowWidth,
+    window_height: s.windowHeight,
+    fullscreen: s.fullscreen,
+    auto_server: s.autoServer,
     source: s.source,
     custom_mirror: s.customMirror,
     concurrency: s.concurrency,
@@ -139,6 +161,10 @@ interface Ctx {
   reloadInstances: () => Promise<void>
   dropInstance: (id: string) => void
   settings: Settings; setSettings: (patch: Partial<Settings>) => void; replaceSettings: (s: Settings) => void
+  sysMemory: SystemMemoryStats | null; refreshSysMemory: () => void
+  resolveInstanceDisplay: (inst: Instance) => { usesGlobal: boolean; autoMemory: boolean; memoryMB: number; javaLabel: string; gc: string }
+  settingsCatRequest: string | null; clearSettingsCatRequest: () => void
+  openGlobalLaunchSettings: () => void
   toasts: Toast[]; toast: (text: string, kind?: Toast['kind']) => void
   modal: ModalState; openModal: (m: ModalState) => void; closeModal: () => void
   installedIds: string[]
@@ -193,6 +219,7 @@ function mapDesktopInstance(d: DesktopInstance): Instance {
     modsCount: d.mods_count ?? 0,
     hasCustomIcon: !!d.has_custom_icon,
     memoryMB: d.memory_mb,
+    autoMemory: d.auto_memory,
     java: d.java_path ? `自定义 (${d.java_path.split(/[\\/]/).pop()})` : 'Java（自动匹配）',
     javaPath: d.java_path,
     isolation: d.isolation === 'off' || d.isolation === 'saves' ? d.isolation : 'full',
@@ -242,6 +269,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     instanceId: null, pid: null, startedAt: 0,
   })
   const [crashReport, setCrashReport] = useState<CrashReport | null>(null)
+  const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
+  const [settingsCatRequest, setSettingsCatRequest] = useState<string | null>(null)
   const [, setClockTick] = useState(0)
   const dLaunchRef = useRef(dLaunch)
   dLaunchRef.current = dLaunch
@@ -292,6 +321,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setConfigLoaded(true)
       })
       .catch(() => { if (alive) setConfigLoaded(true) })
+    getSystemMemory().then(m => { if (alive) setSysMemory(m) }).catch(() => {})
     setLoadingInstances(true)
     listDesktopInstances()
       .then(list => {
@@ -690,6 +720,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     clearDone: () => setDownloads(ds => ds.filter(d => d.status !== 'done')),
     startLaunch, stopLaunch, exportHelp, disableCulpritAndRelaunch,
     settings, setSettings, replaceSettings,
+    sysMemory,
+    refreshSysMemory: () => { void getSystemMemory().then(setSysMemory).catch(() => {}) },
+    resolveInstanceDisplay: (inst: Instance) => {
+      const total = sysMemory?.total_mb ?? 16384
+      const avail = sysMemory?.available_mb ?? 8192
+      const usesGlobal = inst.isolation === 'off'
+      if (usesGlobal) {
+        const auto = settings.autoMemory
+        const memoryMB = auto ? recommendMemoryMB(avail, total, inst.loader, inst.modsCount) : settings.memory
+        const javaLabel = settings.javaPath ? `全局 (${settings.javaPath.split(/[\\/]/).pop()})` : 'Java（自动匹配）'
+        return { usesGlobal: true, autoMemory: auto, memoryMB, javaLabel, gc: settings.defaultGc || 'g1' }
+      }
+      const auto = !!inst.autoMemory
+      const memoryMB = auto ? recommendMemoryMB(avail, total, inst.loader, inst.modsCount) : inst.memoryMB
+      return { usesGlobal: false, autoMemory: auto, memoryMB, javaLabel: inst.java, gc: inst.gc || 'g1' }
+    },
+    settingsCatRequest,
+    clearSettingsCatRequest: () => setSettingsCatRequest(null),
+    openGlobalLaunchSettings: () => { setSettingsCatRequest('launch'); setPage('settings'); setDetailId(null) },
     toasts, toast,
     modal, openModal: setModal, closeModal: () => setModal(null),
     installedIds, installResource, createInstance, importPack, installGame,
@@ -759,6 +808,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     updateInstance: (id, patch) => {
       updateDesktopInstance(id, {
         memoryMb: patch.memoryMB,
+        autoMemory: patch.autoMemory,
         javaPath: patch.javaPath,
         isolation: patch.isolation,
         favorite: patch.favorite,

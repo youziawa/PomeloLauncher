@@ -405,6 +405,7 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             window_height: hmcl_cfg.as_ref().and_then(|c| c.height).filter(|h| *h >= 240),
             fullscreen: hmcl_cfg.as_ref().and_then(|c| c.fullscreen).unwrap_or(false),
             auto_server: hmcl_cfg.as_ref().and_then(|c| c.server_ip.clone()).filter(|s| !s.trim().is_empty()),
+            auto_memory: None,
             version_isolated_layout: true,
         };
         inst.installed = is_installed(store, &inst);

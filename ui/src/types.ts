@@ -33,6 +33,7 @@ export interface Instance {
   modsCount: number
   hasCustomIcon?: boolean
   memoryMB: number
+  autoMemory?: boolean
   java: string
   javaPath?: string
   isolation: IsolationMode
@@ -45,6 +46,21 @@ export interface Instance {
   windowHeight?: number
   fullscreen?: boolean
   autoServer?: string
+}
+
+export function recommendMemoryMB(availableMB: number, totalMB: number, loader: LoaderType, modsCount: number): number {
+  const reserve = Math.min(4096, Math.max(1536, Math.floor(totalMB / 4)))
+  const safeCap = Math.max(1024, totalMB - reserve)
+  const availCap = Math.max(1024, availableMB - 1024)
+  const target = loader === 'Vanilla' && modsCount === 0
+    ? Math.min(4096, Math.max(2048, Math.floor(totalMB / 4)))
+    : modsCount <= 35
+      ? Math.min(6144, Math.max(3072, Math.floor((totalMB * 3) / 8)))
+      : modsCount <= 100
+        ? Math.min(8192, Math.max(4096, Math.floor(totalMB / 2)))
+        : Math.min(12288, Math.max(6144, Math.floor((totalMB * 5) / 8)))
+  const clamped = Math.min(16384, Math.max(1024, Math.min(target, safeCap, Math.max(2048, availCap))))
+  return Math.floor((clamped + 128) / 256) * 256
 }
 
 export function formatPlayTime(secs: number): string {

@@ -97,11 +97,16 @@ export default function Home() {
                     {formatPlayTime(inst.playTimeSecs) && <span className="num">累计 {formatPlayTime(inst.playTimeSecs)}</span>}
                   </div>
                 )}
-                <div className="hero-inst-config">
-                  <span className="chip outline">{inst.java}</span>
-                  <span className="chip outline num">内存 {inst.memoryMB / 1024} GB</span>
-                  <span className="chip outline">{isolationLabel(inst.isolation)}</span>
-                </div>
+                {(() => {
+                  const eff = app.resolveInstanceDisplay(inst)
+                  return (
+                    <div className="hero-inst-config">
+                      <span className="chip outline">{eff.javaLabel}</span>
+                      <span className="chip outline num">内存 {eff.autoMemory ? '自动 ' : ''}{(eff.memoryMB / 1024).toFixed(1)} GiB</span>
+                      <span className="chip outline">{eff.usesGlobal ? '全局设置' : isolationLabel(inst.isolation)}</span>
+                    </div>
+                  )
+                })()}
               </div>
             </div>
             <div className="inst-ops">

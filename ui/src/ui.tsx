@@ -2,12 +2,12 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { SkinViewer, WalkingAnimation } from 'skinview3d'
-import { Account, IconKind, TagColor, TAG_COLORS } from './types'
+import { Account, IconKind, LoaderType, recommendMemoryMB, TagColor, TAG_COLORS } from './types'
 import { blockForKind, blockForVersion } from './mcBlocks'
 import { ClassicFace, classicSkinUrl } from './officialSkins'
 import { fetchModrinthIcon, headUrl, skinUrl, preloadImage, isSkinRemoteDisabled, disableSkinRemote } from './net'
 import { useApp } from './store'
-import { mojangSkin, readInstanceIcon, yggdrasilSkin } from './desktop'
+import { mojangSkin, readInstanceIcon, SystemMemoryStats, yggdrasilSkin } from './desktop'
 
 /* ---------------- 图标系统：手绘 SVG，统一 1.8 描边 ---------------- */
 const P: Record<string, React.ReactNode> = {
@@ -414,4 +414,142 @@ export function TagDot({ tag }: { tag?: TagColor }) {
 export function PingChip({ ping }: { ping: number }) {
   const cls = ping < 60 ? 'success' : ping < 150 ? 'accent' : 'danger'
   return <span className={`chip ${cls} num`}>{ping} ms</span>
+}
+
+/* ---------------- HMCL + SJMCL 风格 Java 内存分配器 ---------------- */
+export function MemoryAllocator({
+  auto,
+  memoryMB,
+  onChange,
+  sysMemory,
+  onRefreshSys,
+  loader = 'Vanilla',
+  modsCount = 0,
+}: {
+  auto: boolean
+  memoryMB: number
+  onChange: (patch: { auto?: boolean; memoryMB?: number }) => void
+  sysMemory: SystemMemoryStats | null
+  onRefreshSys?: () => void
+  loader?: LoaderType
+  modsCount?: number
+}) {
+  const totalMB = sysMemory?.total_mb ?? 16384
+  const availMB = sysMemory?.available_mb ?? 8192
+  const usedMB = sysMemory?.used_mb ?? Math.max(0, totalMB - availMB)
+  const recMB = recommendMemoryMB(availMB, totalMB, loader, modsCount)
+  const effectiveMB = auto ? recMB : Math.max(512, memoryMB)
+  const maxSliderMB = Math.max(8192, Math.floor(totalMB / 256) * 256)
+
+  const [draft, setDraft] = useState(String(effectiveMB))
+  useEffect(() => {
+    setDraft(String(effectiveMB))
+  }, [effectiveMB])
+
+  const commitDraft = () => {
+    const parsed = parseInt(draft, 10)
+    if (Number.isNaN(parsed)) {
+      setDraft(String(effectiveMB))
+      return
+    }
+    const clamped = Math.min(maxSliderMB, Math.max(512, parsed))
+    setDraft(String(clamped))
+    onChange({ auto: false, memoryMB: clamped })
+  }
+
+  const usedPct = Math.min(100, (usedMB / totalMB) * 100)
+  const allocPct = Math.min(100 - usedPct, (effectiveMB / totalMB) * 100)
+  const freeAfterMB = Math.max(0, availMB - effectiveMB)
+  const overAvail = effectiveMB > availMB
+  const tightFree = !overAvail && freeAfterMB < 1024
+  const barTone = overAvail ? 'danger' : tightFree ? 'warn' : 'ok'
+  const presets = [2048, 4096, 6144, 8192, 12288, 16384].filter(v => v <= totalMB)
+
+  return (
+    <div className="mem-box">
+      <div className="mem-head">
+        <label className="mem-auto-toggle">
+          <Toggle
+            checked={auto}
+            onChange={v => onChange(v ? { auto: true } : { auto: false, memoryMB: recMB })}
+            label="自动分配内存"
+          />
+          <span>自动分配内存</span>
+          <span className={`chip ${auto ? 'primary' : 'outline'}`}>
+            {auto ? '智能推荐' : '手动分配'}
+          </span>
+        </label>
+        <div className="mem-readout">
+          <span className="mem-gib num">{(effectiveMB / 1024).toFixed(2)} GiB</span>
+          <span className="muted small num">({effectiveMB} MiB)</span>
+          {onRefreshSys && (
+            <button type="button" className="iconbtn" title="刷新系统内存占用" aria-label="刷新系统内存" onClick={onRefreshSys}>
+              <Icon name="refresh" size={13} />
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="mem-controls">
+        <input
+          type="range"
+          className="mem-slider"
+          min={1024}
+          max={maxSliderMB}
+          step={256}
+          value={Math.min(maxSliderMB, Math.max(1024, effectiveMB))}
+          onChange={e => onChange({ auto: false, memoryMB: Number(e.target.value) })}
+          aria-label="内存分配滑块"
+        />
+        <div className="mem-input-wrap">
+          <input
+            type="number"
+            className="input num mem-num"
+            min={512}
+            max={maxSliderMB}
+            step={256}
+            value={draft}
+            onChange={e => setDraft(e.target.value)}
+            onBlur={commitDraft}
+            onKeyDown={e => { if (e.key === 'Enter') commitDraft() }}
+            aria-label="内存大小 (MiB)"
+          />
+          <span className="muted small">MiB</span>
+        </div>
+      </div>
+
+      {presets.length > 0 && (
+        <div className="mem-presets">
+          {presets.map(p => (
+            <button
+              key={p}
+              type="button"
+              className={`chip ${!auto && effectiveMB === p ? 'primary' : 'outline'} num`}
+              onClick={() => onChange({ auto: false, memoryMB: p })}
+            >
+              {p / 1024} GiB
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="mem-bar" role="img" aria-label={`系统已用 ${(usedMB / 1024).toFixed(1)} GiB，游戏分配 ${(effectiveMB / 1024).toFixed(1)} GiB，总内存 ${(totalMB / 1024).toFixed(1)} GiB`}>
+        <span className="mem-seg used" style={{ width: `${usedPct}%` }} />
+        <span className={`mem-seg alloc ${barTone}`} style={{ width: `${allocPct}%` }} />
+      </div>
+
+      <div className="mem-legend num">
+        <span><i className="dot used" />系统已用 {(usedMB / 1024).toFixed(1)} GiB</span>
+        <span><i className={`dot alloc ${barTone}`} />游戏分配 {(effectiveMB / 1024).toFixed(1)} GiB</span>
+        <span><i className="dot free" />剩余可用 {(freeAfterMB / 1024).toFixed(1)} GiB / 总计 {(totalMB / 1024).toFixed(1)} GiB</span>
+      </div>
+
+      {overAvail && (
+        <div className="mem-warn">
+          <Icon name="alert" size={14} />
+          <span>分配内存超过当前系统可用内存（可用 {(availMB / 1024).toFixed(1)} GiB），启动可能报错或引发系统卡顿。</span>
+        </div>
+      )}
+    </div>
+  )
 }

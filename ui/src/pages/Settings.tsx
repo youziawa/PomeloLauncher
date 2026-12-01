@@ -1,7 +1,7 @@
 /* 设置：左侧分类，右侧只显示当前一类。搜索会跳到有匹配项的分类。 */
 import React, { useEffect, useState } from 'react'
 import { useApp, fromAppConfig } from '../store'
-import { Icon, Toggle, Logo, Select } from '../ui'
+import { Icon, Toggle, Logo, Select, MemoryAllocator } from '../ui'
 import { ACCENTS } from '../types'
 import {
   getSystemInfo, listJava, rescanJava, openDataDir, openExternalUrl,
@@ -15,7 +15,7 @@ type CatId = 'look' | 'launch' | 'env' | 'download' | 'privacy' | 'about'
 
 const CATS: { id: CatId; label: string; icon: string; blurb: string; index: string }[] = [
   { id: 'look', label: '外观', icon: 'palette', blurb: '主题、颜色和界面怎么显示。', index: '主题模式 主题色 壁纸 界面动效 字号缩放 浅色 深色 系统' },
-  { id: 'launch', label: '启动', icon: 'play', blurb: '启动器窗口，以及新实例的默认参数。', index: '启动器可见性 托盘 内存 启动前检查 preflight 版本隔离 存档 GC 回收器' },
+  { id: 'launch', label: '启动', icon: 'play', blurb: '全局游戏设置（未开启版本隔离时生效）与启动器行为。', index: '启动器可见性 托盘 内存 自动分配 全局游戏设置 jvm 参数 分辨率 直连服务器 启动前检查 preflight 版本隔离 存档 GC 回收器' },
   { id: 'env', label: '环境', icon: 'cpu', blurb: '本机 Java、存储缓存和配置文件备份。', index: 'java 运行时 数据目录 扫描 缓存 清理 导出 导入 配置' },
   { id: 'download', label: '下载', icon: 'download', blurb: '游戏文件从哪下，模组源和代理网络怎么走。', index: '下载源 bmclapi mojang 自定义镜像 并发 curseforge api key 代理 socks5 http' },
   { id: 'privacy', label: '隐私', icon: 'shield', blurb: '统计、脱敏与启动器联网域名清单。', index: '使用情况统计 崩溃报告 脱敏 联网域名 透明' },
@@ -70,6 +70,24 @@ export default function Settings() {
   const [cache, setCache] = useState<CacheStats | null>(null)
   const [coreErr, setCoreErr] = useState<string | null>(null)
   const [scanningJava, setScanningJava] = useState(false)
+  const [gJvmArgs, setGJvmArgs] = useState(s.jvmArgs)
+  const [gWinW, setGWinW] = useState(String(s.windowWidth || 854))
+  const [gWinH, setGWinH] = useState(String(s.windowHeight || 480))
+  const [gAutoServer, setGAutoServer] = useState(s.autoServer)
+
+  useEffect(() => {
+    setGJvmArgs(s.jvmArgs)
+    setGWinW(String(s.windowWidth || 854))
+    setGWinH(String(s.windowHeight || 480))
+    setGAutoServer(s.autoServer)
+  }, [s.jvmArgs, s.windowWidth, s.windowHeight, s.autoServer])
+
+  useEffect(() => {
+    if (app.settingsCatRequest) {
+      setCat(app.settingsCatRequest as CatId)
+      app.clearSettingsCatRequest()
+    }
+  }, [app.settingsCatRequest])
 
   const refreshCore = () => {
     getSystemInfo().then(setSysInfo).catch(e => setCoreErr(String(e)))
@@ -193,7 +211,65 @@ export default function Settings() {
 
               {cat === 'launch' && (
                 <>
-                  <Group title="窗口">
+                  <Group title="全局游戏设置（未开启版本隔离的实例直接沿用此配置）">
+                    {matchQ(q, 'Java 内存分配 自动分配 物理内存', 'memory auto') && (
+                      <div className="set-row set-row-stack">
+                        <div className="txt" style={{ marginBottom: 8 }}>
+                          <div className="t">全局 Java 内存分配</div>
+                          <div className="hint">开启自动分配后将按本机可用内存与实例规模动态推荐；也可手动指定固定 MiB。</div>
+                        </div>
+                        <MemoryAllocator
+                          auto={s.autoMemory}
+                          memoryMB={s.memory}
+                          sysMemory={app.sysMemory}
+                          onRefreshSys={app.refreshSysMemory}
+                          onChange={patch => app.setSettings({
+                            ...(patch.auto !== undefined ? { autoMemory: patch.auto } : {}),
+                            ...(patch.memoryMB !== undefined ? { memory: patch.memoryMB } : {}),
+                          })}
+                        />
+                      </div>
+                    )}
+                    <Row q={q} t="全局 Java 运行时" hint="留空自动匹配适合游戏版本的 Java" ctl={
+                      <Select ariaLabel="全局 Java 运行时" width={260} value={s.javaPath} onChange={v => app.setSettings({ javaPath: v })} options={[
+                        { value: '', label: '自动匹配（推荐）' },
+                        ...javas.map(j => ({ value: j.path, label: `Java ${j.major} (${j.full_version})` })),
+                      ]} />
+                    } />
+                    <Row q={q} t="全局 GC 垃圾回收器" hint="未开启版本隔离的实例与新建实例默认使用" ctl={
+                      <Select ariaLabel="全局 GC" width={200} value={s.defaultGc} onChange={v => app.setSettings({ defaultGc: v })} options={[
+                        { value: 'g1', label: 'G1GC（均衡推荐）' },
+                        { value: 'zgc', label: 'ZGC（低延迟）' },
+                        { value: 'shenandoah', label: 'ShenandoahGC' },
+                        { value: 'default', label: 'JVM 默认' },
+                      ]} />
+                    } />
+                    <Row q={q} t="全局自定义 JVM 参数" hint="附加给所有未隔离实例的 JVM 参数" ctl={
+                      <div style={{ display: 'flex', gap: 6, width: 320 }}>
+                        <input className="input mono" style={{ flex: 1 }} placeholder="-XX:+UseStringDeduplication"
+                          value={gJvmArgs} onChange={e => setGJvmArgs(e.target.value)} />
+                        <button className="btn ghost sm" onClick={() => { app.setSettings({ jvmArgs: gJvmArgs.trim() }); app.toast('已保存全局 JVM 参数', 'success') }}>保存</button>
+                      </div>
+                    } />
+                    <Row q={q} t="全局游戏窗口分辨率" hint="窗口宽 × 高，及全屏启动开关" ctl={
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <input className="input num" style={{ width: 76 }} type="number" value={gWinW} onChange={e => setGWinW(e.target.value)} />
+                        <span className="muted">×</span>
+                        <input className="input num" style={{ width: 76 }} type="number" value={gWinH} onChange={e => setGWinH(e.target.value)} />
+                        <button className="btn ghost sm" onClick={() => { app.setSettings({ windowWidth: Number(gWinW) || 854, windowHeight: Number(gWinH) || 480 }); app.toast('已保存全局分辨率', 'success') }}>应用</button>
+                        <Toggle checked={s.fullscreen} onChange={v => app.setSettings({ fullscreen: v })} label="全局全屏启动" />
+                        <span className="small">全屏</span>
+                      </div>
+                    } />
+                    <Row q={q} t="全局自动直连服务器" hint="留空不直连；如 mc.example.com:25565" ctl={
+                      <div style={{ display: 'flex', gap: 6, width: 320 }}>
+                        <input className="input" style={{ flex: 1 }} placeholder="mc.example.com:25565"
+                          value={gAutoServer} onChange={e => setGAutoServer(e.target.value)} />
+                        <button className="btn ghost sm" onClick={() => { app.setSettings({ autoServer: gAutoServer.trim() }); app.toast('已保存全局直连服务器', 'success') }}>保存</button>
+                      </div>
+                    } />
+                  </Group>
+                  <Group title="启动器行为与新建默认">
                     <Row q={q} t="启动器可见性" hint="退出最省内存。要接住崩溃诊断，启动器需要留着" ctl={
                       <Select ariaLabel="启动器可见性" width={190} value={s.visibility} onChange={v => app.setSettings({ visibility: v })} options={[
                         { value: 'hide', label: '启动后隐藏到托盘' },
@@ -202,28 +278,12 @@ export default function Settings() {
                         { value: 'reopen', label: '游戏结束后重开' },
                       ]} />
                     } />
-                  </Group>
-                  <Group title="新实例默认值">
-                    <Row q={q} t="默认内存分配" hint="只影响之后新建的实例，已有实例在自己的设置里改" ctl={
-                      <span className="set-slider">
-                        <input type="range" min={1024} max={16384} step={512} value={s.memory} onChange={e => app.setSettings({ memory: Number(e.target.value) })} />
-                        <span className="num small">{s.memory / 1024} GB</span>
-                      </span>
-                    } />
-                    <Row q={q} t="默认 GC 垃圾回收器" hint="新建实例默认使用的 JVM 回收策略" ctl={
-                      <Select ariaLabel="默认 GC" width={200} value={s.defaultGc} onChange={v => app.setSettings({ defaultGc: v })} options={[
-                        { value: 'g1', label: 'G1GC（均衡推荐）' },
-                        { value: 'zgc', label: 'ZGC（低延迟）' },
-                        { value: 'shenandoah', label: 'ShenandoahGC' },
-                        { value: 'default', label: 'JVM 默认' },
-                      ]} />
-                    } />
                     <Row q={q} t="启动前检查" hint="先看 Java、内存、前置模组和账户，有问题就拦住" ctl={<Toggle checked={s.preflight} onChange={v => app.setSettings({ preflight: v })} label="启动前检查" />} />
-                    <Row q={q} t="新实例的版本隔离" hint="版本、库和资源始终只保留一份。这项决定新实例的模组、存档放在哪" ctl={
+                    <Row q={q} t="新实例的版本隔离" hint="版本、库和资源始终只保留一份。设为「不隔离」时新实例将自动使用上方全局游戏设置" ctl={
                       <Select ariaLabel="新实例的版本隔离" width={210} value={s.isolation} onChange={v => app.setSettings({ isolation: v as 'off' | 'saves' | 'full' })} options={[
-                        { value: 'full', label: '完全隔离' },
-                        { value: 'saves', label: '只隔离存档' },
-                        { value: 'off', label: '不隔离' },
+                        { value: 'full', label: '完全隔离（独立设置）' },
+                        { value: 'saves', label: '只隔离存档（独立设置）' },
+                        { value: 'off', label: '不隔离（使用全局设置）' },
                       ]} />
                     } />
                   </Group>

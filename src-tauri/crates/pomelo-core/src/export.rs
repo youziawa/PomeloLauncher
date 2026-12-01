@@ -175,6 +175,7 @@ mod tests {
             window_height: None,
             fullscreen: false,
             auto_server: None,
+            auto_memory: None,
             version_isolated_layout: true,
         };
         let out_zip = root.join("out.mrpack");

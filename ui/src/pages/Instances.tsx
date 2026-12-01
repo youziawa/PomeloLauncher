@@ -1,7 +1,7 @@
 /* 实例页：多游戏目录 + 筛选排序列表 + 真实目录详情（模组/资源包/光影/存档/服务器/截图/日志/设置） */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store'
-import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, Modal, TagDot, PingChip, invalidateInstanceIcon } from '../ui'
+import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, Modal, TagDot, PingChip, MemoryAllocator, invalidateInstanceIcon } from '../ui'
 import {
   readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, backupSave,
   addGameServer, removeGameServer, probeGameServer, openInstanceSubdir, deleteInstance,
@@ -394,8 +394,18 @@ function Detail({ id }: { id: string }) {
           <div className="chips">
             <span className="chip outline num">{inst.mcVersion}</span>
             <LoaderChip loader={inst.loader} version={inst.loaderVersion} />
-            <span className="chip outline">{isolationLabel(inst.isolation)}</span>
-            <span className="chip">{inst.java}</span>
+            {(() => {
+              const eff = app.resolveInstanceDisplay(inst)
+              return (
+                <>
+                  <span className={`chip ${eff.usesGlobal ? 'primary' : 'outline'}`}>
+                    {eff.usesGlobal ? '不隔离 · 全局设置' : isolationLabel(inst.isolation)}
+                  </span>
+                  <span className="chip">{eff.javaLabel}</span>
+                  <span className="chip outline num">内存 {(eff.memoryMB / 1024).toFixed(1)} GiB</span>
+                </>
+              )
+            })()}
             {formatPlayTime(inst.playTimeSecs) && <span className="chip outline num">{formatPlayTime(inst.playTimeSecs)}</span>}
           </div>
         </div>
@@ -1098,69 +1108,109 @@ function InstSettings({ id }: { id: string }) {
         </div>
 
         <div className="field">
-          <label>内存分配：<span className="num">{inst.memoryMB / 1024} GB</span></label>
-          <input type="range" min={1024} max={16384} step={512} value={inst.memoryMB}
-            onChange={e => app.updateInstance(id, { memoryMB: Number(e.target.value) })} />
-        </div>
-
-        <div className="field">
-          <label>Java 运行时与垃圾回收器 (GC)</label>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            <Select ariaLabel="Java 运行时" width={300} value={inst.javaPath ?? ''} onChange={v => app.updateInstance(id, { javaPath: v })} options={javaOpts} />
-            <Select ariaLabel="GC 模式" width={170} value={inst.gc ?? 'g1'} onChange={v => app.updateInstance(id, { gc: v })} options={[
-              { value: 'g1', label: 'G1GC（均衡推荐）' },
-              { value: 'zgc', label: 'ZGC（低延迟）' },
-              { value: 'shenandoah', label: 'ShenandoahGC' },
-              { value: 'default', label: 'JVM 默认' },
-            ]} />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <label>版本隔离与设置作用域</label>
+            <span className={`chip ${inst.isolation === 'off' ? 'primary' : 'outline'}`}>
+              {inst.isolation === 'off' ? '使用全局游戏设置' : '使用独立实例设置'}
+            </span>
           </div>
-          <span className="hint">推荐：{recommendedJavaMajor(inst.mcVersion).rec} 及以上兼容版本；未安装时启动器会自动引导或匹配。</span>
-        </div>
-
-        <div className="field">
-          <label>自定义 JVM 参数</label>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <input className="input mono" style={{ flex: 1 }} placeholder="例如：-XX:+UseStringDeduplication -Dfml.ignoreInvalidMinecraftCertificates=true"
-              value={jvmArgs} onChange={e => setJvmArgs(e.target.value)} />
-            <button className="btn ghost sm" onClick={() => { app.updateInstance(id, { jvmArgs: jvmArgs.trim() }); app.toast('已保存 JVM 参数', 'success') }}>保存</button>
-          </div>
-        </div>
-
-        <div className="field">
-          <label>窗口尺寸与启动直连服务器</label>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input className="input num" style={{ width: 92 }} type="number" placeholder="宽 854" value={winW} onChange={e => setWinW(e.target.value)} />
-            <span className="muted">×</span>
-            <input className="input num" style={{ width: 92 }} type="number" placeholder="高 480" value={winH} onChange={e => setWinH(e.target.value)} />
-            <button className="btn ghost sm" onClick={() => {
-              app.updateInstance(id, { windowWidth: winW ? Number(winW) : 0, windowHeight: winH ? Number(winH) : 0 })
-              app.toast('已保存窗口分辨率', 'success')
-            }}>应用分辨率</button>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.88rem', marginLeft: 8 }}>
-              <Toggle checked={!!inst.fullscreen} onChange={v => app.updateInstance(id, { fullscreen: v })} label="全屏启动" />
-              <span>全屏启动</span>
-            </label>
-          </div>
-          <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-            <input className="input" style={{ flex: 1 }} placeholder="启动后自动直连服务器，如 mc.example.com:25565（留空不直连）"
-              value={autoServer} onChange={e => setAutoServer(e.target.value)} />
-            <button className="btn ghost sm" onClick={() => { app.updateInstance(id, { autoServer: autoServer.trim() }); app.toast('已保存直连服务器', 'success') }}>保存</button>
-          </div>
-        </div>
-
-        <div className="field">
-          <label>版本隔离</label>
-          <Select ariaLabel="版本隔离" width={220} value={inst.isolation} onChange={v => app.updateInstance(id, { isolation: v as 'off' | 'saves' | 'full' })} options={[
-            { value: 'full', label: '完全隔离' },
-            { value: 'saves', label: '只隔离存档' },
-            { value: 'off', label: '不隔离' },
+          <Select ariaLabel="版本隔离" width={260} value={inst.isolation} onChange={v => app.updateInstance(id, { isolation: v as 'off' | 'saves' | 'full' })} options={[
+            { value: 'full', label: '完全隔离（使用独立设置）' },
+            { value: 'saves', label: '只隔离存档（使用独立设置）' },
+            { value: 'off', label: '不隔离（使用全局游戏设置）' },
           ]} />
           <span className="hint">
-            {inst.isolation === 'off' && '模组、存档都放在公共 .minecraft。版本文件也在那里，所有实例共用。'}
-            {inst.isolation === 'saves' && '存档和日志按实例分开。模组、资源包、光影、配置仍用公共目录。'}
-            {inst.isolation === 'full' && '模组、存档、资源包、光影和配置独立隔离存放；libraries 与 assets 在公共 .minecraft 共享。'}
+            {inst.isolation === 'off' && '未开启版本隔离：模组/存档共用公共 .minecraft，启动参数、Java 与内存统一跟随「设置 → 启动」中的全局游戏设置。'}
+            {inst.isolation === 'saves' && '只隔离存档与日志；已开启独立版本设置，可为当前实例单独配置 Java、内存、JVM 参数与窗口分辨率。'}
+            {inst.isolation === 'full' && '完全隔离：模组、存档、资源包、光影和配置独立存放；已开启独立版本设置。'}
           </span>
         </div>
+
+        {inst.isolation === 'off' ? (() => {
+          const eff = app.resolveInstanceDisplay(inst)
+          return (
+            <div className="global-banner">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Icon name="globe" size={16} />当前实例正在沿用「全局游戏设置」
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" className="btn primary sm" onClick={app.openGlobalLaunchSettings}>修改全局游戏设置</button>
+                  <button type="button" className="btn soft sm" onClick={() => app.updateInstance(id, { isolation: 'full' })}>开启版本隔离（独立设置）</button>
+                </div>
+              </div>
+              <div className="chips">
+                <span className="chip outline">{eff.javaLabel}</span>
+                <span className="chip outline num">内存：{eff.autoMemory ? '自动推荐 ' : ''}{(eff.memoryMB / 1024).toFixed(2)} GiB ({eff.memoryMB} MiB)</span>
+                <span className="chip outline">GC：{eff.gc.toUpperCase()}</span>
+                <span className="chip outline num">窗口：{app.settings.fullscreen ? '全屏' : `${app.settings.windowWidth}×${app.settings.windowHeight}`}</span>
+              </div>
+            </div>
+          )
+        })() : (
+          <>
+            <div className="field">
+              <label>Java 内存分配（独立设置）</label>
+              <MemoryAllocator
+                auto={!!inst.autoMemory}
+                memoryMB={inst.memoryMB}
+                sysMemory={app.sysMemory}
+                onRefreshSys={app.refreshSysMemory}
+                loader={inst.loader}
+                modsCount={inst.modsCount}
+                onChange={patch => app.updateInstance(id, {
+                  ...(patch.auto !== undefined ? { autoMemory: patch.auto } : {}),
+                  ...(patch.memoryMB !== undefined ? { memoryMB: patch.memoryMB } : {}),
+                })}
+              />
+            </div>
+
+            <div className="field">
+              <label>Java 运行时与垃圾回收器 (GC)</label>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <Select ariaLabel="Java 运行时" width={300} value={inst.javaPath ?? ''} onChange={v => app.updateInstance(id, { javaPath: v })} options={javaOpts} />
+                <Select ariaLabel="GC 模式" width={170} value={inst.gc ?? 'g1'} onChange={v => app.updateInstance(id, { gc: v })} options={[
+                  { value: 'g1', label: 'G1GC（均衡推荐）' },
+                  { value: 'zgc', label: 'ZGC（低延迟）' },
+                  { value: 'shenandoah', label: 'ShenandoahGC' },
+                  { value: 'default', label: 'JVM 默认' },
+                ]} />
+              </div>
+              <span className="hint">推荐：{recommendedJavaMajor(inst.mcVersion).rec} 及以上兼容版本；未安装时启动器会自动引导或匹配。</span>
+            </div>
+
+            <div className="field">
+              <label>自定义 JVM 参数</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input className="input mono" style={{ flex: 1 }} placeholder="例如：-XX:+UseStringDeduplication -Dfml.ignoreInvalidMinecraftCertificates=true"
+                  value={jvmArgs} onChange={e => setJvmArgs(e.target.value)} />
+                <button className="btn ghost sm" onClick={() => { app.updateInstance(id, { jvmArgs: jvmArgs.trim() }); app.toast('已保存 JVM 参数', 'success') }}>保存</button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label>窗口尺寸与启动直连服务器</label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <input className="input num" style={{ width: 92 }} type="number" placeholder="宽 854" value={winW} onChange={e => setWinW(e.target.value)} />
+                <span className="muted">×</span>
+                <input className="input num" style={{ width: 92 }} type="number" placeholder="高 480" value={winH} onChange={e => setWinH(e.target.value)} />
+                <button className="btn ghost sm" onClick={() => {
+                  app.updateInstance(id, { windowWidth: winW ? Number(winW) : 0, windowHeight: winH ? Number(winH) : 0 })
+                  app.toast('已保存窗口分辨率', 'success')
+                }}>应用分辨率</button>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.88rem', marginLeft: 8 }}>
+                  <Toggle checked={!!inst.fullscreen} onChange={v => app.updateInstance(id, { fullscreen: v })} label="全屏启动" />
+                  <span>全屏启动</span>
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                <input className="input" style={{ flex: 1 }} placeholder="启动后自动直连服务器，如 mc.example.com:25565（留空不直连）"
+                  value={autoServer} onChange={e => setAutoServer(e.target.value)} />
+                <button className="btn ghost sm" onClick={() => { app.updateInstance(id, { autoServer: autoServer.trim() }); app.toast('已保存直连服务器', 'success') }}>保存</button>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       <div className="card pad settings-form" style={{ maxWidth: 680 }}>
