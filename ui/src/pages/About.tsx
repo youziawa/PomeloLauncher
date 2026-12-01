@@ -39,6 +39,7 @@ const CREDITS: CreditItem[] = [
     descKey: 'about.creditQlutDesc',
     badgeKey: 'about.creditQlutBadge',
     icon: 'palette',
+    url: 'https://blog.qutcraft.cn',
   },
 ]
 
