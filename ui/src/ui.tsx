@@ -66,6 +66,8 @@ const P: Record<string, React.ReactNode> = {
   eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" /></>,
   edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>,
   gamepad: <><path d="M6 9h12a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2L15 14H9l-1.8 2A3 3 0 0 1 2 14v-1a4 4 0 0 1 4-4Z" /><path d="M7 11.5v2M6 12.5h2M16 11.5v.2M18 13v.2" /></>,
+  heart: <path d="M12 20.5s-7.5-4.7-9.5-9.2C1.1 8 3 4.5 6.6 4.5c2.1 0 3.9 1.1 5.4 3 1.5-1.9 3.3-3 5.4-3C21 4.5 22.9 8 21.5 11.3c-2 4.5-9.5 9.2-9.5 9.2Z" />,
+  code: <><path d="m8 7-5 5 5 5" /><path d="m16 7 5 5-5 5" /><path d="m14 4-4 16" /></>,
 }
 
 export function Icon({ name, size, className }: { name: string; size?: number; className?: string }) {

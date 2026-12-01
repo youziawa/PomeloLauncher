@@ -30,7 +30,7 @@ import {
 } from './desktop'
 import { I18nKey, LocaleSetting, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from './i18n'
 
-export type Page = 'home' | 'instances' | 'resources' | 'downloads' | 'accounts' | 'settings'
+export type Page = 'home' | 'instances' | 'resources' | 'downloads' | 'accounts' | 'settings' | 'about'
 
 export type WallpaperMode = 'off' | 'builtin' | 'custom' | 'folder'
 

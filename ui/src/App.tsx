@@ -8,17 +8,19 @@ import Resources from './pages/Resources'
 import Downloads from './pages/Downloads'
 import Accounts, { AddAccountModal } from './pages/Accounts'
 import Settings from './pages/Settings'
+import About from './pages/About'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal } from './overlays'
 import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
 import builtinWallpaper from './assets/pomelo-garden.jpg'
 
-const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings'; icon: string }[] = [
+const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings' | 'nav.about'; icon: string }[] = [
   { key: 'home', labelKey: 'nav.home', icon: 'home' },
   { key: 'instances', labelKey: 'nav.instances', icon: 'grid' },
   { key: 'resources', labelKey: 'nav.resources', icon: 'package' },
   { key: 'downloads', labelKey: 'nav.downloads', icon: 'download' },
   { key: 'accounts', labelKey: 'nav.accounts', icon: 'user' },
   { key: 'settings', labelKey: 'nav.settings', icon: 'settings' },
+  { key: 'about', labelKey: 'nav.about', icon: 'info' },
 ]
 
 /* 壁纸：高精细像素柚园（与 Pomelo Garden 视觉体系统一） */
@@ -115,7 +117,7 @@ function Shell() {
 
   const pages: Record<Page, React.ReactNode> = {
     home: <Home />, instances: <Instances />, resources: <Resources />,
-    downloads: <Downloads />, accounts: <Accounts />, settings: <Settings />,
+    downloads: <Downloads />, accounts: <Accounts />, settings: <Settings />, about: <About />,
   }
 
   const wpMode = app.settings.wallpaperMode

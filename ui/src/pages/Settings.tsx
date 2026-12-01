@@ -2,18 +2,18 @@
 import React, { useEffect, useState } from 'react'
 import { useApp, fromAppConfig, WallpaperMode } from '../store'
 import builtinWallpaper from '../assets/pomelo-garden.jpg'
-import { Icon, Toggle, Logo, Select, MemoryAllocator } from '../ui'
+import { Icon, Toggle, Select, MemoryAllocator } from '../ui'
 import { ACCENTS, accentLabel } from '../types'
 import { LocaleSetting } from '../i18n'
 import {
-  getSystemInfo, listJava, rescanJava, openDataDir, openExternalUrl,
+  getSystemInfo, listJava, rescanJava, openDataDir,
   getCacheStats, clearCache, exportConfig, importConfig,
   SystemInfo, JavaInfo, CacheStats,
 } from '../desktop'
 
 const matchQ = (q: string, t: string, hint = '') => q === '' || (t + hint).toLowerCase().includes(q.toLowerCase())
 
-type CatId = 'look' | 'game' | 'launch' | 'env' | 'download' | 'privacy' | 'about'
+type CatId = 'look' | 'game' | 'launch' | 'env' | 'download' | 'privacy'
 
 function formatBytes(b: number) {
   if (b >= 1024 * 1024 * 1024) return `${(b / 1024 / 1024 / 1024).toFixed(2)} GB`
@@ -55,7 +55,6 @@ export default function Settings() {
     { id: 'env', label: t('set.catEnv'), icon: 'cpu', blurb: t('set.catEnvBlurb'), index: 'java 运行时 数据目录 扫描 缓存 清理 导出 导入 配置 cache backup' },
     { id: 'download', label: t('set.catDownload'), icon: 'download', blurb: t('set.catDownloadBlurb'), index: '下载源 bmclapi mojang 自定义镜像 并发 curseforge api key 代理 socks5 http proxy mirror' },
     { id: 'privacy', label: t('set.catPrivacy'), icon: 'shield', blurb: t('set.catPrivacyBlurb'), index: '使用情况统计 崩溃报告 脱敏 联网域名 透明 privacy telemetry redact' },
-    { id: 'about', label: t('set.catAbout'), icon: 'info', blurb: t('set.catAboutBlurb'), index: '关于 版本 更新 github 文档 企划书 pomelo about license' },
   ]
 
   const [q, setQ] = useState('')
@@ -585,21 +584,6 @@ export default function Settings() {
                     </section>
                   )}
                 </>
-              )}
-
-              {cat === 'about' && matchQ(q, t('set.catAbout'), 'PomeloLauncher GPL GPLv3 GitHub Docs Spec') && (
-                <div className="card about-box">
-                  <div className="logo-big"><Logo size={56} /></div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: '1.1rem' }}>PomeloLauncher <span className="muted small num">{sysInfo?.app_version ? `v${sysInfo.app_version}` : 'v0.1.0'}</span></div>
-                    <div className="muted small">{t('set.aboutSub')}</div>
-                    <div className="links">
-                      <button className="btn quiet sm" onClick={() => openExternalUrl('https://github.com/youziawa/PomeloLauncher').catch(e => app.toast(String(e), 'danger'))}><Icon name="external" size={13} />{t('set.aboutRepo')}</button>
-                      <button className="btn quiet sm" onClick={() => app.toast(t('set.aboutDocsToast'), 'info')}><Icon name="book" size={13} />{t('set.aboutDocs')}</button>
-                      <button className="btn quiet sm" onClick={() => app.toast(t('set.aboutSpecToast'), 'info')}><Icon name="file" size={13} />{t('set.aboutSpec')}</button>
-                    </div>
-                  </div>
-                </div>
               )}
             </div>
           )}
