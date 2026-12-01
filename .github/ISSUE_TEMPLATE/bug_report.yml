@@ -1,0 +1,32 @@
+name: Bug Report / 问题反馈
+description: 报告启动器崩溃、安装失败或界面异常 / Report a bug or crash
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 启动器版本 / Launcher Version
+      placeholder: "例如 v0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统 / Operating System
+      placeholder: "例如 Windows 11 23H2"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps to Reproduce
+      placeholder: 请简要描述遇到的问题及复现方式
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志 / Logs
+      description: 可附上游戏或启动器目录中的 logs/launcher.log 与 logs/latest.log（注意脱敏）
+      render: text

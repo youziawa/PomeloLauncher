@@ -1,3 +1,4 @@
+# Dependencies & build outputs
 node_modules/
 ui/node_modules/
 ui/dist/
@@ -7,12 +8,26 @@ src-tauri/target/
 src-tauri/app/target/
 src-tauri/app/target-*/
 src-tauri/app/gen/
+
+# Runtime & launcher data
 .minecraft/
 .m0-data/
 *.log
 *.part
 *.pdb
+
+# OS & editor files
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
+
+# AI collaboration & internal planning docs (kept locally only)
+AGENTS.md
+docs/AI-PROGRESS.md
+docs/DESIGN.md
+docs/项目企划书.md
+docs/archive/
+
+# Local automation scripts
+scripts/
