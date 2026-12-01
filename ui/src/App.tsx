@@ -10,6 +10,7 @@ import Accounts, { AddAccountModal } from './pages/Accounts'
 import Settings from './pages/Settings'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal } from './overlays'
 import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
+import builtinWallpaper from './assets/pomelo-garden.jpg'
 
 const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings'; icon: string }[] = [
   { key: 'home', labelKey: 'nav.home', icon: 'home' },
@@ -20,26 +21,8 @@ const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources'
   { key: 'settings', labelKey: 'nav.settings', icon: 'settings' },
 ]
 
-/* 壁纸：像素柚园（几何场景） */
-const WALLPAPER = 'data:image/svg+xml,' + encodeURIComponent(
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" shape-rendering="crispEdges">
-    <rect x="250" y="16" width="22" height="22" fill="#F2C14E"/>
-    <rect x="0" y="120" width="320" height="60" fill="#8FBF4D"/>
-    <rect x="0" y="138" width="140" height="42" fill="#6E9A38"/>
-    <rect x="200" y="146" width="120" height="34" fill="#6E9A38"/>
-    <rect x="60" y="86" width="10" height="36" fill="#8A6244"/>
-    <rect x="40" y="60" width="50" height="30" fill="#5F8F35"/>
-    <rect x="48" y="52" width="34" height="12" fill="#6FA23F"/>
-    <rect x="52" y="70" width="7" height="7" fill="#F2C14E"/>
-    <rect x="72" y="76" width="7" height="7" fill="#F2C14E"/>
-    <rect x="240" y="96" width="8" height="26" fill="#8A6244"/>
-    <rect x="226" y="76" width="36" height="22" fill="#5F8F35"/>
-    <rect x="234" y="84" width="6" height="6" fill="#F2C14E"/>
-    <rect x="250" y="88" width="6" height="6" fill="#F2C14E"/>
-    <rect x="150" y="150" width="26" height="14" fill="#8A6244"/>
-    <rect x="152" y="146" width="22" height="5" fill="#7BA23F"/>
-  </svg>`
-)
+/* 壁纸：高精细像素柚园（与 Pomelo Garden 视觉体系统一） */
+const WALLPAPER = builtinWallpaper
 
 function Shell() {
   const app = useApp()

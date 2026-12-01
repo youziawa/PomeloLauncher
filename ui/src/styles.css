@@ -206,8 +206,8 @@ a:hover { text-decoration: underline; }
   opacity: 0.16;
   transition: opacity 220ms var(--ease), filter 220ms var(--ease);
 }
-[data-theme="dark"] .wallpaper { opacity: 0.10; }
-[data-theme="dark"] .wallpaper.custom-wp::after {
+[data-theme="dark"] .wallpaper { opacity: 0.14; }
+[data-theme="dark"] .wallpaper::after {
   content: ""; position: absolute; inset: 0; background: rgba(16, 18, 12, 0.36); pointer-events: none;
 }
 .page-scroll { flex: 1; overflow-y: auto; padding: var(--page-pad); position: relative; }
@@ -717,8 +717,9 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .dl-kind.error { background: var(--danger-soft); color: var(--danger); }
 .progress.paused i { background: var(--warning); }
 .wp-preview {
-  width: 112px; height: 64px; border-radius: 9px; border: 1px solid var(--border);
+  width: 128px; height: 72px; border-radius: 10px; border: 1px solid var(--border);
   background: var(--surface-2) center / cover no-repeat; flex: none;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06);
 }
 
 /* ============================================================

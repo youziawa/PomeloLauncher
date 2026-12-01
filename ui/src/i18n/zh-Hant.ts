@@ -482,6 +482,8 @@ export const zhHant: Record<I18nKey, string> = {
   'set.wpModeHint': '支援像素柚園內建場景、本機自訂圖片或資料夾隨機切換',
   'set.wpOff': '關閉',
   'set.wpBuiltin': '像素柚園',
+  'set.wpBuiltinPreview': '內建場景預覽',
+  'set.wpBuiltinDesc': 'Pomelo Garden 清新像素果園插畫（16:9 高畫質適配）',
   'set.wpCustom': '本機圖片',
   'set.wpFolder': '資料夾隨機',
   'set.wpCustomAction': '自訂桌布圖片',

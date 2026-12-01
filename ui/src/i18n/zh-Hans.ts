@@ -497,6 +497,8 @@ export const zhHans = {
   'set.wpModeHint': '支持像素柚园内置场景、本地自定义图片或文件夹随机切换',
   'set.wpOff': '关闭',
   'set.wpBuiltin': '像素柚园',
+  'set.wpBuiltinPreview': '内置场景预览',
+  'set.wpBuiltinDesc': 'Pomelo Garden 清新像素果园插画（16:9 高清适配）',
   'set.wpCustom': '本地图片',
   'set.wpFolder': '文件夹随机',
   'set.wpCustomAction': '自定义壁纸图片',

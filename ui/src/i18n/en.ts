@@ -482,6 +482,8 @@ export const en: Record<I18nKey, string> = {
   'set.wpModeHint': 'Choose pixel Pomelo Garden, a local image, or random from folder',
   'set.wpOff': 'Off',
   'set.wpBuiltin': 'Pomelo Garden',
+  'set.wpBuiltinPreview': 'Built-in Scene Preview',
+  'set.wpBuiltinDesc': 'Pomelo Garden 16:9 pixel-art orchard illustration',
   'set.wpCustom': 'Custom Image',
   'set.wpFolder': 'Random Folder',
   'set.wpCustomAction': 'Custom Wallpaper Image',

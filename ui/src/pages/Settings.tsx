@@ -1,6 +1,7 @@
 /* 设置：左侧分类，右侧只显示当前一类。搜索会跳到有匹配项的分类。 */
 import React, { useEffect, useState } from 'react'
 import { useApp, fromAppConfig, WallpaperMode } from '../store'
+import builtinWallpaper from '../assets/pomelo-garden.jpg'
 import { Icon, Toggle, Logo, Select, MemoryAllocator } from '../ui'
 import { ACCENTS, accentLabel } from '../types'
 import { LocaleSetting } from '../i18n'
@@ -243,6 +244,12 @@ export default function Settings() {
                         ))}
                       </div>
                     } />
+
+                    {s.wallpaperMode === 'builtin' && (
+                      <Row q={q} t={t('set.wpBuiltinPreview')} hint={t('set.wpBuiltinDesc')} ctl={
+                        <div className="wp-preview" style={{ backgroundImage: `url("${builtinWallpaper}")` }} />
+                      } />
+                    )}
 
                     {s.wallpaperMode === 'custom' && (
                       <Row q={q} t={t('set.wpCustomAction')} hint={t('set.wpCustomHint')} ctl={

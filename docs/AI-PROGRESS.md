@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-12-01 18:31 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
+> 最后更新：2026-12-01 19:33 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -164,6 +164,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 | 2026-12-01 15:33 | Antigravity(Gemini 4 Carbon) | 将项目开源协议从 Apache-2.0 变更为 GPLv3（`GPL-3.0-only`）：`LICENSE` 替换为官方 GNU GPLv3（Version 3, 29 June 2007）全文；同步更新 `src-tauri/Cargo.toml`、`src-tauri/app/Cargo.toml`、`tauri.conf.json`、`ui/package.json`、`rules/crash/default.toml`、`README.md`、`AGENTS.md`、`docs/项目企划书.md` 与 `ui/src/i18n/{zh-Hans,zh-Hant,en}.ts` 关于页声明及搜索关键词 | `pnpm --dir ui typecheck` & `build` 0 错；`cargo test --workspace` 全过；全局 `Apache` 检索仅余第三方组件与历史日志；MSVC release `pomelo-launcher.exe`（19.9 MB，PE subsystem=2）重编通过并已清缓存 | — |
 | 2026-12-01 16:57 | Antigravity(Gemini 4 Carbon) | 修复模组/存档/截图删除确认弹窗失效及安装前置模组重复下载问题：`Instances.tsx` 将 `window.confirm` 全部替换为应用内受控 `<Modal>` 二次确认框；`content.rs` 提取 `provides` 并新增 `find_local_mod_match`（支持 `mod_id`/`provides`/规范化别名/去版本号文件名与 `.disabled` 检测）；`modrinth.rs` 新增 `lookup_hashes`（`/v2/version_files` 按 SHA-1 反查 `project_id`）；`curseforge.rs` 新增 `required_projects` 解析 `relationType==3` 必需前置；`main.rs` 升级 `list_mod_deps` 返回本地已安装/已禁用状态，并在 `install_slug`、`install_mod`（`skip_if_installed`）与 `install_curse_dep` 中跳过已安装前置或自动启用已禁用前置；`InstallModal` 与 `store.tsx` 实时展示前置状态并跳过重下 | `cargo test --workspace` 全过（含新单测 `detects_installed_and_disabled_dependency_mods`）；`pnpm --dir ui typecheck` & `build` 0 错；全局 `confirm(` 扫描 0 残留；MSVC release `pomelo-launcher.exe`（20.08 MB，PE subsystem=2）编译通过并已清缓存 | 可视化实机点删模组与安装含 Fabric API 等前置的模组验证 |
 | 2026-12-01 18:31 | Antigravity(Gemini 4 Carbon) | 根治 `1.21.1` 启动秒退失败并新增 HMCL/PCL 风格多阶段启动进度条：`pomelo-downloader` 新增 `is_valid_zip_archive`、流式 `Content-Length` 校验、无 `create(true)` 的安全 Range 续传、批内去重与 `maven.fabricmc.net`/`maven.minecraftforge.net` 镜像重写；`launch.rs` 修复 `BufRead::lines()` 遇中文 Windows GBK 报错整段丢弃致 `launcher.log` 0 字节缺陷（改用 `read_until` + `MultiByteToWideChar` 兜底解码并即时 flush）；`default.toml` 新增 `missing-main-or-library-class` 规则；`main.rs` 修复 `launch_instance`/`verify_instance`/`export_launch_script` 硬编码官方清单问题、增强 `verify_instance` SHA-1/ZIP 深度校验、为 `launch_instance` 加入 6 阶段 `launch-progress` 事件、启动前坏库自动重下修复、`cancel_launch` 及 `visibility=hide/reopen` 任务栏最小化防失联；前端 `store.tsx`/`Home.tsx`/`Instances.tsx` 实现 0ms 即时启动面板（进度条、6 阶段步骤、实时日志预览、取消与「修复并重试」横幅、无账户直接弹登录框）与三语 i18n | `pnpm --dir ui typecheck` & `build` 0 错；`cargo test --offline --workspace` 全过（含 `corrupt_jar_without_sha1_is_rejected_by_zip_check` 与 `decodes_utf8_and_non_utf8_gbk_lines_without_dropping`）；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 用户联网双击启动 `1.21.1` 将自动校验并补全损坏的 `fabric-loader-0.20.1.jar` |
+| 2026-12-01 19:33 | Antigravity(Gemini 4 Carbon) | 重制内置「像素柚园」壁纸为高精细 16:9 HD 像素画插画并完善设置预览：通过 `image-generator` 生成符合 `DESIGN.md` 配色（淡青天色+梯田+柚子树+苔藓石板+木长椅与竹篮+石灯笼）的像素全景图并优化为 `ui/src/assets/pomelo-garden.jpg`（1920×1080，393.8 KB）；替换 `App.tsx` 简陋 SVG 内联图形；`styles.css` 统一深色模式 `.wallpaper::after` 压暗遮罩与 `.wp-preview` 缩略图样式；`Settings.tsx` 与三语字典新增「像素柚园」内置场景预览行 | 图像目视验收无文字/瑕疵、`pnpm --dir ui typecheck` & `build` 0 错、MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | — |
 
 ## 7. 归档
 
