@@ -589,7 +589,7 @@ export const en: Record<I18nKey, string> = {
   'set.domCf': 'CurseForge search & file downloads',
   'set.domMs': 'Microsoft OAuth2 sign-in & token refresh',
   'set.domMc': 'Minecraft profile verification & skin textures',
-  'set.aboutSub': 'PomeloLauncher · Apache-2.0 Clean-Room Implementation',
+  'set.aboutSub': 'PomeloLauncher · Licensed under GPLv3',
   'set.aboutRepo': 'GitHub Repo',
   'set.aboutDocs': 'Docs',
   'set.aboutDocsToast': 'Documentation is located in docs/',

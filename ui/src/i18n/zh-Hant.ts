@@ -589,7 +589,7 @@ export const zhHant: Record<I18nKey, string> = {
   'set.domCf': 'CurseForge 資源搜尋與檔案取得',
   'set.domMs': 'Microsoft OAuth2 登入與重新整理',
   'set.domMc': '正版檔案驗證與皮膚下載',
-  'set.aboutSub': '柚子啟動器 · Apache-2.0 潔淨室實作',
+  'set.aboutSub': '柚子啟動器 · GPLv3 開源實作',
   'set.aboutRepo': 'GitHub 儲存庫',
   'set.aboutDocs': '文件',
   'set.aboutDocsToast': '文件位於儲存庫 docs/ 目錄',

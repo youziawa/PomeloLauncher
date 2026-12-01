@@ -606,7 +606,7 @@ export const zhHans = {
   'set.domCf': 'CurseForge 资源搜索与文件获取',
   'set.domMs': 'Microsoft OAuth2 登录与刷新',
   'set.domMc': '正版档案验证与皮肤下载',
-  'set.aboutSub': '柚子启动器 · Apache-2.0 洁净室实现',
+  'set.aboutSub': '柚子启动器 · GPLv3 开源实现',
   'set.aboutRepo': 'GitHub 仓库',
   'set.aboutDocs': '文档',
   'set.aboutDocsToast': '文档位于仓库 docs/ 目录',

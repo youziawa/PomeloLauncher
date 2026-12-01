@@ -2,7 +2,7 @@
 name = "pomelo-launcher"
 version = "0.1.0"
 edition = "2021"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "PomeloLauncher 桌面外壳（Tauri 2，Windows 需 MSVC 工具链）"
 
 [build-dependencies]

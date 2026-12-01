@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-12-01 15:10 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
+> 最后更新：2026-12-01 15:33 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -81,7 +81,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 5. **Java 匹配**优先版本 JSON `javaVersion.majorVersion`；启发式仅兜底（26.x→25）。
 6. **库去重 key 含 classifier**；natives 变体按架构后缀过滤（-arm64/-x86），否则原版主体 jar 被覆盖（曾致 jtracy NoClassDefFoundError）。
 7. **UIA 自动化**：用户全屏应用时真实鼠标/键盘被系统拒绝（WCU_USER_FULLSCREEN），改用 element Invoke；模型若不支持图像，用 UIA 几何/文本验证而非截图。
-8. **许可_clean-room**：Apache-2.0；禁止复制 HMCL/SJMCL(GPL)/PCL(自定义)/BakaXL(闭源) 代码；只借鉴思想与公开协议。
+8. **许可_clean-room**：GPL-3.0-only（GPLv3）；禁止复制闭源/自定义许可（PCL/BakaXL）或带 §7 附加改名限制条款（HMCL/SJMCL）的启动器代码；只借鉴思想与公开协议。
 9. **设计权威**：UI 改动遵循企划书 §6 / DESIGN.md（Pomelo Garden）；桌面模式不得 reintroduce 内层假窗口边框（.desktop-mode）。
 10. 本机 Java：8/17/21/24/25 均在；gh 已登录 youziawa；WebView2 已装。
 11. **编译缓存已清（2026-11-26）**：`src-tauri/target/debug`、`src-tauri/app/target/debug` 与两处 `release/build` 已删除。保留 `pomelo.exe`、`pomelo-launcher.exe`、`WebView2Loader.dll`（dll 必须留在 exe 旁）。下次 `cargo build` / `cargo test` 会全量重编。`.m0-data` 两个实测实例未动。
@@ -159,6 +159,8 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 | 2026-12-01 10:42 | Antigravity(Gemini 4 Carbon) | 优化游戏目录导入与版本列表加载性能：`content::count_mods` O(1) 目录项计数（列表页不再全量解压模组 `.jar`）+ `list_mods` mtime/size 进程缓存与并发解析；`folders::adopt_versions` 轻量反序列化 `LightVersionJson` + `std::thread::scope` 8 线程并发认领；`folder_instance_count` 零 JSON 解析目录计数；`list_instances` 按共享目录去重计数并移除热路径 `ensure_layout` 建目录写操作；目录管理命令全面异步化 `spawn_blocking`；前端消除重复请求 `listGameFolders` 并增加加载中提示 | `cargo test --workspace` 61 项全过（含 50 版本+100 模组并发单测 `adopts_many_versions_and_counts_mods_quickly`，`pomelo-core` 48 项共 0.24s）；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe`（19.55 MB，PE subsystem=2）并已清缓存 | 可直接导入大型 `.minecraft` 实机体验加载速度 |
 | 2026-12-01 11:29 | Antigravity(Gemini 4 Carbon) | 实现 HMCL 模式全局/独立游戏设置联动与 HMCL+SJMCL 风格 Java 内存分配：`config.rs` 扩展全局 Java/JVM参数/分辨率/直连服务器/自动内存开关，实现 `query_system_memory`（Win32 `GlobalMemoryStatusEx` / Linux `/proc/meminfo`）、启发式 `recommend_memory_mb` 与 `resolve_effective_instance`（未隔离 `off` 自动沿用全局配置，隔离模式使用独立 `pomelo.json`）；`main.rs` 暴露 `get_system_memory` 并统一在 `launch_instance` 与 `export_launch_script` 走有效设置解析；前端新增 `<MemoryAllocator />` 三段式物理内存占用条（系统已用/游戏分配/剩余可用 + 超限预警 + 自动/手动切换 + GiB/MiB 双单位精确输入与快捷预设），并在 `Settings.tsx` 与 `Instances.tsx` 完成未隔离全局提示与一键跳转 | `cargo test --workspace` 62 项全过（含 `resolves_global_when_unisolated_and_independent_when_isolated`，core 49+core_tests 10+downloader 3）；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 可视化实机查看内存条与未隔离/隔离设置切换 |
 | 2026-12-01 15:10 | Antigravity(Gemini 4 Carbon) | 完成设置页「全局游戏设置」独立分栏、全量 i18n（简体中文/繁體中文/English/跟随系统）、自定义背景壁纸系统与下载单任务暂停/恢复/取消：`config.rs` 新增 `language`/`wallpaper_mode`（`off`/`builtin`/`custom`/`folder`）/`wallpaper_opacity`/`wallpaper_blur`/`wallpaper_folder` 及本地壁纸魔数校验读写与随机文件夹选取；`pomelo-downloader` 新增基于 `tokio::sync::watch` 的 `DownloadControl`（无竞态暂停/Flush/长暂停 Range 重连续传/毫秒级中断取消清理 `.part` 与分片）并透传单文件字节进度；`main.rs` 建立 `AppState.tasks` 任务控制表、暴露 `pause/resume/cancel_download_task` 与 `pick/pick_folder/read/clear_wallpaper` 并在安装/换加载器/模组/整合包/修复全链路透传 `task_id`（取消 forge/neoforge 官方安装器同步 kill Java 子进程）；前端新增 `ui/src/i18n/` 三语全量词典，设置页拆分独立「全局游戏设置」分栏并在「外观」加入壁纸预览/模糊度/不透明度/深色压暗与语言切换，下载页补齐单任务暂停/继续/取消/重试/移除与统计 | `cargo test --workspace` 65 项全过（含 `legacy_wallpaper_upgrades_and_custom_wallpaper_roundtrips`、`pause_and_resume_completes_download_and_verifies_sha1`、`cancel_aborts_inflight_download_and_removes_part`，core 50+core_tests 10+downloader 5）；`pnpm --dir ui typecheck` & `build` 0 错；TSX 中文遗留扫描 0 未国际化工件；MSVC release `pomelo-launcher.exe`（19.9 MB，PE subsystem=2）编译通过并已清缓存 | 可视化实机体验切换语言、自定义壁纸模糊度与暂停/恢复大型版本安装 |
+
+| 2026-12-01 15:33 | Antigravity(Gemini 4 Carbon) | 将项目开源协议从 Apache-2.0 变更为 GPLv3（`GPL-3.0-only`）：`LICENSE` 替换为官方 GNU GPLv3（Version 3, 29 June 2007）全文；同步更新 `src-tauri/Cargo.toml`、`src-tauri/app/Cargo.toml`、`tauri.conf.json`、`ui/package.json`、`rules/crash/default.toml`、`README.md`、`AGENTS.md`、`docs/项目企划书.md` 与 `ui/src/i18n/{zh-Hans,zh-Hant,en}.ts` 关于页声明及搜索关键词 | `pnpm --dir ui typecheck` & `build` 0 错；`cargo test --workspace` 全过；全局 `Apache` 检索仅余第三方组件与历史日志；MSVC release `pomelo-launcher.exe`（19.9 MB，PE subsystem=2）重编通过并已清缓存 | — |
 
 ## 7. 归档
 

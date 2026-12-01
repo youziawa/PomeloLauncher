@@ -1,4 +1,4 @@
-# PomeloLauncher 内置崩溃诊断规则库（Apache-2.0，支持社区扩展）
+# PomeloLauncher 内置崩溃诊断规则库（GPL-3.0，支持社区扩展）
 # 运行时同时读取 <data_root>/rules/crash/*.toml 合并规则。
 
 [[rules]]

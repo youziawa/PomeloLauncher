@@ -1,6 +1,6 @@
 # PomeloLauncher（柚子启动器）
 
-> 功能全面、体积轻盈、清新易用的跨平台 Minecraft 桌面启动器 · **Apache-2.0**
+> 功能全面、体积轻盈、清新易用的跨平台 Minecraft 桌面启动器 · **GPLv3**
 
 ## 仓库目录结构
 
@@ -19,7 +19,7 @@ PomeloLauncher/
 │   └── app/                    # Tauri 2 桌面应用外壳（MSVC 单文件发布）
 ├── ui/                         # 桌面端 WebView2 前端源码（React 18 + TypeScript + Vite）
 ├── AGENTS.md                   # 仓库级 AI 协作与工程强制约定
-└── LICENSE                     # Apache-2.0 许可证
+└── LICENSE                     # GPL-3.0 (GPLv3) 许可证
 ```
 
 ## 构建与运行
@@ -65,4 +65,4 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 
 ## 许可
 
-本项目基于 [Apache-2.0](LICENSE) 开源（Clean-room 独立实现）。第三方服务与公开协议说明见企划书 §9。
+本项目基于 [GNU GPLv3 (GPL-3.0-only)](LICENSE) 开源（Clean-room 独立实现）。第三方服务与公开协议说明见企划书 §9。

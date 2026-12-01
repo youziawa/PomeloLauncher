@@ -15,7 +15,7 @@
 
 ## 1. 工程约定
 
-- 许可 Apache-2.0；**clean-room**：禁止复制 GPL/自定义/闭源启动器代码（HMCL/SJMCL/PCL/BakaXL），只借鉴思想与公开协议。
+- 许可 **GPL-3.0-only（GPLv3）**；**clean-room**：禁止复制闭源/自定义许可（PCL/BakaXL）或带 §7 附加改名限制条款的启动器代码（HMCL/SJMCL），只借鉴思想与公开协议。
 - UI 遵循企划书 §6 / [docs/DESIGN.md](docs/DESIGN.md)（Pomelo Garden）；桌面窗口直接铺满，禁止内层假窗口边框。
 - **仅维护真实桌面端**：前端工程收敛在 `ui/`，全部走 `ui/src/desktop.ts` Tauri IPC，**禁止引入浏览器假启动器 / mock 演示分支或未落盘占位数据**。
 - Rust 核心逻辑放 `pomelo-core`（无 UI 依赖），壳层 `src-tauri/app` 只做薄封装；新增命令同步 `ui/src/desktop.ts` 类型。

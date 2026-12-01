@@ -580,7 +580,7 @@ export default function Settings() {
                 </>
               )}
 
-              {cat === 'about' && matchQ(q, t('set.catAbout'), 'PomeloLauncher Apache GitHub Docs Spec') && (
+              {cat === 'about' && matchQ(q, t('set.catAbout'), 'PomeloLauncher GPL GPLv3 GitHub Docs Spec') && (
                 <div className="card about-box">
                   <div className="logo-big"><Logo size={56} /></div>
                   <div style={{ flex: 1, minWidth: 0 }}>
