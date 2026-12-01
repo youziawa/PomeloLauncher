@@ -7,7 +7,8 @@ import {
 import {
   listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
-  installMod as installDesktopMod, installCurseFile, installCurseDep, importMrpack, setNetConfig,
+  installMod as installDesktopMod, installCurseFile, installCurseDep, importMrpack,
+  installOnlineModpack as installDesktopOnlineModpack, setNetConfig,
   loadConfig, saveConfig, getSystemMemory, AppConfig, SystemMemoryStats,
   readLog as readDesktopLog, exportHelpPack, diagnoseCrash,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame, cancelLaunch as cancelDesktopLaunch,
@@ -228,8 +229,8 @@ interface Ctx {
   openGlobalLaunchSettings: () => void
   toasts: Toast[]; toast: (text: string, kind?: Toast['kind']) => void
   modal: ModalState; openModal: (m: ModalState) => void; closeModal: () => void
-  installedIds: string[]
   installResource: (res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => void
+  installOnlineModpack: (res: ResourceItem, instanceName: string, versionId?: string) => void
   createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => void
   importPack: () => void
   installGame: (id: string) => void
@@ -323,7 +324,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [configLoaded, setConfigLoaded] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [modal, setModal] = useState<ModalState>(null)
-  const [installedIds, setInstalledIds] = useState<string[]>([])
   const [downloads, setDownloads] = useState<DownloadTask[]>([])
   const [liveLogs, setLiveLogs] = useState<Record<string, string[]>>({})
   const [dLaunch, setDLaunch] = useState<{ instanceId: string | null; pid: number | null; startedAt: number }>({
@@ -811,7 +811,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toast(res.category === 'modpack' ? translate('toast.packUseImport') : translate('toast.worldUnsupported'), 'warning')
       return
     }
-    const taskId = `real-mod-${res.id}-${target.id}`
+    const taskId = `real-mod-${res.id}-${target.id}-${Date.now()}`
     const fromCurse = res.source === 'curseforge'
     const startJob = () => {
       taskStatusRef.current[taskId] = 'downloading'
@@ -851,7 +851,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               ? await installDesktopMod(target.id, res.slug, res.category, versionId, taskId)
               : await Promise.reject(new Error('No download source'))
           setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, speedMBs: 0, status: 'done', name: `${fname} → ${target.name}` } : t))
-          setInstalledIds(ids => [...ids, res.id])
           toast(translate('toast.modInstalled', { inst: target.name, file: fname }), 'success')
         } catch (e) {
           if (isCancelErr(e, taskId)) {
@@ -868,6 +867,66 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     retryMapRef.current.set(taskId, startJob)
     startJob()
   }, [instances, currentId, settings.curseforgeKey, toast, attachTaskProgress])
+
+  const installOnlineModpack = useCallback((res: ResourceItem, instanceName: string, versionId?: string) => {
+    const cleanName = instanceName.trim() || (res.zhName || res.name)
+    const fromCurse = res.source === 'curseforge'
+    const taskId = `real-pack-online-${res.id}-${Date.now()}`
+    setModal(null)
+    setPage('downloads')
+    toast(translate('toast.installingOnlinePack', { name: cleanName }), 'info')
+
+    const runPack = () => {
+      taskStatusRef.current[taskId] = 'downloading'
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: `${cleanName}（${res.name}）`,
+          kind: 'pack',
+          sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
+          source: fromCurse ? 'CurseForge' : 'Modrinth',
+          instanceName: cleanName,
+          canControl: true, canRetry: true,
+        },
+        ...ts.filter(t => t.id !== taskId),
+      ])
+      ;(async () => {
+        let off: (() => void) | undefined
+        try {
+          off = await attachTaskProgress(taskId, msg => `${cleanName}（${msg}）`)
+          const result = await installDesktopOnlineModpack({
+            source: fromCurse ? 'curseforge' : 'modrinth',
+            instanceName: cleanName,
+            slug: res.slug,
+            versionId: fromCurse ? undefined : versionId,
+            curseModId: res.curseId,
+            curseFileId: fromCurse && versionId ? Number(versionId) : undefined,
+            iconUrl: res.iconUrl,
+            apiKey: settings.curseforgeKey,
+            taskId,
+          })
+          const list = await listDesktopInstances()
+          const mapped = list.map(mapDesktopInstance)
+          setInstances(mapped)
+          if (result.instance_id) setCurrentId(result.instance_id)
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, speedMBs: 0, status: 'done', name: result.summary } : t))
+          toast(translate('toast.installedOnlinePack', { res: result.summary }), 'success')
+        } catch (e) {
+          if (isCancelErr(e, taskId)) {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+            toast(translate('toast.importCancelled'), 'info')
+          } else {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+            toast(translate('toast.installFailed', { err: String(e) }), 'danger')
+          }
+        } finally {
+          off?.()
+        }
+      })()
+    }
+    retryMapRef.current.set(taskId, runPack)
+    runPack()
+  }, [settings.curseforgeKey, toast, attachTaskProgress])
 
   const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => {
     const backendLoader = loader.toLowerCase()
@@ -1115,7 +1174,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     openGlobalLaunchSettings: () => { setSettingsCatRequest('game'); setPage('settings'); setDetailId(null) },
     toasts, toast,
     modal, openModal: setModal, closeModal: () => setModal(null),
-    installedIds, installResource, createInstance, importPack, installGame,
+    installResource, installOnlineModpack, createInstance, importPack, installGame,
     changeLoader: async (id, loader, loaderVersion, withApi) => {
       const inst = instances.find(i => i.id === id)
       const name = inst?.name ?? id

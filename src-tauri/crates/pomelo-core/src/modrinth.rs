@@ -161,13 +161,82 @@ pub struct ModrinthHit {
     pub downloads: i64,
     pub icon_url: String,
     pub project_type: String,
+    pub versions: Vec<String>,
+    pub categories: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModrinthSearchParams<'a> {
+    pub query: &'a str,
+    pub project_type: Option<&'a str>,
+    pub game_version: Option<&'a str>,
+    pub loader: Option<&'a str>,
+    pub category_tag: Option<&'a str>,
+    pub sort: Option<&'a str>,
+}
+
+pub fn map_sort_index(sort: Option<&str>) -> &'static str {
+    match sort.map(str::trim).unwrap_or("") {
+        "downloads" => "downloads",
+        "popularity" | "follows" => "follows",
+        "updated" => "updated",
+        "newest" => "newest",
+        _ => "relevance",
+    }
+}
+
+pub fn build_search_facets(
+    project_type: Option<&str>,
+    game_version: Option<&str>,
+    loader: Option<&str>,
+    category_tag: Option<&str>,
+) -> Option<String> {
+    let mut facets: Vec<Vec<String>> = Vec::new();
+    if let Some(kind) = project_type.map(str::trim).filter(|s| !s.is_empty()) {
+        facets.push(vec![format!("project_type:{kind}")]);
+    }
+    if let Some(gv) = game_version.map(str::trim).filter(|s| !s.is_empty()) {
+        facets.push(vec![format!("versions:{gv}")]);
+    }
+    if let Some(l) = loader
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("vanilla") && !s.eq_ignore_ascii_case("all"))
+    {
+        facets.push(vec![format!("categories:{}", l.to_ascii_lowercase())]);
+    }
+    if let Some(tag) = category_tag.map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) {
+        facets.push(vec![format!("categories:{}", tag.to_ascii_lowercase())]);
+    }
+    if facets.is_empty() {
+        None
+    } else {
+        serde_json::to_string(&facets).ok()
+    }
 }
 
 /// 站内搜索。`project_type` 为空则不限类型。
 pub async fn search_projects(query: &str, project_type: Option<&str>) -> Result<Vec<ModrinthHit>> {
-    let mut req = client()?.get(format!("{MODRINTH_API}/search")).query(&[("limit", "24"), ("query", query.trim())]);
-    if let Some(kind) = project_type.map(str::trim).filter(|s| !s.is_empty()) {
-        req = req.query(&[("facets", format!("[[\"project_type:{kind}\"]]"))]);
+    search_projects_filtered(&ModrinthSearchParams {
+        query,
+        project_type,
+        ..Default::default()
+    })
+    .await
+}
+
+/// 带版本、加载器、分类标签与排序的 Modrinth 搜索。
+pub async fn search_projects_filtered(params: &ModrinthSearchParams<'_>) -> Result<Vec<ModrinthHit>> {
+    let index = map_sort_index(params.sort);
+    let mut req = client()?
+        .get(format!("{MODRINTH_API}/search"))
+        .query(&[("limit", "24"), ("query", params.query.trim()), ("index", index)]);
+    if let Some(facets) = build_search_facets(
+        params.project_type,
+        params.game_version,
+        params.loader,
+        params.category_tag,
+    ) {
+        req = req.query(&[("facets", facets)]);
     }
     let resp = req.send().await?.error_for_status()?;
     let body: SearchBody = resp.json().await?;
@@ -189,6 +258,10 @@ struct SearchHit {
     icon_url: String,
     #[serde(default)]
     project_type: String,
+    #[serde(default)]
+    versions: Vec<String>,
+    #[serde(default)]
+    categories: Vec<String>,
 }
 
 impl From<SearchHit> for ModrinthHit {
@@ -200,6 +273,8 @@ impl From<SearchHit> for ModrinthHit {
             downloads: h.downloads,
             icon_url: h.icon_url,
             project_type: h.project_type,
+            versions: h.versions,
+            categories: h.categories,
         }
     }
 }
@@ -249,4 +324,34 @@ pub async fn lookup_hashes(hashes: &[String]) -> Result<HashMap<String, Modrinth
         .await?
         .error_for_status()?;
     Ok(resp.json().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_multidimensional_search_facets() {
+        let facets = build_search_facets(
+            Some("mod"),
+            Some("1.21.1"),
+            Some("Fabric"),
+            Some("optimization"),
+        )
+        .unwrap();
+        assert_eq!(
+            facets,
+            r#"[["project_type:mod"],["versions:1.21.1"],["categories:fabric"],["categories:optimization"]]"#
+        );
+        assert!(build_search_facets(None, None, Some("Vanilla"), Some("all")).is_none());
+    }
+
+    #[test]
+    fn maps_sort_indices() {
+        assert_eq!(map_sort_index(Some("downloads")), "downloads");
+        assert_eq!(map_sort_index(Some("popularity")), "follows");
+        assert_eq!(map_sort_index(Some("updated")), "updated");
+        assert_eq!(map_sort_index(Some("relevance")), "relevance");
+        assert_eq!(map_sort_index(None), "relevance");
+    }
 }

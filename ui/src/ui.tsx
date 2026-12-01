@@ -402,6 +402,160 @@ export function Select({ value, onChange, options, ariaLabel, width, disabled }:
   )
 }
 
+export interface DropdownMenuItem {
+  key: string
+  label: string
+  icon?: string
+  danger?: boolean
+}
+
+export function DropdownMenu({
+  label,
+  icon,
+  items,
+  onSelect,
+  align = 'right',
+  minWidth = 176,
+  buttonClassName = 'btn ghost',
+  ariaLabel,
+}: {
+  label: React.ReactNode
+  icon?: string
+  items: DropdownMenuItem[]
+  onSelect: (key: string) => void
+  align?: 'left' | 'right'
+  minWidth?: number
+  buttonClassName?: string
+  ariaLabel?: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [hi, setHi] = useState(0)
+  const [pos, setPos] = useState<{ left: number; top: number; bottom: number; width: number; maxH: number; up: boolean } | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+
+  const close = useCallback(() => setOpen(false), [])
+  const measure = useCallback(() => {
+    const btn = btnRef.current
+    if (!btn) return
+    const r = btn.getBoundingClientRect()
+    const gap = 6
+    const menuW = Math.max(minWidth, r.width)
+    const spaceBelow = window.innerHeight - r.bottom - gap - 8
+    const spaceAbove = r.top - gap - 8
+    const up = spaceBelow < 220 && spaceAbove > spaceBelow
+    const rawLeft = align === 'right' ? r.right - menuW : r.left
+    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - menuW - 8))
+    setPos({
+      left,
+      top: r.bottom + gap,
+      bottom: window.innerHeight - r.top + gap,
+      width: menuW,
+      maxH: Math.max(140, Math.min(340, up ? spaceAbove : spaceBelow)),
+      up,
+    })
+  }, [align, minWidth])
+
+  useEffect(() => {
+    if (!open) return
+    const onDoc = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (btnRef.current?.contains(target) || listRef.current?.contains(target)) return
+      close()
+    }
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close() }
+    const onMove = () => measure()
+    document.addEventListener('mousedown', onDoc)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onMove)
+    window.addEventListener('scroll', onMove, true)
+    return () => {
+      document.removeEventListener('mousedown', onDoc)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onMove)
+      window.removeEventListener('scroll', onMove, true)
+    }
+  }, [open, measure, close])
+
+  const toggle = () => {
+    if (open) { close(); return }
+    measure()
+    setHi(0)
+    setOpen(true)
+  }
+
+  const onBtnKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      if (!open) { toggle(); return }
+      setHi(h => Math.min(items.length - 1, Math.max(0, h + (e.key === 'ArrowDown' ? 1 : -1))))
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      if (open && items[hi]) {
+        const picked = items[hi].key
+        close()
+        onSelect(picked)
+      } else {
+        toggle()
+      }
+    }
+  }
+
+  const menu = open && pos && createPortal(
+    <ul
+      ref={listRef}
+      className="psel-list pmenu-list"
+      role="menu"
+      aria-label={ariaLabel}
+      style={{
+        position: 'fixed',
+        left: pos.left,
+        width: pos.width,
+        maxHeight: pos.maxH,
+        zIndex: 1200,
+        ...(pos.up ? { bottom: pos.bottom } : { top: pos.top }),
+      }}
+    >
+      {items.map((item, i) => (
+        <li
+          key={item.key}
+          role="menuitem"
+          className={`${i === hi ? 'hi' : ''}${item.danger ? ' danger' : ''}`}
+          onMouseEnter={() => setHi(i)}
+          onMouseDown={e => e.preventDefault()}
+          onClick={() => { close(); onSelect(item.key) }}
+        >
+          <span className="pmenu-item-left">
+            {item.icon && <Icon name={item.icon} size={14} />}
+            <span>{item.label}</span>
+          </span>
+        </li>
+      ))}
+    </ul>,
+    document.body,
+  )
+
+  return (
+    <div className="psel">
+      <button
+        ref={btnRef}
+        type="button"
+        className={`${buttonClassName} pmenu-trigger`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={ariaLabel}
+        onClick={toggle}
+        onKeyDown={onBtnKey}
+      >
+        {icon && <Icon name={icon} />}
+        <span>{label}</span>
+        <Icon name="chevron-down" size={14} className="pmenu-chevron" />
+      </button>
+      {menu}
+    </div>
+  )
+}
+
 export function LoaderChip({ loader, version }: { loader: string; version?: string }) {
   if (loader === 'Vanilla') return <span className="chip outline">{t('common.vanilla')}</span>
   return <span className="chip primary">{loader}{version ? ` ${version}` : ''}</span>

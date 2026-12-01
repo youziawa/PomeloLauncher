@@ -1488,12 +1488,13 @@ async fn install_mod(
     let version = if let Some(id) = version_id.filter(|s| !s.trim().is_empty()) {
         pomelo_core::modrinth::version_by_id(id.trim()).await.map_err(|e| e.to_string())?
     } else {
+        let gv_filter = if category == "mod" { Some(inst.mc_version.as_str()) } else { None };
         let loader_filter = if category == "mod" && inst.loader != "vanilla" {
             Some(inst.loader.as_str())
         } else {
             None
         };
-        pomelo_core::modrinth::latest_version(&slug, Some(&inst.mc_version), loader_filter)
+        pomelo_core::modrinth::latest_version(&slug, gv_filter, loader_filter)
             .await
             .map_err(|e| e.to_string())?
     };
@@ -1667,22 +1668,77 @@ struct CurseHit {
     downloads: i64,
     icon_url: String,
     category: String,
+    game_versions: Vec<String>,
+    loaders: Vec<String>,
+}
+
+fn format_modrinth_loaders(categories: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (raw, label) in [
+        ("fabric", "Fabric"),
+        ("forge", "Forge"),
+        ("neoforge", "NeoForge"),
+        ("quilt", "Quilt"),
+    ] {
+        if categories.iter().any(|c| c.eq_ignore_ascii_case(raw)) {
+            out.push(label.to_string());
+        }
+    }
+    out
+}
+
+fn recent_release_versions(versions: &[String]) -> Vec<String> {
+    let mut releases: Vec<String> = versions
+        .iter()
+        .filter(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()) && !v.contains('-'))
+        .cloned()
+        .collect();
+    if releases.is_empty() {
+        releases = versions.iter().cloned().collect();
+    }
+    releases.reverse();
+    releases.truncate(4);
+    releases
 }
 
 #[tauri::command]
-async fn search_modrinth(query: String, category: String) -> Result<Vec<CurseHit>, String> {
+async fn search_modrinth(
+    query: String,
+    category: String,
+    game_version: Option<String>,
+    loader: Option<String>,
+    tag: Option<String>,
+    sort: Option<String>,
+) -> Result<Vec<CurseHit>, String> {
+    if category == "world" {
+        return Ok(Vec::new());
+    }
     let kind = match category.as_str() {
         "mod" | "resourcepack" | "shader" | "modpack" => Some(category.as_str()),
         _ => None,
     };
+    let loader_filter = if matches!(category.as_str(), "" | "all" | "mod" | "modpack") {
+        loader.as_deref()
+    } else {
+        None
+    };
     let translated = pomelo_core::i18n_mods::translate_query(&query);
-    let list = pomelo_core::modrinth::search_projects(&translated, kind)
-        .await
-        .map_err(|e| e.to_string())?;
+    let list = pomelo_core::modrinth::search_projects_filtered(&pomelo_core::modrinth::ModrinthSearchParams {
+        query: &translated,
+        project_type: kind,
+        game_version: game_version.as_deref(),
+        loader: loader_filter,
+        category_tag: tag.as_deref(),
+        sort: sort.as_deref(),
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(list
         .into_iter()
         .map(|p| {
             let zh_name = pomelo_core::i18n_mods::zh_name_for(&p.slug, &p.title).map(str::to_string);
+            let loaders = format_modrinth_loaders(&p.categories);
+            let game_versions = recent_release_versions(&p.versions);
             CurseHit {
                 id: 0,
                 slug: p.slug,
@@ -1697,11 +1753,14 @@ async fn search_modrinth(query: String, category: String) -> Result<Vec<CurseHit
                     "modpack" => "modpack".into(),
                     _ => "mod".into(),
                 },
+                game_versions,
+                loaders,
             }
         })
         .collect())
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn search_curseforge(
     api_key: String,
@@ -1709,14 +1768,20 @@ async fn search_curseforge(
     category: String,
     game_version: Option<String>,
     loader: Option<String>,
+    tag: Option<String>,
+    sort: Option<String>,
 ) -> Result<Vec<CurseHit>, String> {
     let translated = pomelo_core::i18n_mods::translate_query(&query);
-    let list = pomelo_core::curseforge::search(
+    let list = pomelo_core::curseforge::search_filtered(
         &api_key,
-        &translated,
-        &category,
-        game_version.as_deref(),
-        loader.as_deref(),
+        &pomelo_core::curseforge::CurseSearchParams {
+            query: &translated,
+            category: &category,
+            game_version: game_version.as_deref(),
+            loader: loader.as_deref(),
+            category_tag: tag.as_deref(),
+            sort: sort.as_deref(),
+        },
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -1733,6 +1798,8 @@ async fn search_curseforge(
                 downloads: p.downloads,
                 icon_url: p.icon_url,
                 category: p.category,
+                game_versions: p.game_versions,
+                loaders: p.loaders,
             }
         })
         .collect())
@@ -1953,24 +2020,162 @@ async fn import_mrpack(
     let path = file.into_path().map_err(|_| "这个位置不能当作本地文件打开".to_string())?;
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     match pomelo_core::packs::sniff(&path).map_err(|e| e.to_string())? {
-        pomelo_core::packs::PackKind::Mrpack => import_modrinth_pack(&app, &state, &path, tid.as_deref(), &ctrl).await,
-        pomelo_core::packs::PackKind::Curse => import_curse_pack(&app, &state, &path, tid.as_deref(), &ctrl).await,
+        pomelo_core::packs::PackKind::Mrpack => {
+            import_modrinth_pack(&app, &state, &path, None, tid.as_deref(), &ctrl).await.map(|(_, s)| s)
+        }
+        pomelo_core::packs::PackKind::Curse => {
+            import_curse_pack(&app, &state, &path, None, None, tid.as_deref(), &ctrl).await.map(|(_, s)| s)
+        }
         pomelo_core::packs::PackKind::MultiMc => import_multi_pack(&app, &state, &path, tid.as_deref(), &ctrl).await,
     }
+}
+
+#[derive(Serialize)]
+struct InstalledPackResult {
+    instance_id: String,
+    summary: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn install_online_modpack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    source: String,
+    instance_name: Option<String>,
+    slug: Option<String>,
+    version_id: Option<String>,
+    curse_mod_id: Option<i64>,
+    curse_file_id: Option<i64>,
+    icon_url: Option<String>,
+    api_key: String,
+    task_id: Option<String>,
+) -> Result<InstalledPackResult, String> {
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
+    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let eff_key = if api_key.trim().is_empty() { cfg.curseforge_key.clone() } else { api_key };
+    let cache_dir = state.store.root.join("cache").join("packs");
+    let _ = std::fs::create_dir_all(&cache_dir);
+
+    let (dl_item, default_name) = if source == "curseforge" {
+        let mod_id = curse_mod_id.ok_or_else(|| "缺少 CurseForge 整合包 ID".to_string())?;
+        let file_id = match curse_file_id {
+            Some(fid) if fid > 0 => fid,
+            _ => {
+                let files = pomelo_core::curseforge::list_files(&eff_key, mod_id, None, None)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                files.into_iter().next().ok_or_else(|| "该整合包没有可下载版本".to_string())?.id
+            }
+        };
+        let (url, meta) = pomelo_core::curseforge::resolve_download(&eff_key, mod_id, file_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let safe_name = validate_safe_file(&meta.file_name)?;
+        let item = DownloadItem {
+            url,
+            target: cache_dir.join(format!("{}-{}-{}", mod_id, file_id, safe_name)),
+            sha1: meta.sha1,
+            size: if meta.size > 0 { Some(meta.size) } else { None },
+        };
+        (item, meta.display_name)
+    } else {
+        let ver = if let Some(vid) = version_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            pomelo_core::modrinth::version_by_id(vid).await.map_err(|e| e.to_string())?
+        } else {
+            let s = slug.as_deref().map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| "缺少整合包标识".to_string())?;
+            pomelo_core::modrinth::latest_version(s, None, None).await.map_err(|e| e.to_string())?
+        };
+        let file = ver.primary_file().ok_or_else(|| "该整合包版本没有可下载文件".to_string())?;
+        let safe_name = validate_safe_file(&file.filename)?;
+        let item = DownloadItem {
+            url: file.url.clone(),
+            target: cache_dir.join(format!("{}-{}", ver.id, safe_name)),
+            sha1: file.hashes.get("sha1").cloned(),
+            size: Some(file.size),
+        };
+        (item, ver.name)
+    };
+
+    let pack_path = dl_item.target.clone();
+    let ah = app.clone();
+    let tid_cb = tid.clone();
+    let dl_name = pack_path.file_name().and_then(|s| s.to_str()).unwrap_or("modpack").to_string();
+    Downloader::new(cfg.source != "official", 4)
+        .download_controlled_with_progress(&dl_item, &ctrl, move |bytes, total| {
+            let tot = total.unwrap_or(0) as usize;
+            let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
+            let _ = ah.emit("install-progress", InstallProgress {
+                task_id: tid_cb.clone(),
+                phase: "download".into(),
+                current: cur,
+                total: tot,
+                bytes,
+                message: format!("下载整合包 {dl_name}"),
+            });
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let custom_name = instance_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = default_name.trim();
+            if trimmed.is_empty() { None } else { Some(trimmed) }
+        });
+
+    let res = match pomelo_core::packs::sniff(&pack_path).map_err(|e| e.to_string()) {
+        Ok(pomelo_core::packs::PackKind::Mrpack) => {
+            import_modrinth_pack(&app, &state, &pack_path, custom_name, tid.as_deref(), &ctrl).await
+        }
+        Ok(pomelo_core::packs::PackKind::Curse) => {
+            import_curse_pack(&app, &state, &pack_path, custom_name, Some(&eff_key), tid.as_deref(), &ctrl).await
+        }
+        Ok(pomelo_core::packs::PackKind::MultiMc) => {
+            import_multi_pack(&app, &state, &pack_path, tid.as_deref(), &ctrl)
+                .await
+                .map(|summary| (String::new(), summary))
+        }
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&pack_path);
+    let (instance_id, summary) = res?;
+
+    if !instance_id.is_empty() {
+        if let Some(url) = icon_url.as_deref().map(str::trim).filter(|u| u.starts_with("https://")) {
+            let tmp_icon = cache_dir.join(format!("icon-{}.img", instance_id));
+            let icon_item = DownloadItem {
+                url: url.to_string(),
+                target: tmp_icon.clone(),
+                sha1: None,
+                size: None,
+            };
+            if Downloader::new(false, 1).download(&icon_item).await.is_ok() {
+                let _ = store_of(&state).set_custom_icon(&instance_id, &tmp_icon);
+            }
+            let _ = std::fs::remove_file(&tmp_icon);
+        }
+    }
+
+    Ok(InstalledPackResult { instance_id, summary })
 }
 
 async fn import_modrinth_pack(
     app: &tauri::AppHandle,
     state: &State<'_, AppState>,
     path: &std::path::Path,
+    custom_name: Option<&str>,
     task_id: Option<&str>,
     ctrl: &DownloadControl,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let index = pomelo_core::mrpack::read_index(path).map_err(|e| e.to_string())?;
+    let pack_title = custom_name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&index.name);
     let store = store_of(state);
     let mut inst = store
-        .create(&index.name, &index.minecraft, &index.loader, "full")
+        .create(pack_title, &index.minecraft, &index.loader, "full")
         .map_err(|e| e.to_string())?;
     inst.loader_version = index.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
@@ -1988,55 +2193,68 @@ async fn import_modrinth_pack(
     let game = store.game_dir(&inst.id);
     let overrides = pomelo_core::mrpack::extract_overrides(path, &game).map_err(|e| e.to_string())?;
     let total = index.files.len();
-    let tid = task_id.map(str::to_string);
-    for (i, file) in index.files.iter().enumerate() {
-        if let Err(e) = ctrl.wait_if_paused().await {
-            if ctrl.is_cancelled() {
-                let _ = store.delete_version(&inst.id);
-            }
-            return Err(e.to_string());
-        }
+    let mut items = Vec::with_capacity(total);
+    for file in &index.files {
         let rel = pomelo_core::mrpack::safe_rel(&file.path).map_err(|e| e.to_string())?;
         let dest = game.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let _ = app.emit("install-progress", InstallProgress {
-            task_id: tid.clone(),
-            phase: "download".into(),
-            current: i,
-            total,
-            bytes: 0,
-            message: format!("整合包文件 {}/{}", i + 1, total),
-        });
-        let item = DownloadItem {
+        items.push(DownloadItem {
             url: file.url.clone(),
             target: dest,
             sha1: file.sha1.clone(),
             size: file.size,
-        };
-        if let Err(e) = Downloader::new(cfg.source != "official", cfg.concurrency).download_controlled(&item, ctrl).await {
-            if ctrl.is_cancelled() {
-                let _ = store.delete_version(&inst.id);
-            }
-            return Err(e.to_string());
+        });
+    }
+    if !items.is_empty() {
+        let ah = app.clone();
+        let tid = task_id.map(str::to_string);
+        let summary = Downloader::new(cfg.source != "official", cfg.concurrency.max(4))
+            .download_all_controlled_with_progress(items, ctrl, move |cur, tot, bytes| {
+                let _ = ah.emit("install-progress", InstallProgress {
+                    task_id: tid.clone(),
+                    phase: "download".into(),
+                    current: cur,
+                    total: tot,
+                    bytes,
+                    message: format!("整合包文件 {cur}/{tot}"),
+                });
+            })
+            .await
+            .map_err(|e| {
+                if ctrl.is_cancelled() {
+                    let _ = store.delete_version(&inst.id);
+                }
+                e.to_string()
+            })?;
+        if summary.failed > 0 {
+            return Err(format!("整合包「{}」有 {} 个文件下载失败，请检查网络或重试", pack_title, summary.failed));
         }
     }
-    Ok(format!("{}（覆盖 {} 个文件，下载 {} 个）", index.name, overrides, total))
+    Ok((inst.id, format!("{}（覆盖 {} 个文件，下载 {} 个）", pack_title, overrides, total)))
 }
 
 async fn import_curse_pack(
     app: &tauri::AppHandle,
     state: &State<'_, AppState>,
     path: &std::path::Path,
+    custom_name: Option<&str>,
+    api_key_override: Option<&str>,
     task_id: Option<&str>,
     ctrl: &DownloadControl,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let cfg = pomelo_core::config::load_config(&state.store.root);
+    let api_key = api_key_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.curseforge_key)
+        .to_string();
     let pack = pomelo_core::packs::read_curse(path).map_err(|e| e.to_string())?;
+    let pack_title = custom_name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&pack.name);
     let store = store_of(state);
     let mut inst = store
-        .create(&pack.name, &pack.minecraft, &pack.loader, "full")
+        .create(pack_title, &pack.minecraft, &pack.loader, "full")
         .map_err(|e| e.to_string())?;
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
@@ -2055,38 +2273,90 @@ async fn import_curse_pack(
     let overrides = pomelo_core::packs::extract_prefixes(path, &game, &[&pack.overrides]).map_err(|e| e.to_string())?;
     let total = pack.files.len();
     let tid = task_id.map(str::to_string);
-    for (i, file) in pack.files.iter().enumerate() {
-        if let Err(e) = ctrl.wait_if_paused().await {
-            if ctrl.is_cancelled() {
-                let _ = store.delete_version(&inst.id);
-            }
-            return Err(e.to_string());
+
+    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+    let mut join_set = tokio::task::JoinSet::new();
+    for file in pack.files.iter().cloned() {
+        let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+        let key = api_key.clone();
+        let ctrl_c = ctrl.clone();
+        join_set.spawn(async move {
+            let _permit = permit;
+            ctrl_c.wait_if_paused().await.map_err(|e| e.to_string())?;
+            let (url, meta) = pomelo_core::curseforge::resolve_download(&key, file.project_id, file.file_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            let safe_name = validate_safe_file(&meta.file_name)?;
+            let subdir = if safe_name.to_ascii_lowercase().ends_with(".zip") {
+                match pomelo_core::curseforge::project_class_id(&key, file.project_id).await {
+                    Some(12) => "resourcepacks",
+                    Some(6552) => "shaderpacks",
+                    _ => "mods",
+                }
+            } else {
+                "mods"
+            };
+            Ok::<(String, String, pomelo_core::curseforge::CurseFile), String>((subdir.to_string(), url, meta))
+        });
+    }
+
+    let mut items = Vec::with_capacity(total);
+    let mut resolved = 0usize;
+    while let Some(res) = join_set.join_next().await {
+        if ctrl.is_cancelled() {
+            join_set.abort_all();
+            let _ = store.delete_version(&inst.id);
+            return Err("已取消".into());
         }
+        let (subdir, url, meta) = res.map_err(|e| e.to_string())??;
+        resolved += 1;
         let _ = app.emit("install-progress", InstallProgress {
             task_id: tid.clone(),
-            phase: "download".into(),
-            current: i,
+            phase: "resolve".into(),
+            current: resolved,
             total,
             bytes: 0,
-            message: format!("CurseForge 文件 {}/{}", i + 1, total),
+            message: format!("解析整合包清单 {resolved}/{total}"),
         });
-        let (url, meta) = pomelo_core::curseforge::resolve_download(&cfg.curseforge_key, file.project_id, file.file_id)
-            .await
-            .map_err(|e| e.to_string())?;
         let safe_name = validate_safe_file(&meta.file_name)?;
-        let dest = game.join("mods").join(safe_name);
+        let dest = game.join(subdir).join(safe_name);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let item = DownloadItem { url, target: dest, sha1: meta.sha1, size: if meta.size > 0 { Some(meta.size) } else { None } };
-        if let Err(e) = Downloader::new(cfg.source != "official", cfg.concurrency).download_controlled(&item, ctrl).await {
-            if ctrl.is_cancelled() {
-                let _ = store.delete_version(&inst.id);
-            }
-            return Err(e.to_string());
+        items.push(DownloadItem {
+            url,
+            target: dest,
+            sha1: meta.sha1,
+            size: if meta.size > 0 { Some(meta.size) } else { None },
+        });
+    }
+
+    if !items.is_empty() {
+        let ah = app.clone();
+        let tid_dl = tid.clone();
+        let summary = Downloader::new(cfg.source != "official", cfg.concurrency.max(4))
+            .download_all_controlled_with_progress(items, ctrl, move |cur, tot, bytes| {
+                let _ = ah.emit("install-progress", InstallProgress {
+                    task_id: tid_dl.clone(),
+                    phase: "download".into(),
+                    current: cur,
+                    total: tot,
+                    bytes,
+                    message: format!("整合包文件 {cur}/{tot}"),
+                });
+            })
+            .await
+            .map_err(|e| {
+                if ctrl.is_cancelled() {
+                    let _ = store.delete_version(&inst.id);
+                }
+                e.to_string()
+            })?;
+        if summary.failed > 0 {
+            return Err(format!("整合包「{}」有 {} 个文件下载失败，请检查网络或重试", pack_title, summary.failed));
         }
     }
-    Ok(format!("{}（覆盖 {} 个文件，下载 {} 个模组）", pack.name, overrides, total))
+    Ok((inst.id, format!("{}（覆盖 {} 个文件，下载 {} 个文件）", pack_title, overrides, total)))
 }
 
 async fn import_multi_pack(
@@ -3479,6 +3749,7 @@ fn main() {
             install_curse_file,
             install_curse_dep,
             import_mrpack,
+            install_online_modpack,
             delete_save,
             backup_save,
             add_game_server,

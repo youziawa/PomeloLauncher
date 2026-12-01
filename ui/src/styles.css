@@ -863,6 +863,21 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .psel-list li.hi { background: var(--primary-soft); }
 .psel-list li.sel { color: var(--primary); font-weight: 600; }
 .psel-list li svg { flex: none; }
+.psel-list li.danger { color: var(--danger); }
+.psel-list li.danger.hi { background: var(--danger-soft); }
+.pmenu-trigger .pmenu-chevron { color: var(--muted); transition: transform var(--dur) var(--ease); }
+.pmenu-trigger[aria-expanded="true"] .pmenu-chevron { transform: rotate(180deg); }
+.pmenu-item-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.pmenu-item-left svg { color: var(--muted); }
+
+/* 资源中心筛选栏 */
+.res-filter-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 14px; padding: 10px 12px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+.res-filter-bar .psel-btn { padding: 5px 10px; font-size: 0.85rem; }
 
 /* ============================================================
    增强动效、截图灯箱、崩溃徽标、标签拾色器与隐私表格

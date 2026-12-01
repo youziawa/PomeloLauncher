@@ -1,7 +1,7 @@
 /* 实例页：多游戏目录 + 筛选排序列表 + 真实目录详情（模组/资源包/光影/存档/服务器/截图/日志/设置） */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store'
-import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, Modal, TagDot, PingChip, MemoryAllocator, invalidateInstanceIcon } from '../ui'
+import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, DropdownMenu, Modal, TagDot, PingChip, MemoryAllocator, invalidateInstanceIcon } from '../ui'
 import {
   readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, backupSave,
   addGameServer, removeGameServer, probeGameServer, openInstanceSubdir, deleteInstance,
@@ -375,20 +375,9 @@ function Detail({ id }: { id: string }) {
   const t = app.t
   const inst = app.instances.find(i => i.id === id)
   const [tab, setTab] = useState<TabId>('mods')
-  const [dirMenuOpen, setDirMenuOpen] = useState(false)
-  const dirMenuRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!dirMenuOpen) return
-    const h = (e: MouseEvent) => {
-      if (dirMenuRef.current && !dirMenuRef.current.contains(e.target as Node)) setDirMenuOpen(false)
-    }
-    window.addEventListener('mousedown', h)
-    return () => window.removeEventListener('mousedown', h)
-  }, [dirMenuOpen])
   if (!inst) return <Empty title={t('detail.notFound')} action={<button className="btn soft" onClick={() => app.openDetail(null)}>{t('detail.backList')}</button>} />
 
   const openSub = (sub: string) => {
-    setDirMenuOpen(false)
     openInstanceSubdir(id, sub).catch(e => app.toast(String(e), 'danger'))
   }
 
@@ -428,27 +417,23 @@ function Detail({ id }: { id: string }) {
           </div>
         </div>
         <span className="spacer" />
-        <div ref={dirMenuRef} style={{ position: 'relative' }}>
-          <button className="btn ghost" onClick={() => setDirMenuOpen(v => !v)}>
-            <Icon name="folder" />{t('detail.openDir')} <Icon name="chevron-down" size={14} />
-          </button>
-          {dirMenuOpen && (
-            <div className="select-menu" style={{ right: 0, left: 'auto', minWidth: 168, top: 'calc(100% + 4px)' }}>
-              {[
-                ['root', t('detail.dirRoot')],
-                ['mods', t('detail.dirMods')],
-                ['saves', t('detail.dirSaves')],
-                ['resourcepacks', t('detail.dirRes')],
-                ['shaderpacks', t('detail.dirShader')],
-                ['config', t('detail.dirConfig')],
-                ['logs', t('detail.dirLogs')],
-                ['screenshots', t('detail.dirShots')],
-              ].map(([key, label]) => (
-                <button key={key} type="button" className="select-opt" onClick={() => openSub(key)}>{label}</button>
-              ))}
-            </div>
-          )}
-        </div>
+        <DropdownMenu
+          label={t('detail.openDir')}
+          icon="folder"
+          ariaLabel={t('detail.openDir')}
+          minWidth={184}
+          onSelect={openSub}
+          items={[
+            { key: 'root', label: t('detail.dirRoot'), icon: 'folder' },
+            { key: 'mods', label: t('detail.dirMods'), icon: 'package' },
+            { key: 'saves', label: t('detail.dirSaves'), icon: 'globe' },
+            { key: 'resourcepacks', label: t('detail.dirRes'), icon: 'image' },
+            { key: 'shaderpacks', label: t('detail.dirShader'), icon: 'sun' },
+            { key: 'config', label: t('detail.dirConfig'), icon: 'settings' },
+            { key: 'logs', label: t('detail.dirLogs'), icon: 'terminal' },
+            { key: 'screenshots', label: t('detail.dirShots'), icon: 'eye' },
+          ]}
+        />
         {inst.installed === false && (
           <button className="btn primary" onClick={() => app.installGame(id)}><Icon name="download" />{t('home.installFiles')}</button>
         )}

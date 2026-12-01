@@ -21,6 +21,18 @@ pub struct CurseProject {
     pub downloads: i64,
     pub icon_url: String,
     pub category: String,
+    pub game_versions: Vec<String>,
+    pub loaders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CurseSearchParams<'a> {
+    pub query: &'a str,
+    pub category: &'a str,
+    pub game_version: Option<&'a str>,
+    pub loader: Option<&'a str>,
+    pub category_tag: Option<&'a str>,
+    pub sort: Option<&'a str>,
 }
 
 #[derive(Debug, Clone)]
@@ -82,6 +94,15 @@ pub fn safe_file_name(name: &str) -> Result<String> {
     Ok(name.to_string())
 }
 
+pub fn sort_field_of(sort: Option<&str>, has_query: bool) -> &'static str {
+    match sort.map(str::trim).unwrap_or("") {
+        "downloads" => "6",
+        "popularity" => "2",
+        "updated" => "3",
+        _ => if has_query { "1" } else { "2" },
+    }
+}
+
 pub async fn search(
     api_key: &str,
     query: &str,
@@ -89,31 +110,141 @@ pub async fn search(
     game_version: Option<&str>,
     loader: Option<&str>,
 ) -> Result<Vec<CurseProject>> {
+    search_filtered(
+        api_key,
+        &CurseSearchParams {
+            query,
+            category,
+            game_version,
+            loader,
+            ..Default::default()
+        },
+    )
+    .await
+}
+
+pub async fn search_filtered(
+    api_key: &str,
+    params: &CurseSearchParams<'_>,
+) -> Result<Vec<CurseProject>> {
     let mut q = vec![
         ("gameId".to_string(), MINECRAFT_GAME_ID.to_string()),
         ("pageSize".to_string(), "24".to_string()),
     ];
-    let query = query.trim();
-    if query.is_empty() {
-        q.push(("sortField".into(), "2".into()));
-        q.push(("sortOrder".into(), "desc".into()));
-    } else {
+    let query = params.query.trim();
+    if !query.is_empty() {
         q.push(("searchFilter".into(), query.to_string()));
     }
-    if let Some(id) = class_id(category) {
+    q.push(("sortField".into(), sort_field_of(params.sort, !query.is_empty()).into()));
+    q.push(("sortOrder".into(), "desc".into()));
+
+    let class = class_id(params.category);
+    if let Some(id) = class {
         q.push(("classId".into(), id.to_string()));
     }
-    if let Some(gv) = game_version.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(gv) = params.game_version.map(str::trim).filter(|s| !s.is_empty()) {
         q.push(("gameVersion".into(), gv.to_string()));
     }
-    if matches!(category, "" | "all" | "mod" | "modpack") {
-        if let Some(kind) = loader.and_then(mod_loader_type) {
+    if matches!(params.category, "" | "all" | "mod" | "modpack") {
+        if let Some(kind) = params.loader.and_then(mod_loader_type) {
             q.push(("modLoaderType".into(), kind.to_string()));
+        }
+    }
+    if let Some(tag) = params
+        .category_tag
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+    {
+        if let Some(cat_id) = resolve_category_id(api_key, class, tag).await {
+            q.push(("categoryId".into(), cat_id.to_string()));
         }
     }
     let url = format!("{CURSEFORGE_API}/mods/search");
     let wrapped: ApiList<CfMod> = get_json(api_key, &url, &q).await?;
     Ok(wrapped.data.into_iter().map(CurseProject::from).collect())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfCategory {
+    id: i32,
+    #[serde(default)]
+    class_id: Option<i32>,
+    #[serde(default)]
+    slug: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    is_class: bool,
+}
+
+fn category_cache() -> &'static std::sync::Mutex<Option<Vec<CfCategory>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<Vec<CfCategory>>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn candidate_slugs_for_tag(tag: &str) -> &'static [&'static str] {
+    match tag.trim().to_ascii_lowercase().as_str() {
+        "optimization" | "performance" => &["performance", "utility-qol"],
+        "technology" => &["technology"],
+        "adventure" => &["adventure-and-rpg", "adventure-rpg"],
+        "magic" => &["magic"],
+        "decoration" => &["cosmetic", "decoration"],
+        "utility" => &["utility-qol", "server-utility"],
+        "worldgen" => &["world-gen", "world-biomes"],
+        "equipment" => &["armor-weapons-tools"],
+        "food" => &["mc-food", "food"],
+        "storage" => &["storage"],
+        "library" => &["library-api"],
+        "16x" => &["sixteen-x", "16x"],
+        "32x" => &["thirty-two-x", "32x"],
+        "64x" => &["sixty-four-x", "64x"],
+        "realistic" => &["photo-realistic", "realistic"],
+        "simplistic" => &["simplistic"],
+        "gui" => &["font-packs", "gui"],
+        "tweaks" => &["tweaks"],
+        "vanilla-like" => &["vanilla", "vanilla-plus", "vanilla-like"],
+        "fantasy" => &["fantasy"],
+        "quests" => &["quests"],
+        "lightweight" => &["small-light"],
+        "kitchen-sink" => &["extra-large", "kitchen-sink"],
+        "multiplayer" => &["multiplayer"],
+        _ => &[],
+    }
+}
+
+async fn resolve_category_id(api_key: &str, class: Option<i32>, tag: &str) -> Option<i32> {
+    let cached = category_cache().lock().ok().and_then(|g| g.clone());
+    let cats = match cached {
+        Some(list) => list,
+        None => {
+            let url = format!("{CURSEFORGE_API}/categories");
+            let q = [("gameId".to_string(), MINECRAFT_GAME_ID.to_string())];
+            let list = get_json::<ApiList<CfCategory>>(api_key, &url, &q).await.ok()?.data;
+            if let Ok(mut g) = category_cache().lock() {
+                *g = Some(list.clone());
+            }
+            list
+        }
+    };
+    let candidates = candidate_slugs_for_tag(tag);
+    let norm_tag = tag.trim().to_ascii_lowercase();
+    let matches_class = |c: &CfCategory| match class {
+        Some(cid) => c.class_id == Some(cid),
+        None => !c.is_class,
+    };
+    for cand in candidates {
+        if let Some(hit) = cats.iter().find(|c| matches_class(c) && c.slug.eq_ignore_ascii_case(cand)) {
+            return Some(hit.id);
+        }
+    }
+    cats.iter()
+        .find(|c| {
+            matches_class(c)
+                && (c.slug.eq_ignore_ascii_case(&norm_tag)
+                    || c.name.to_ascii_lowercase().contains(&norm_tag))
+        })
+        .map(|c| c.id)
 }
 
 pub async fn list_files(
@@ -141,11 +272,26 @@ pub async fn resolve_download(api_key: &str, mod_id: i64, file_id: i64) -> Resul
     let mut file = CurseFile::from(wrapped.data);
     file.file_name = safe_file_name(&file.file_name)?;
     let dl_url = format!("{CURSEFORGE_API}/mods/{mod_id}/files/{file_id}/download-url");
-    let link: ApiOne<String> = get_json(api_key, &dl_url, &[]).await?;
-    if !link.data.starts_with("https://") {
-        return Err(PomeloError::Verify("CurseForge 没有返回可下载地址".into()));
-    }
-    Ok((link.data, file))
+    let link: ApiOne<Option<String>> = get_json(api_key, &dl_url, &[]).await?;
+    let url = link
+        .data
+        .filter(|u| u.starts_with("https://"))
+        .ok_or_else(|| {
+            PomeloError::Verify(format!(
+                "文件「{}」已被作者限制第三方启动器直接下载，请在 CurseForge 网页手动下载或更换其他版本",
+                file.file_name
+            ))
+        })?;
+    Ok((url, file))
+}
+
+/// 查询 CurseForge 项目的 classId（用于识别整合包内的材质包/光影 `.zip`）。
+pub async fn project_class_id(api_key: &str, mod_id: i64) -> Option<i32> {
+    let url = format!("{CURSEFORGE_API}/mods/{mod_id}");
+    get_json::<ApiOne<CfMod>>(api_key, &url, &[])
+        .await
+        .ok()
+        .map(|w| w.data.class_id)
 }
 
 /// 查询 CurseForge 指定文件声明的必需前置模组（relationType == 3）。
@@ -229,6 +375,17 @@ struct CfMod {
     class_id: i32,
     #[serde(default)]
     logo: Option<CfLogo>,
+    #[serde(default)]
+    latest_files_indexes: Vec<CfFileIndex>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFileIndex {
+    #[serde(default)]
+    game_version: String,
+    #[serde(default)]
+    mod_loader: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -285,6 +442,26 @@ impl From<CfMod> for CurseProject {
             .logo
             .map(|l| if l.thumbnail_url.is_empty() { l.url } else { l.thumbnail_url })
             .unwrap_or_default();
+        let mut game_versions = Vec::new();
+        let mut loaders = Vec::new();
+        for idx in m.latest_files_indexes {
+            if !idx.game_version.is_empty() && !game_versions.contains(&idx.game_version) {
+                game_versions.push(idx.game_version);
+            }
+            if let Some(loader) = idx.mod_loader.and_then(|id| match id {
+                1 => Some("Forge"),
+                4 => Some("Fabric"),
+                5 => Some("Quilt"),
+                6 => Some("NeoForge"),
+                _ => None,
+            }) {
+                let s = loader.to_string();
+                if !loaders.contains(&s) {
+                    loaders.push(s);
+                }
+            }
+        }
+        game_versions.truncate(6);
         Self {
             category: category_of(m.class_id).to_string(),
             id: m.id,
@@ -293,6 +470,8 @@ impl From<CfMod> for CurseProject {
             summary: m.summary,
             downloads: m.download_count,
             icon_url,
+            game_versions,
+            loaders,
         }
     }
 }
@@ -382,5 +561,30 @@ mod tests {
         assert_eq!(file.loaders, vec!["Fabric"]);
         assert_eq!(file.sha1.as_deref(), Some("abc"));
         assert_eq!(file.size, 42);
+    }
+
+    #[test]
+    fn maps_sort_and_extracts_versions_from_mod_indexes() {
+        assert_eq!(sort_field_of(Some("downloads"), false), "6");
+        assert_eq!(sort_field_of(Some("updated"), true), "3");
+        assert_eq!(sort_field_of(Some("relevance"), true), "1");
+        assert_eq!(sort_field_of(Some("relevance"), false), "2");
+
+        let raw = r#"{
+            "id": 99,
+            "name": "Sodium",
+            "slug": "sodium",
+            "summary": "Fast",
+            "downloadCount": 1000,
+            "classId": 6,
+            "latestFilesIndexes": [
+                {"gameVersion": "1.21.1", "modLoader": 4},
+                {"gameVersion": "1.21.1", "modLoader": 6},
+                {"gameVersion": "1.20.1", "modLoader": 4}
+            ]
+        }"#;
+        let proj = CurseProject::from(serde_json::from_str::<CfMod>(raw).unwrap());
+        assert_eq!(proj.game_versions, vec!["1.21.1", "1.20.1"]);
+        assert_eq!(proj.loaders, vec!["Fabric", "NeoForge"]);
     }
 }

@@ -118,6 +118,7 @@ export interface ResourceItem {
   downloads: string
   versions: string[]
   loader?: string
+  loaders?: string[]
   deps?: ResourceDep[]
   tone: string
   slug?: string

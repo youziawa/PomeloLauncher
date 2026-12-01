@@ -268,27 +268,31 @@ export function NewInstanceModal() {
 export function InstallModal({ res }: { res: ResourceItem }) {
   const app = useApp()
   const t = app.t
+  const isPack = res.category === 'modpack'
+  const supportsFitFilter = res.category === 'mod'
+  const displayTitle = app.locale === 'en' ? res.name : res.zhName
   const [withDeps, setWithDeps] = useState(true)
   const [target, setTarget] = useState(app.currentId)
-  const [onlyFit, setOnlyFit] = useState(true)
+  const [packName, setPackName] = useState(displayTitle || res.name)
+  const [onlyFit, setOnlyFit] = useState(supportsFitFilter)
   const [channel, setChannel] = useState<'all' | 'release' | 'beta' | 'alpha'>('all')
   const [versions, setVersions] = useState<ModVersionChoice[]>([])
   const [picked, setPicked] = useState('')
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
   const [liveDeps, setLiveDeps] = useState<ResourceDep[]>([])
-  const isPack = res.category === 'modpack'
   const curse = res.source === 'curseforge'
-  const blocked = curse && (isPack || res.category === 'world')
+  const blocked = curse && res.category === 'world'
   const targetInst = app.instances.find(i => i.id === target)
 
   useEffect(() => {
-    if (isPack || blocked) return
+    if (blocked) return
     let on = true
     setLoading(true)
     setErr('')
-    const game = onlyFit ? targetInst?.mcVersion : undefined
-    const loader = onlyFit && targetInst && targetInst.loader !== 'Vanilla' ? targetInst.loader.toLowerCase() : undefined
+    const useFit = supportsFitFilter && onlyFit
+    const game = useFit ? targetInst?.mcVersion : undefined
+    const loader = useFit && targetInst && targetInst.loader !== 'Vanilla' ? targetInst.loader.toLowerCase() : undefined
     const done = (list: ModVersionChoice[]) => {
       if (!on) return
       setVersions(list)
@@ -310,10 +314,10 @@ export function InstallModal({ res }: { res: ResourceItem }) {
       setLoading(false)
     }
     return () => { on = false }
-  }, [res.slug, res.curseId, curse, isPack, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
+  }, [res.slug, res.curseId, curse, supportsFitFilter, blocked, onlyFit, targetInst?.mcVersion, targetInst?.loader, app.settings.curseforgeKey])
 
   useEffect(() => {
-    if (!picked || isPack || blocked) {
+    if (!picked || res.category !== 'mod' || blocked) {
       setLiveDeps([])
       return
     }
@@ -337,7 +341,7 @@ export function InstallModal({ res }: { res: ResourceItem }) {
       })
       .catch(() => { if (on) setLiveDeps([]) })
     return () => { on = false }
-  }, [curse, picked, target, isPack, blocked, res.curseId, app.settings.curseforgeKey])
+  }, [curse, picked, target, res.category, blocked, res.curseId, app.settings.curseforgeKey])
 
   const shown = versions.filter(v => channel === 'all' || v.version_type === channel)
   useEffect(() => {
@@ -345,7 +349,6 @@ export function InstallModal({ res }: { res: ResourceItem }) {
   }, [channel, versions, picked, shown])
   const selected = versions.find(v => v.id === picked)
   const typeLabel = (tp: string) => tp === 'beta' ? 'Beta' : tp === 'alpha' ? 'Alpha' : t('instModal.typeRelease')
-  const displayTitle = app.locale === 'en' ? res.name : res.zhName
   const missingDeps = liveDeps.filter(d => !d.installed)
   const allDepsInstalled = liveDeps.length > 0 && missingDeps.length === 0
 
@@ -355,13 +358,30 @@ export function InstallModal({ res }: { res: ResourceItem }) {
         <span className="muted small dl-foot-note">{selected ? `${selected.version_number} · ${selected.filename}` : t('instModal.pickPrompt')}</span>
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>{t('common.cancel')}</button>
-        <button className="btn primary" disabled={blocked || ((curse || !!res.slug) && !isPack && !picked)}
-          onClick={() => app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && missingDeps.length > 0, isPack ? undefined : target, picked || undefined)}>
-          <Icon name="download" />{t('instModal.installSelected')}
+        <button className="btn primary" disabled={blocked || ((curse || !!res.slug) && !picked) || (isPack && !packName.trim())}
+          onClick={() => {
+            if (isPack) {
+              app.installOnlineModpack(res, packName.trim() || displayTitle, picked || undefined)
+            } else {
+              app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && missingDeps.length > 0, target, picked || undefined)
+            }
+          }}>
+          <Icon name={isPack ? 'layers' : 'download'} />{isPack ? t('instModal.installPackBtn') : t('instModal.installSelected')}
         </button>
       </>}>
-      <p className="small muted" style={{ marginBottom: 12 }}>{res.name} · {isPack ? t('instModal.subPack') : t('instModal.subFile')}</p>
-      {!isPack && (
+      <p className="small muted" style={{ marginBottom: 12 }}>{res.name} · {isPack ? t('instModal.subPackDirect') : t('instModal.subFile')}</p>
+      {isPack ? (
+        <div className="field" style={{ marginBottom: 12 }}>
+          <label htmlFor="pack-inst-name">{t('instModal.packNameLabel')}</label>
+          <input
+            id="pack-inst-name"
+            className="input"
+            value={packName}
+            onChange={e => setPackName(e.target.value)}
+            placeholder={t('instModal.packNamePlaceholder')}
+          />
+        </div>
+      ) : (
         <div className="field" style={{ marginBottom: 12 }}>
           <label>{t('instModal.targetInst')}</label>
           <Select ariaLabel={t('instModal.targetInst')} width="100%" value={target} onChange={setTarget}
@@ -372,11 +392,15 @@ export function InstallModal({ res }: { res: ResourceItem }) {
         </div>
       )}
       {blocked && <p className="hint">{t('instModal.blocked')}</p>}
-      {(curse || res.slug) && !isPack && !blocked && (
+      {(curse || res.slug) && !blocked && (
         <>
           <div className="dl-tabs" style={{ marginBottom: 8 }}>
-            <button type="button" className={`chip ${onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(true)}>{t('instModal.onlyFit')}</button>
-            <button type="button" className={`chip ${!onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(false)}>{t('instModal.allVers')}</button>
+            {supportsFitFilter && (
+              <>
+                <button type="button" className={`chip ${onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(true)}>{t('instModal.onlyFit')}</button>
+                <button type="button" className={`chip ${!onlyFit ? 'primary' : 'outline'}`} onClick={() => setOnlyFit(false)}>{t('instModal.allVers')}</button>
+              </>
+            )}
             {(['release', 'beta', 'alpha', 'all'] as const).map(c => (
               <button key={c} type="button" className={`chip ${channel === c ? 'primary' : 'outline'}`} onClick={() => setChannel(c)}>
                 {c === 'all' ? t('instModal.allChannels') : typeLabel(c)}

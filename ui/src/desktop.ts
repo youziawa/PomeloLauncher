@@ -263,11 +263,34 @@ export interface CurseProjectHit {
   downloads: number
   icon_url: string
   category: string
+  game_versions?: string[]
+  loaders?: string[]
 }
-export const searchModrinth = (query: string, category: string) =>
-  invoke<CurseProjectHit[]>('search_modrinth', { query, category })
-export const searchCurseforge = (apiKey: string, query: string, category: string, gameVersion?: string, loader?: string) =>
-  invoke<CurseProjectHit[]>('search_curseforge', { apiKey, query, category, gameVersion, loader })
+export interface ResourceSearchOptions {
+  gameVersion?: string
+  loader?: string
+  tag?: string
+  sort?: string
+}
+export const searchModrinth = (query: string, category: string, opts?: ResourceSearchOptions) =>
+  invoke<CurseProjectHit[]>('search_modrinth', {
+    query,
+    category,
+    gameVersion: opts?.gameVersion || undefined,
+    loader: opts?.loader || undefined,
+    tag: opts?.tag || undefined,
+    sort: opts?.sort || undefined,
+  })
+export const searchCurseforge = (apiKey: string, query: string, category: string, opts?: ResourceSearchOptions) =>
+  invoke<CurseProjectHit[]>('search_curseforge', {
+    apiKey,
+    query,
+    category,
+    gameVersion: opts?.gameVersion || undefined,
+    loader: opts?.loader || undefined,
+    tag: opts?.tag || undefined,
+    sort: opts?.sort || undefined,
+  })
 export const listCurseFiles = (apiKey: string, modId: number, gameVersion?: string, loader?: string) =>
   invoke<ModVersionChoice[]>('list_curse_files', { apiKey, modId, gameVersion, loader })
 export const installCurseFile = (instanceId: string, modId: number, fileId: number, category: string, apiKey: string, taskId?: string) =>
@@ -281,6 +304,31 @@ export const installCurseDep = (
   taskId?: string,
 ) => invoke<string>('install_curse_dep', { instanceId, modId, slug, title, apiKey, taskId })
 export const importMrpack = (taskId?: string) => invoke<string>('import_mrpack', { taskId })
+export interface InstalledPackResult {
+  instance_id: string
+  summary: string
+}
+export const installOnlineModpack = (opts: {
+  source: 'modrinth' | 'curseforge'
+  instanceName?: string
+  slug?: string
+  versionId?: string
+  curseModId?: number
+  curseFileId?: number
+  iconUrl?: string
+  apiKey: string
+  taskId?: string
+}) => invoke<InstalledPackResult>('install_online_modpack', {
+  source: opts.source,
+  instanceName: opts.instanceName,
+  slug: opts.slug,
+  versionId: opts.versionId,
+  curseModId: opts.curseModId,
+  curseFileId: opts.curseFileId,
+  iconUrl: opts.iconUrl,
+  apiKey: opts.apiKey,
+  taskId: opts.taskId,
+})
 export const deleteSave = (id: string, folder: string) => invoke<void>('delete_save', { id, folder })
 export const backupSave = (id: string, folder: string) => invoke<string>('backup_save', { id, folder })
 export const addGameServer = (id: string, name: string, address: string) =>
