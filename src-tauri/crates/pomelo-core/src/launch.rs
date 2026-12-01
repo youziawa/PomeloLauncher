@@ -344,6 +344,50 @@ pub fn pipe_to_log(child: &mut Child, log_path: &Path) -> Result<()> {
     pipe_to_log_with_cb(child, log_path, |_| {})
 }
 
+/// 解码子进程单行字节流：优先 UTF-8；Windows 下回退到系统 ANSI 代码页（如中文环境 GBK/CP936），避免 JVM 报错被静默丢弃。
+pub fn decode_process_line(raw: &[u8]) -> String {
+    let trimmed = raw
+        .strip_suffix(b"\n")
+        .unwrap_or(raw);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(trimmed) {
+        return s.to_string();
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MultiByteToWideChar(
+                code_page: u32,
+                flags: u32,
+                mb_str: *const u8,
+                cb_mb: i32,
+                wc_str: *mut u16,
+                cch_wc: i32,
+            ) -> i32;
+        }
+        const CP_ACP: u32 = 0;
+        if let Ok(len) = i32::try_from(trimmed.len()) {
+            // SAFETY: trimmed 为有效只读切片，先查询所需 UTF-16 长度再写入对应容量缓冲区。
+            unsafe {
+                let needed = MultiByteToWideChar(CP_ACP, 0, trimmed.as_ptr(), len, std::ptr::null_mut(), 0);
+                if needed > 0 {
+                    let mut wide = vec![0u16; needed as usize];
+                    let written = MultiByteToWideChar(CP_ACP, 0, trimmed.as_ptr(), len, wide.as_mut_ptr(), needed);
+                    if written > 0 {
+                        wide.truncate(written as usize);
+                        return String::from_utf16_lossy(&wide);
+                    }
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(trimmed).into_owned()
+}
+
 /// 把子进程输出落盘并回调每一行（自动过滤包含 accessToken 的行）。
 pub fn pipe_to_log_with_cb<F>(child: &mut Child, log_path: &Path, on_line: F) -> Result<()>
 where
@@ -365,12 +409,22 @@ where
         let f = file.clone();
         let cb2 = cb.clone();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(|l| l.ok()) {
-                let safe = if line.contains("accessToken") { "<redacted>" } else { &line };
-                if let Ok(mut g) = f.lock() {
-                    let _ = writeln!(g, "{safe}");
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = decode_process_line(&buf);
+                        let safe = if line.contains("accessToken") { "<redacted>" } else { &line };
+                        if let Ok(mut g) = f.lock() {
+                            let _ = writeln!(g, "{safe}");
+                            let _ = g.flush();
+                        }
+                        cb2(safe);
+                    }
                 }
-                cb2(safe);
             }
         });
     }
@@ -378,12 +432,22 @@ where
         let f = file;
         let cb2 = cb;
         std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
-                let safe = if line.contains("accessToken") { "<redacted>" } else { &line };
-                if let Ok(mut g) = f.lock() {
-                    let _ = writeln!(g, "{safe}");
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let line = decode_process_line(&buf);
+                        let safe = if line.contains("accessToken") { "<redacted>" } else { &line };
+                        if let Ok(mut g) = f.lock() {
+                            let _ = writeln!(g, "{safe}");
+                            let _ = g.flush();
+                        }
+                        cb2(safe);
+                    }
                 }
-                cb2(safe);
             }
         });
     }
@@ -594,5 +658,15 @@ mod tests {
         let fab_joined = fab_args.join(" ");
         assert!(fab_joined.contains("net.fabricmc.loader.impl.launch.knot.KnotClient"));
         assert!(fab_joined.contains("fabric-loader-0.16.10.jar"));
+    }
+
+    #[test]
+    fn decodes_utf8_and_non_utf8_gbk_lines_without_dropping() {
+        assert_eq!(decode_process_line(b"hello world\r\n"), "hello world");
+        // "错误: 找不到主类\r\n" in GBK
+        let gbk = b"\xb4\xed\xce\xf3: \xd5\xd2\xb2\xbb\xb5\xbd\xd6\xf7\xc0\xe0\r\n";
+        let decoded = decode_process_line(gbk);
+        assert!(!decoded.is_empty(), "non-UTF8 JVM line must not be dropped");
+        assert!(decoded.contains(':'));
     }
 }

@@ -343,7 +343,15 @@ function List() {
                       {i.installed === false ? (
                         <button className="btn soft sm" onClick={e => { e.stopPropagation(); app.installGame(i.id) }}><Icon name="download" size={13} />{t('common.install')}</button>
                       ) : (
-                        <button className="btn soft sm" onClick={e => { e.stopPropagation(); app.startLaunch(i.id) }}><Icon name="play" size={13} />{t('common.launch')}</button>
+                        <button
+                          className="btn soft sm"
+                          disabled={!!app.launchProgress?.active}
+                          onClick={e => { e.stopPropagation(); app.startLaunch(i.id) }}
+                        >
+                          {app.launchProgress?.active && app.launchProgress.instanceId === i.id
+                            ? <><span className="spinner" style={{ width: 13, height: 13 }} />{t('launch.startingBtn')}</>
+                            : <><Icon name="play" size={13} />{t('common.launch')}</>}
+                        </button>
                       )}
                       <button className="btn ghost sm" onClick={e => { e.stopPropagation(); app.openDetail(i.id) }}>{t('common.details')}</button>
                       <DeleteVersionButton inst={i} />
@@ -444,7 +452,15 @@ function Detail({ id }: { id: string }) {
         {inst.installed === false && (
           <button className="btn primary" onClick={() => app.installGame(id)}><Icon name="download" />{t('home.installFiles')}</button>
         )}
-        <button className="btn primary" disabled={inst.installed === false} onClick={() => app.startLaunch(id)}><Icon name="play" />{t('common.launch')}</button>
+        <button
+          className="btn primary"
+          disabled={inst.installed === false || !!app.launchProgress?.active}
+          onClick={() => app.startLaunch(id)}
+        >
+          {app.launchProgress?.active && app.launchProgress.instanceId === id
+            ? <><span className="spinner" style={{ width: 14, height: 14, borderTopColor: '#fff', borderColor: 'rgba(255,255,255,0.35)' }} />{t('launch.startingBtn')}</>
+            : <><Icon name="play" />{t('common.launch')}</>}
+        </button>
       </div>
       <div className="tabs" role="tablist">
         {TABS.map(tb => (

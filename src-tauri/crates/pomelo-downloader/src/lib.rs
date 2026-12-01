@@ -213,7 +213,30 @@ pub fn mirror_url_with_base(url: &str, base: &str) -> String {
     if let Some(rest) = url.strip_prefix("https://libraries.minecraft.net/") {
         return format!("{}/maven/{}", base, rest);
     }
+    if let Some(rest) = url.strip_prefix("https://maven.fabricmc.net/") {
+        return format!("{}/maven/{}", base, rest);
+    }
+    if let Some(rest) = url.strip_prefix("https://maven.minecraftforge.net/") {
+        return format!("{}/maven/{}", base, rest);
+    }
     url.to_string()
+}
+
+/// 校验归档文件是否可完整解析中央目录（防止无 SHA-1 的 JAR 损坏后跳过重下）。
+pub fn is_valid_zip_archive(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.metadata().map(|m| m.len() == 0).unwrap_or(true) {
+        return false;
+    }
+    zip::ZipArchive::new(file).is_ok()
+}
+
+fn requires_zip_check(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jar" | "zip" | "mrpack"))
 }
 
 /// 官方 URL → 当前配置的镜像 URL（默认 BMCLAPI）
@@ -297,13 +320,25 @@ impl Downloader {
     ) -> DlResult<bool> {
         ctrl.wait_if_paused().await?;
         if item.target.exists() {
-            let ok = match &item.sha1 {
-                Some(expected) => sha1_file(&item.target).map(|h| h == *expected).unwrap_or(false),
+            let size_ok = match item.size {
+                Some(expected_size) => std::fs::metadata(&item.target)
+                    .map(|m| m.len() == expected_size)
+                    .unwrap_or(false),
                 None => true,
             };
-            if ok {
+            let content_ok = if size_ok {
+                match &item.sha1 {
+                    Some(expected) => sha1_file(&item.target).map(|h| h == *expected).unwrap_or(false),
+                    None if requires_zip_check(&item.target) => is_valid_zip_archive(&item.target),
+                    None => std::fs::metadata(&item.target).map(|m| m.len() > 0).unwrap_or(false),
+                }
+            } else {
+                false
+            };
+            if content_ok {
                 return Ok(false);
             }
+            let _ = std::fs::remove_file(&item.target);
         }
         if let Some(dir) = item.target.parent() {
             std::fs::create_dir_all(dir)?;
@@ -396,17 +431,18 @@ impl Downloader {
                 _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
                 r = self.client.get(url).send() => r?,
             };
-            if !again.status().is_success() {
+        if !again.status().is_success() {
                 return Err(DlError::Verify(format!("HTTP {}", again.status().as_u16())));
             }
-            self.stream_to_file(again, &part, false, bytes_done, ctrl, on_bytes, saw_pause).await?;
+            self.stream_to_file(again, &part, false, 0, bytes_done, ctrl, on_bytes, saw_pause).await?;
             return self.finish_part(&part, item);
         }
         if !status.is_success() {
             return Err(DlError::Verify(format!("HTTP {}", status.as_u16())));
         }
         let append = have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
-        self.stream_to_file(resp, &part, append, bytes_done, ctrl, on_bytes, saw_pause).await?;
+        let expected_existing = if append { have } else { 0 };
+        self.stream_to_file(resp, &part, append, expected_existing, bytes_done, ctrl, on_bytes, saw_pause).await?;
         self.finish_part(&part, item)
     }
 
@@ -551,16 +587,31 @@ impl Downloader {
         resp: reqwest::Response,
         part: &Path,
         append: bool,
+        expected_existing: u64,
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
         saw_pause: &std::sync::atomic::AtomicBool,
     ) -> DlResult<()> {
         let mut file = if append {
-            std::fs::OpenOptions::new().create(true).append(true).open(part)?
+            let f = match std::fs::OpenOptions::new().write(true).append(true).open(part) {
+                Ok(f) => f,
+                Err(_) => {
+                    let _ = std::fs::remove_file(part);
+                    return Err(DlError::Verify("续传分片已失效，重新完整下载".into()));
+                }
+            };
+            if f.metadata().map(|m| m.len()).unwrap_or(u64::MAX) != expected_existing {
+                drop(f);
+                let _ = std::fs::remove_file(part);
+                return Err(DlError::Verify("续传分片长度不一致，重新完整下载".into()));
+            }
+            f
         } else {
             std::fs::File::create(part)?
         };
+        let expected_chunk_len = resp.content_length();
+        let mut written = 0u64;
         let mut stream = resp.bytes_stream();
         let mut pending = 0u64;
         loop {
@@ -591,6 +642,7 @@ impl Downloader {
             let bytes = chunk?;
             file.write_all(&bytes)?;
             let len = bytes.len() as u64;
+            written += len;
             let total_now = bytes_done.fetch_add(len, Ordering::Relaxed) + len;
             pending += len;
             if let Some(cb) = on_bytes {
@@ -605,10 +657,32 @@ impl Downloader {
                 cb(bytes_done.load(Ordering::Relaxed));
             }
         }
+        file.flush()?;
+        if let Some(exp) = expected_chunk_len {
+            if written != exp {
+                drop(file);
+                if !append {
+                    let _ = std::fs::remove_file(part);
+                }
+                return Err(DlError::Verify(format!("响应流提前中断：{written}/{exp} 字节")));
+            }
+        }
         Ok(())
     }
 
     fn finish_part(&self, part: &Path, item: &DownloadItem) -> DlResult<()> {
+        if let Some(expected_size) = item.size {
+            let actual_size = std::fs::metadata(part)?.len();
+            if actual_size != expected_size {
+                let _ = std::fs::remove_file(part);
+                return Err(DlError::Verify(format!(
+                    "{} 文件大小不匹配：期望 {}，实际 {}",
+                    item.target.display(),
+                    expected_size,
+                    actual_size
+                )));
+            }
+        }
         if let Some(expected) = &item.sha1 {
             let actual = sha1_file(part)?;
             if actual != *expected {
@@ -620,6 +694,12 @@ impl Downloader {
                     actual
                 )));
             }
+        } else if requires_zip_check(&item.target) && !is_valid_zip_archive(part) {
+            let _ = std::fs::remove_file(part);
+            return Err(DlError::Verify(format!(
+                "{} 归档结构损坏（非合法 JAR/ZIP）",
+                item.target.display()
+            )));
         }
         if item.target.exists() {
             let _ = std::fs::remove_file(&item.target);
@@ -656,7 +736,12 @@ impl Downloader {
     where
         F: Fn(usize, usize, u64) + Send + Sync + 'static,
     {
-        let total = items.len();
+        let mut seen_targets = std::collections::HashSet::new();
+        let unique_items: Vec<DownloadItem> = items
+            .into_iter()
+            .filter(|item| seen_targets.insert(item.target.clone()))
+            .collect();
+        let total = unique_items.len();
         let done = Arc::new(AtomicUsize::new(0));
         let bytes = Arc::new(AtomicU64::new(0));
         let last_reported = Arc::new(AtomicU64::new(0));
@@ -676,7 +761,7 @@ impl Downloader {
                 }
             }
         });
-        let results: Vec<DlResult<bool>> = stream::iter(items)
+        let results: Vec<DlResult<bool>> = stream::iter(unique_items)
             .map(|item| {
                 let done = done.clone();
                 let bytes = bytes.clone();
@@ -785,7 +870,32 @@ mod tests {
             mirror_url_with_base("https://libraries.minecraft.net/a/b.jar", "https://mirror.example.com/"),
             "https://mirror.example.com/maven/a/b.jar"
         );
+        assert_eq!(
+            mirror_url("https://maven.fabricmc.net/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar"),
+            "https://bmclapi2.bangbang93.com/maven/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar"
+        );
         assert_eq!(mirror_url("https://example.com/x"), "https://example.com/x");
+    }
+
+    #[test]
+    fn corrupt_jar_without_sha1_is_rejected_by_zip_check() {
+        let root = std::env::temp_dir().join(format!("pomelo-zip-chk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        let bad_jar = root.join("broken.jar");
+        std::fs::write(&bad_jar, b"not-a-valid-zip-central-directory").unwrap();
+        assert!(!is_valid_zip_archive(&bad_jar));
+
+        let good_jar = root.join("valid.jar");
+        let file = std::fs::File::create(&good_jar).unwrap();
+        let mut zw = zip::ZipWriter::new(file);
+        zw.start_file("META-INF/MANIFEST.MF", zip::write::SimpleFileOptions::default()).unwrap();
+        std::io::Write::write_all(&mut zw, b"Manifest-Version: 1.0\r\n").unwrap();
+        zw.finish().unwrap();
+        assert!(is_valid_zip_archive(&good_jar));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     async fn spawn_slow_server(payload: &'static [u8], chunk: usize, delay_ms: u64) -> String {

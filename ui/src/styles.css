@@ -524,6 +524,43 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.35; } }
 .log-ticker { font-family: var(--mono); font-size: 0.78rem; color: var(--muted); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+.launch-panel {
+  width: 100%;
+  padding: 13px 16px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--primary-soft) 55%, var(--surface-2));
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.launch-panel-head { display: flex; align-items: center; gap: 9px; }
+.launch-panel-title { font-weight: 700; font-size: 0.96rem; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.launch-pct { font-weight: 700; font-size: 0.9rem; color: var(--primary); }
+.launch-progress-bar { height: 9px; border-radius: 999px; background: color-mix(in srgb, var(--surface-3) 80%, transparent); }
+.launch-progress-bar > i { position: relative; transition: width 260ms var(--ease); background: linear-gradient(90deg, var(--primary), color-mix(in srgb, var(--primary) 72%, #fff)); }
+.launch-steps { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.launch-step { display: inline-flex; align-items: center; gap: 5px; font-size: 0.77rem; color: var(--muted); transition: color var(--dur) var(--ease); }
+.launch-step-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); flex: none; }
+.launch-step.done { color: var(--success); }
+.launch-step.done .launch-step-dot { background: var(--success); }
+.launch-step.active { color: var(--primary); font-weight: 650; }
+.launch-step.active .launch-step-dot { background: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.launch-detail { font-size: 0.77rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.launch-err-banner {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 11px 14px; border-radius: 12px;
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--text);
+}
+.launch-err-banner > svg { color: var(--danger); flex: none; margin-top: 2px; }
+.launch-err-body { flex: 1; min-width: 0; }
+.launch-err-body b { font-size: 0.88rem; color: var(--danger); display: block; margin-bottom: 2px; }
+.launch-err-body p { margin: 0; font-size: 0.81rem; color: var(--text); line-height: 1.45; word-break: break-word; }
+.launch-err-ops { display: flex; align-items: center; gap: 4px; flex: none; }
+
 /* 账户档案卡 */
 .hero-account { padding: 16px 20px 14px; display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; }
 .acc-card-head { display: flex; width: 100%; align-items: center; justify-content: space-between; color: var(--muted); font-size: 0.8rem; }

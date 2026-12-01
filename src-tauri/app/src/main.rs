@@ -15,7 +15,7 @@ use pomelo_core::java::{rescan_java, scan_java_with_root, JavaRuntime};
 use pomelo_downloader::{extract_natives, DlError, DownloadControl, DownloadItem, Downloader};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -27,6 +27,7 @@ struct AppState {
     store: InstanceStore,
     game: Arc<Mutex<Option<Child>>>,
     tasks: Arc<Mutex<HashMap<String, DownloadControl>>>,
+    launch_cancel: Arc<AtomicBool>,
 }
 
 struct TaskGuard {
@@ -100,6 +101,47 @@ struct GameExitPayload {
     instance_id: String,
     duration_secs: u64,
     diagnosis: Option<Diagnosis>,
+}
+
+#[derive(Serialize, Clone)]
+struct LaunchProgressPayload {
+    instance_id: String,
+    step: u8,
+    total: u8,
+    percent: u8,
+    phase: String,
+    message: String,
+}
+
+fn emit_launch_progress(
+    app: &tauri::AppHandle,
+    instance_id: &str,
+    step: u8,
+    percent: u8,
+    phase: &str,
+    message: impl Into<String>,
+) {
+    let _ = app.emit(
+        "launch-progress",
+        LaunchProgressPayload {
+            instance_id: instance_id.to_string(),
+            step,
+            total: 6,
+            percent,
+            phase: phase.to_string(),
+            message: message.into(),
+        },
+    );
+}
+
+#[tauri::command]
+fn cancel_launch(state: State<'_, AppState>) {
+    state.launch_cancel.store(true, Ordering::SeqCst);
+    if let Ok(mut guard) = state.game.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+        }
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -680,11 +722,17 @@ async fn clone_instance(
 async fn verify_instance(state: State<'_, AppState>, id: String) -> Result<VerifyReport, String> {
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
+    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let manifest_url = if cfg.source != "official" {
+        pomelo_core::meta::BMCLAPI_MANIFEST
+    } else {
+        pomelo_core::meta::OFFICIAL_MANIFEST
+    };
     let launch_id = pomelo_core::instance::launch_id(&inst);
     let chain = pomelo_core::meta::load_version_chain(
         &store.versions_dir(),
         &launch_id,
-        pomelo_core::meta::OFFICIAL_MANIFEST,
+        manifest_url,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -700,20 +748,50 @@ async fn verify_instance(state: State<'_, AppState>, id: String) -> Result<Verif
             .join(&resolved.jar_id)
             .join(format!("{}.jar", resolved.jar_id));
         total += 1;
-        if !jar.is_file() {
+        if !jar.is_file() || !pomelo_downloader::is_valid_zip_archive(&jar) {
             missing += 1;
-            details.push(format!("缺少核心客户端：{}.jar", resolved.jar_id));
+            details.push(format!("缺少或损坏核心客户端：{}.jar", resolved.jar_id));
         }
+        let check_lib_path = |p: &Path, expected_sha1: Option<&str>| -> bool {
+            if !p.is_file() {
+                return false;
+            }
+            if let Some(s) = expected_sha1 {
+                if pomelo_downloader::sha1_file(p).map(|h| h != s).unwrap_or(true) {
+                    return false;
+                }
+            } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jar"))
+                && !pomelo_downloader::is_valid_zip_archive(p)
+            {
+                return false;
+            }
+            true
+        };
         for lib in pomelo_core::meta::classpath_libraries(&resolved, &env) {
-            if let Some(art) = pomelo_core::meta::artifact_of(lib) {
-                if let Some(rel) = art.path.or_else(|| pomelo_core::meta::library_path(&lib.name)) {
-                    total += 1;
-                    let p = store.libraries_dir().join(&rel);
-                    if !p.is_file() {
-                        missing += 1;
-                        if details.len() < 8 {
-                            details.push(format!("缺少库：{rel}"));
-                        }
+            let art = pomelo_core::meta::artifact_of(lib);
+            let rel = art
+                .as_ref()
+                .and_then(|a| a.path.clone())
+                .or_else(|| pomelo_core::meta::library_path(&lib.name));
+            if let Some(rel) = rel {
+                total += 1;
+                let p = store.libraries_dir().join(&rel);
+                if !check_lib_path(&p, art.as_ref().and_then(|a| a.sha1.as_deref())) {
+                    missing += 1;
+                    if details.len() < 8 {
+                        details.push(format!("缺少或损坏库：{rel}"));
+                    }
+                }
+            }
+        }
+        for (_, art, _) in pomelo_core::meta::native_artifacts(&resolved, &env) {
+            if let Some(rel) = &art.path {
+                total += 1;
+                let p = store.libraries_dir().join(rel);
+                if !check_lib_path(&p, art.sha1.as_deref()) {
+                    missing += 1;
+                    if details.len() < 8 {
+                        details.push(format!("缺少或损坏原生库：{rel}"));
                     }
                 }
             }
@@ -782,10 +860,15 @@ async fn export_launch_script(
     let sys_mem = pomelo_core::config::query_system_memory();
     let mods_count = pomelo_core::content::count_mods(&store.game_dir_of(&raw_inst));
     let (inst, eff_memory, _) = pomelo_core::config::resolve_effective_instance(&cfg, &raw_inst, &sys_mem, mods_count);
+    let manifest_url = if cfg.source != "official" {
+        pomelo_core::meta::BMCLAPI_MANIFEST
+    } else {
+        pomelo_core::meta::OFFICIAL_MANIFEST
+    };
     let chain = pomelo_core::meta::load_version_chain(
         &store.versions_dir(),
         &pomelo_core::instance::launch_id(&inst),
-        pomelo_core::meta::OFFICIAL_MANIFEST,
+        manifest_url,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -2052,6 +2135,16 @@ async fn launch_instance(
     server_override: Option<String>,
     visibility: Option<String>,
 ) -> Result<u32, String> {
+    state.launch_cancel.store(false, Ordering::SeqCst);
+    let check_cancel = || -> Result<(), String> {
+        if state.launch_cancel.load(Ordering::SeqCst) {
+            Err("已取消启动".into())
+        } else {
+            Ok(())
+        }
+    };
+
+    emit_launch_progress(&app, &id, 1, 10, "preflight", "正在检查实例配置与内存环境…");
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
     let _ = store.ensure_layout(&inst);
@@ -2071,16 +2164,26 @@ async fn launch_instance(
             return Err(format!("缺少加载器版本 JSON（{lv}.json），请点击「修复」补齐加载器"));
         }
     }
+    check_cancel()?;
+
+    emit_launch_progress(&app, &id, 2, 24, "version", "正在解析版本继承链与加载器清单…");
+    let manifest_url = if cfg.source != "official" {
+        pomelo_core::meta::BMCLAPI_MANIFEST
+    } else {
+        pomelo_core::meta::OFFICIAL_MANIFEST
+    };
     let chain = pomelo_core::meta::load_version_chain(
         &store.versions_dir(),
         &pomelo_core::instance::launch_id(&inst),
-        pomelo_core::meta::OFFICIAL_MANIFEST,
+        manifest_url,
     )
     .await
     .map_err(|e| e.to_string())?;
     let resolved = pomelo_core::meta::resolve_chain(&chain).map_err(|e| e.to_string())?;
     let env = pomelo_core::meta::Env::current();
+    check_cancel()?;
 
+    emit_launch_progress(&app, &id, 3, 42, "java", "正在匹配并校验 Java 运行时…");
     let required = resolved
         .java_version
         .as_ref()
@@ -2104,6 +2207,7 @@ async fn launch_instance(
             }
         }
     };
+    check_cancel()?;
 
     let own_jar = store.versions_dir().join(&resolved.id).join(format!("{}.jar", resolved.id));
     let root_jar = store.versions_dir().join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id));
@@ -2115,9 +2219,6 @@ async fn launch_instance(
         natives_dir: store.natives_dir(&resolved.id),
         client_jar,
     };
-    if !paths.client_jar.exists() {
-        return Err(format!("客户端文件不存在，请先安装 {}", inst.mc_version));
-    }
     let effective_mem = if eff_memory >= 512 { eff_memory } else { memory };
     if preflight.unwrap_or(true) {
         if effective_mem < 512 {
@@ -2133,12 +2234,117 @@ async fn launch_instance(
             }
         }
     }
-    for (_, art, excludes) in pomelo_core::meta::native_artifacts(&resolved, &env) {
+
+    emit_launch_progress(&app, &id, 4, 58, "files", "正在校验依赖库与原生库完整性…");
+    let mut repair_items: Vec<DownloadItem> = Vec::new();
+    let mut broken_labels: Vec<String> = Vec::new();
+    let client_ok = paths.client_jar.is_file() && pomelo_downloader::is_valid_zip_archive(&paths.client_jar);
+    if !client_ok {
+        if let Some(art) = resolved.downloads.as_ref().and_then(|d| d.client.as_ref()) {
+            let target = store.versions_dir().join(&resolved.jar_id).join(format!("{}.jar", resolved.jar_id));
+            let _ = std::fs::remove_file(&target);
+            broken_labels.push(format!("{}.jar", resolved.jar_id));
+            repair_items.push(DownloadItem {
+                url: art.url.clone(),
+                target,
+                sha1: art.sha1.clone(),
+                size: art.size,
+            });
+        } else {
+            return Err(format!("客户端核心文件不存在或已损坏，请先安装或修复 {}", inst.mc_version));
+        }
+    }
+    let check_jar_ok = |p: &Path| -> bool {
+        if !p.is_file() {
+            return false;
+        }
+        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jar")) {
+            return pomelo_downloader::is_valid_zip_archive(p);
+        }
+        std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)
+    };
+    for lib in pomelo_core::meta::classpath_libraries(&resolved, &env) {
+        let art = pomelo_core::meta::artifact_of(lib);
+        let rel = art
+            .as_ref()
+            .and_then(|a| a.path.clone())
+            .or_else(|| pomelo_core::meta::library_path(&lib.name));
+        let Some(rel) = rel else { continue };
+        let target = store.libraries_dir().join(&rel);
+        if !check_jar_ok(&target) {
+            let _ = std::fs::remove_file(&target);
+            if let Some(a) = art.filter(|a| !a.url.trim().is_empty()) {
+                broken_labels.push(rel.clone());
+                repair_items.push(DownloadItem {
+                    url: a.url.clone(),
+                    target,
+                    sha1: a.sha1.clone(),
+                    size: a.size,
+                });
+            } else {
+                return Err(format!("依赖库缺失或损坏（{rel}），请点击实例设置「修复」"));
+            }
+        }
+    }
+    let natives = pomelo_core::meta::native_artifacts(&resolved, &env);
+    for (_, art, _) in &natives {
+        let Some(rel) = art.path.as_ref() else { continue };
+        let target = store.libraries_dir().join(rel);
+        if !check_jar_ok(&target) && !art.url.trim().is_empty() {
+            let _ = std::fs::remove_file(&target);
+            broken_labels.push(rel.clone());
+            repair_items.push(DownloadItem {
+                url: art.url.clone(),
+                target,
+                sha1: art.sha1.clone(),
+                size: art.size,
+            });
+        }
+    }
+    if !repair_items.is_empty() {
+        let sample = broken_labels.iter().take(2).cloned().collect::<Vec<_>>().join("、");
+        emit_launch_progress(
+            &app,
+            &id,
+            4,
+            66,
+            "files",
+            format!("检测到 {} 个缺失或损坏的依赖文件（{}），正在自动补全…", repair_items.len(), sample),
+        );
+        let ah_rep = app.clone();
+        let id_rep = id.clone();
+        let summary = Downloader::new(cfg.source != "official", cfg.concurrency.clamp(1, 16))
+            .download_all_with_progress(repair_items, move |cur, total, _| {
+                let pct = 66 + ((cur * 10) / total.max(1)) as u8;
+                emit_launch_progress(
+                    &ah_rep,
+                    &id_rep,
+                    4,
+                    pct.min(76),
+                    "files",
+                    format!("正在自动修复依赖库 ({cur}/{total})…"),
+                );
+            })
+            .await
+            .map_err(|e| format!("缺失或损坏的依赖文件（{sample}）自动修复失败：{e}"))?;
+        if summary.failed > 0 {
+            return Err(format!(
+                "有 {} 个依赖文件（如 {}）自动修复失败，请检查网络后点击「修复并重试」",
+                summary.failed, sample
+            ));
+        }
+    }
+    check_cancel()?;
+
+    emit_launch_progress(&app, &id, 4, 76, "files", "正在解压原生库 (natives)…");
+    for (_, art, excludes) in natives {
         if let Some(rel) = art.path.clone() {
             let _ = extract_natives(&store.libraries_dir().join(rel), &paths.natives_dir, &excludes);
         }
     }
+    check_cancel()?;
 
+    emit_launch_progress(&app, &id, 5, 84, "auth", "正在验证账户会话与登录凭据…");
     let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
     for item in &mut accounts {
         cred::hydrate(item);
@@ -2147,7 +2353,13 @@ async fn launch_instance(
     if let Some(ref mut acc) = stored {
         if acc.kind == "microsoft" {
             if let Some(rt) = acc.refresh_token.clone().filter(|s| !s.is_empty() && s != "keyring") {
-                if let Ok(refreshed) = pomelo_core::auth::refresh_msa_token(&rt).await {
+                emit_launch_progress(&app, &id, 5, 88, "auth", "正在刷新 Microsoft 正版登录令牌…");
+                if let Ok(Ok(refreshed)) = tokio::time::timeout(
+                    Duration::from_secs(12),
+                    pomelo_core::auth::refresh_msa_token(&rt),
+                )
+                .await
+                {
                     acc.access_token = refreshed.access_token;
                     acc.refresh_token = refreshed.refresh_token;
                     let mut stashed = acc.clone();
@@ -2160,6 +2372,8 @@ async fn launch_instance(
             }
         }
     }
+    check_cancel()?;
+
     let session = match stored.as_ref().map(|a| a.kind.as_str()) {
         Some("microsoft") => pomelo_core::launch::SessionKind::Microsoft,
         Some("authlib") => pomelo_core::launch::SessionKind::Yggdrasil,
@@ -2185,6 +2399,7 @@ async fn launch_instance(
     )
     .map_err(|e| e.to_string())?;
     if let Some(api) = stored.as_ref().and_then(|a| a.yggdrasil.clone()).filter(|s| !s.trim().is_empty()) {
+        emit_launch_progress(&app, &id, 5, 90, "auth", "正在准备外置登录 authlib-injector 组件…");
         let agent = pomelo_core::yggdrasil::ensure_agent(&state.store.root).await.map_err(|e| e.to_string())?;
         let agent_path = agent.display().to_string().replace('\\', "/");
         let api = api.trim().trim_end_matches('/');
@@ -2194,7 +2409,9 @@ async fn launch_instance(
             args.insert(2, prefetched);
         }
     }
+    check_cancel()?;
 
+    emit_launch_progress(&app, &id, 6, 95, "spawn", "正在拉起 JVM 进程，等待游戏窗口初始化…");
     inst.last_played = Some(now_local_minute());
     let _ = store.save(&inst);
 
@@ -2214,24 +2431,24 @@ async fn launch_instance(
         java_path.display()
     );
     let _ = app_log.emit("game-log", serde_json::json!({ "id": log_inst_id, "line": diag_head }));
+    let first_game_line = Arc::new(AtomicBool::new(false));
     pomelo_core::launch::pipe_to_log_with_cb(
         &mut child,
         &paths.game_dir.join("logs").join("launcher.log"),
         move |line| {
+            if !first_game_line.swap(true, Ordering::Relaxed) {
+                emit_launch_progress(&app_log, &log_inst_id, 6, 100, "ready", "JVM 已响应，正在打开游戏窗口…");
+            }
             let _ = app_log.emit("game-log", serde_json::json!({ "id": log_inst_id, "line": line }));
         },
     )
     .map_err(|e| e.to_string())?;
 
     let vis = visibility.unwrap_or_else(|| "keep".into());
-    if vis == "hide" || vis == "reopen" {
-        if let Some(w) = app.get_webview_window("main") {
-            let _ = w.hide();
-        }
-    } else if vis == "exit" {
+    if vis == "exit" {
         let ah_exit = app.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(600));
+            std::thread::sleep(Duration::from_millis(900));
             ah_exit.exit(0);
         });
         return Ok(pid);
@@ -2243,6 +2460,23 @@ async fn launch_instance(
             let _ = old.kill();
         }
         *guard = Some(child);
+    }
+    if vis == "hide" || vis == "reopen" {
+        let ah_vis = app.clone();
+        let slot_vis = state.game.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let still_running = slot_vis
+                .lock()
+                .ok()
+                .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok()).flatten())
+                .is_none();
+            if still_running {
+                if let Some(w) = ah_vis.get_webview_window("main") {
+                    let _ = w.minimize();
+                }
+            }
+        });
     }
     let ah = app.clone();
     let data_root = state.store.root.clone();
@@ -3163,6 +3397,7 @@ fn main() {
             store,
             game: Arc::new(Mutex::new(None)),
             tasks: Arc::new(Mutex::new(HashMap::new())),
+            launch_cancel: Arc::new(AtomicBool::new(false)),
         })
         .setup(move |app| {
             if let Some(target_id) = quick_launch_id {
@@ -3259,6 +3494,7 @@ fn main() {
             list_yggdrasil_servers,
             remember_yggdrasil_server,
             launch_instance,
+            cancel_launch,
             list_accounts,
             add_offline_account,
             remove_account,

@@ -330,6 +330,7 @@ export const launchInstance = (
   serverOverride?: string,
   visibility?: string,
 ) => invoke<number>('launch_instance', { id, accountUuid, memory, preflight, serverOverride, visibility })
+export const cancelLaunch = () => invoke<void>('cancel_launch')
 export const stopGame = () => invoke<void>('stop_game')
 export const gameRunning = () => invoke<number | null>('game_running')
 export const readLog = (id: string, maxLines = 400) => invoke<string>('read_log', { id, maxLines })
@@ -410,10 +411,23 @@ export const checkModUpdates = (id: string) =>
 export const updateInstanceMod = (id: string, oldName: string, versionId: string, taskId?: string) =>
   invoke<string>('update_instance_mod', { id, oldName, versionId, taskId })
 
+export interface LaunchProgressEvent {
+  instance_id: string
+  step: number
+  total: number
+  percent: number
+  phase: string
+  message: string
+}
+
 /* 事件订阅 */
 export async function onInstallProgress(cb: (p: InstallProgress) => void): Promise<() => void> {
   const { listen } = await import('@tauri-apps/api/event')
   return listen<InstallProgress>('install-progress', e => cb(e.payload))
+}
+export async function onLaunchProgress(cb: (p: LaunchProgressEvent) => void): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<LaunchProgressEvent>('launch-progress', e => cb(e.payload))
 }
 export async function onGameExit(cb: (e: GameExitEvent) => void): Promise<() => void> {
   const { listen } = await import('@tauri-apps/api/event')

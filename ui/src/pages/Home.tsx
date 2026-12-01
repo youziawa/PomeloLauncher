@@ -53,11 +53,16 @@ export default function Home() {
   }
 
   const activeDls = app.downloads.filter(d => d.status === 'downloading')
-  const running = app.dLaunch.instanceId === inst?.id && !!inst
+  const lp = app.launchProgress?.instanceId === inst?.id ? app.launchProgress : null
+  const isLaunching = !!lp?.active
+  const launchErr = lp && !lp.active ? lp.error : undefined
+  const running = !isLaunching && app.dLaunch.instanceId === inst?.id && !!inst
   const runStart = app.dLaunch.startedAt
   const runSeconds = running && runStart > 0 ? Math.max(0, Math.floor((Date.now() - runStart) / 1000)) : 0
   const mmss = `${String(Math.floor(runSeconds / 60)).padStart(2, '0')}:${String(runSeconds % 60).padStart(2, '0')}`
-  const lastLog = running ? t('home.runningLog', { pid: app.dLaunch.pid ?? '—' }) : ''
+  const instLogs = inst ? (app.liveLogs[inst.id] ?? []) : []
+  const latestLine = [...instLogs].reverse().find(l => l.trim() && !l.startsWith('[Pomelo]'))
+  const lastLog = running ? (latestLine || t('home.runningLog', { pid: app.dLaunch.pid ?? '—' })) : ''
   const recent = app.instances.filter(i => i.id !== inst?.id).slice(0, 3)
 
   if (!inst) {
@@ -128,15 +133,62 @@ export default function Home() {
           </div>
 
           <div className="hero-launch">
-            {!running && inst.installed === false && (
+            {!running && !isLaunching && inst.installed === false && (
               <button className="btn primary launch-btn" onClick={() => app.installGame(inst.id)}>
                 <Icon name="download" />{t('home.installFiles')}
               </button>
             )}
-            {!running && inst.installed !== false && (
+            {!running && !isLaunching && inst.installed !== false && (
               <button className="btn primary launch-btn" onClick={() => app.startLaunch()}>
                 <Icon name="play" />{t('home.launchGame')}
               </button>
+            )}
+            {isLaunching && lp && (
+              <div className="launch-panel" role="status" aria-live="polite">
+                <div className="launch-panel-head">
+                  <span className="spinner" />
+                  <span className="launch-panel-title">{t('launch.launchingTitle', { name: inst.name })}</span>
+                  <span className="chip primary num">{lp.step}/{lp.total}</span>
+                  <span className="launch-pct num">{lp.percent}%</span>
+                  <button type="button" className="btn ghost sm" onClick={app.cancelCurrentLaunch}>{t('common.cancel')}</button>
+                </div>
+                <div className={`progress launch-progress-bar${lp.percent >= 100 ? ' done' : ''}`}>
+                  <i style={{ width: `${Math.max(4, Math.min(100, lp.percent))}%` }} />
+                </div>
+                <div className="launch-steps">
+                  {[
+                    [1, t('launch.s1')],
+                    [2, t('launch.s2')],
+                    [3, t('launch.s3')],
+                    [4, t('launch.s4')],
+                    [5, t('launch.s5')],
+                    [6, t('launch.s6')],
+                  ].map(([idx, label]) => {
+                    const n = idx as number
+                    const state = lp.percent >= 100 || lp.step > n ? 'done' : lp.step === n ? 'active' : 'pending'
+                    return (
+                      <span key={n} className={`launch-step ${state}`}>
+                        <span className="launch-step-dot" />
+                        <span>{label}</span>
+                      </span>
+                    )
+                  })}
+                </div>
+                <div className="launch-detail mono">{latestLine || lp.message}</div>
+              </div>
+            )}
+            {!running && !isLaunching && launchErr && (
+              <div className="launch-err-banner" role="alert">
+                <Icon name="alert" size={16} />
+                <div className="launch-err-body">
+                  <b>{t('launch.failedTitle')}</b>
+                  <p>{launchErr}</p>
+                </div>
+                <div className="launch-err-ops">
+                  <button type="button" className="btn soft sm" onClick={() => app.repairAndRelaunch(inst.id)}>{t('launch.repairRetry')}</button>
+                  <button type="button" className="iconbtn" aria-label={t('common.close')} onClick={app.dismissLaunchError}><Icon name="x" size={14} /></button>
+                </div>
+              </div>
             )}
             {running && (
               <>

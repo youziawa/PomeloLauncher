@@ -10,8 +10,8 @@ import {
   installMod as installDesktopMod, installCurseFile, installCurseDep, importMrpack, setNetConfig,
   loadConfig, saveConfig, getSystemMemory, AppConfig, SystemMemoryStats,
   readLog as readDesktopLog, exportHelpPack, diagnoseCrash,
-  launchInstance as launchDesktopInstance, stopGame as stopDesktopGame,
-  onInstallProgress, onGameExit, onGameLog, onQuickLaunch,
+  launchInstance as launchDesktopInstance, stopGame as stopDesktopGame, cancelLaunch as cancelDesktopLaunch,
+  onInstallProgress, onLaunchProgress, onGameExit, onGameLog, onQuickLaunch,
   updateInstance as updateDesktopInstance,
   renameInstance as renameDesktopInstance,
   cloneInstance as cloneDesktopInstance,
@@ -163,6 +163,18 @@ export type ModalState =
   | { type: 'crash' }
   | { type: 'export-pack'; inst: Instance }
 
+export interface LaunchProgressState {
+  active: boolean
+  instanceId: string
+  instanceName: string
+  step: number
+  total: number
+  percent: number
+  phase: string
+  message: string
+  error?: string
+}
+
 export interface CrashReport {
   instanceId: string
   code: number
@@ -199,6 +211,10 @@ interface Ctx {
   clearCustomWallpaper: () => Promise<void>
   startLaunch: (id?: string, serverOverride?: string) => void
   stopLaunch: () => void
+  cancelCurrentLaunch: () => void
+  dismissLaunchError: () => void
+  repairAndRelaunch: (id: string) => void
+  launchProgress: LaunchProgressState | null
   exportHelp: () => void
   disableCulpritAndRelaunch: () => void
   crashReport: CrashReport | null
@@ -313,6 +329,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [dLaunch, setDLaunch] = useState<{ instanceId: string | null; pid: number | null; startedAt: number }>({
     instanceId: null, pid: null, startedAt: 0,
   })
+  const [launchProgress, setLaunchProgress] = useState<LaunchProgressState | null>(null)
+  const launchDoneTimerRef = useRef<number | null>(null)
+  const launchProgressRef = useRef<LaunchProgressState | null>(null)
+  launchProgressRef.current = launchProgress
   const [crashReport, setCrashReport] = useState<CrashReport | null>(null)
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
   const [settingsCatRequest, setSettingsCatRequest] = useState<string | null>(null)
@@ -447,12 +467,41 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => { un?.() }
   }, [])
 
+  /* 启动多阶段进度事件 */
+  useEffect(() => {
+    let un: (() => void) | undefined
+    onLaunchProgress(p => {
+      setLaunchProgress(prev => {
+        if (prev && prev.instanceId !== p.instance_id && prev.active) return prev
+        const instName = prev?.instanceId === p.instance_id
+          ? prev.instanceName
+          : (instances.find(i => i.id === p.instance_id)?.name ?? p.instance_id)
+        return {
+          active: true,
+          instanceId: p.instance_id,
+          instanceName: instName,
+          step: p.step,
+          total: p.total,
+          percent: Math.max(prev?.active ? prev.percent : 0, p.percent),
+          phase: p.phase,
+          message: p.message,
+        }
+      })
+    }).then(u => { un = u }).catch(() => {})
+    return () => { un?.() }
+  }, [instances])
+
   /* 游戏退出事件：更新时间统计 + 非零退出码走 Rust TOML 崩溃规则诊断 */
   useEffect(() => {
     let un: (() => void) | undefined
     onGameExit(ev => {
       const instId = ev?.instance_id || dLaunchRef.current.instanceId || ''
       setDLaunch({ instanceId: null, pid: null, startedAt: 0 })
+      if (launchDoneTimerRef.current !== null) {
+        window.clearTimeout(launchDoneTimerRef.current)
+        launchDoneTimerRef.current = null
+      }
+      setLaunchProgress(prev => (prev?.active ? null : prev))
       void listDesktopInstances().then(list => setInstances(list.map(mapDesktopInstance))).catch(() => {})
       const n = typeof ev?.code === 'number' ? ev.code : -1
       if (n !== 0 && instId) {
@@ -603,26 +652,98 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const startLaunch = useCallback((id?: string, serverOverride?: string) => {
+    if (launchProgressRef.current?.active) {
+      setPage('home')
+      setDetailId(null)
+      return
+    }
     const inst = instances.find(i => i.id === (id ?? currentId))
     if (!inst) { toast(translate('toast.noInstSelected'), 'warning'); return }
-    if (!inst.installed) { toast(translate('toast.installFirst'), 'warning'); return }
+    if (!inst.installed) {
+      setCurrentId(inst.id)
+      setPage('home')
+      setDetailId(null)
+      toast(translate('toast.installFirst'), 'warning')
+      return
+    }
     const acc = accounts.find(a => a.id === currentAccId)
     if (!acc) {
       toast(translate('toast.addAccountFirst'), 'warning')
+      setModal({ type: 'add-account' })
       return
+    }
+    if (launchDoneTimerRef.current !== null) {
+      window.clearTimeout(launchDoneTimerRef.current)
+      launchDoneTimerRef.current = null
     }
     setCurrentId(inst.id)
     setPage('home')
     setDetailId(null)
     setLiveLogs(prev => ({ ...prev, [inst.id]: [] }))
+    setLaunchProgress({
+      active: true,
+      instanceId: inst.id,
+      instanceName: inst.name,
+      step: 1,
+      total: 6,
+      percent: 8,
+      phase: 'preflight',
+      message: translate('launch.initMsg'),
+    })
     launchDesktopInstance(inst.id, acc.id, inst.memoryMB, settings.preflight, serverOverride, settings.visibility)
       .then(pid => {
         setDLaunch({ instanceId: inst.id, pid, startedAt: Date.now() })
+        setLaunchProgress(prev => prev ? {
+          ...prev,
+          active: true,
+          step: 6,
+          total: 6,
+          percent: 100,
+          phase: 'ready',
+          message: translate('launch.waitingWindow'),
+        } : null)
+        launchDoneTimerRef.current = window.setTimeout(() => {
+          setLaunchProgress(prev => (prev?.active && prev.instanceId === inst.id ? null : prev))
+          launchDoneTimerRef.current = null
+        }, 1400)
         toast(serverOverride ? translate('toast.launchedDirect', { server: serverOverride }) : translate('toast.launched'), 'success')
       })
-      .catch(e => toast(translate('toast.launchFailed', { err: String(e) }), 'danger'))
+      .catch(e => {
+        const msg = String(e)
+        if (msg.includes('已取消')) {
+          setLaunchProgress(null)
+          toast(translate('launch.cancelledToast'), 'info')
+          return
+        }
+        setLaunchProgress(prev => ({
+          active: false,
+          instanceId: inst.id,
+          instanceName: inst.name,
+          step: prev?.step ?? 1,
+          total: 6,
+          percent: prev?.percent ?? 10,
+          phase: 'error',
+          message: translate('launch.failedTitle'),
+          error: msg,
+        }))
+        toast(translate('toast.launchFailed', { err: msg }), 'danger')
+      })
   }, [currentId, instances, accounts, currentAccId, toast, settings.preflight, settings.visibility])
   startLaunchRef.current = startLaunch
+
+  const cancelCurrentLaunch = useCallback(() => {
+    void cancelDesktopLaunch()
+    if (launchDoneTimerRef.current !== null) {
+      window.clearTimeout(launchDoneTimerRef.current)
+      launchDoneTimerRef.current = null
+    }
+    setLaunchProgress(null)
+    toast(translate('launch.cancelledToast'), 'info')
+  }, [toast])
+
+  const dismissLaunchError = useCallback(() => {
+    setLaunchProgress(prev => (prev && !prev.active ? null : prev))
+  }, [])
 
   const stopLaunch = useCallback(() => {
     stopDesktopGame()
@@ -938,7 +1059,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     pauseDownload, resumeDownload, cancelDownload, retryDownload, removeDownload,
     locale, t,
     wallpaperUrl, pickCustomWallpaper, pickRandomWallpaperFolder, rerollWallpaper, clearCustomWallpaper,
-    startLaunch, stopLaunch, exportHelp, disableCulpritAndRelaunch,
+    startLaunch, stopLaunch, cancelCurrentLaunch, dismissLaunchError, launchProgress,
+    repairAndRelaunch: (id: string) => {
+      setLaunchProgress({
+        active: true,
+        instanceId: id,
+        instanceName: instances.find(i => i.id === id)?.name ?? id,
+        step: 4,
+        total: 6,
+        percent: 60,
+        phase: 'files',
+        message: translate('toast.repairing'),
+      })
+      void repairDesktopInstance(id)
+        .then(() => reloadInstances())
+        .then(() => {
+          setLaunchProgress(null)
+          startLaunchRef.current(id)
+        })
+        .catch(e => {
+          setLaunchProgress({
+            active: false,
+            instanceId: id,
+            instanceName: instances.find(i => i.id === id)?.name ?? id,
+            step: 4,
+            total: 6,
+            percent: 60,
+            phase: 'error',
+            message: translate('launch.failedTitle'),
+            error: String(e),
+          })
+        })
+    },
+    exportHelp, disableCulpritAndRelaunch,
     settings, setSettings, replaceSettings,
     sysMemory,
     refreshSysMemory: () => { void getSystemMemory().then(setSysMemory).catch(() => {}) },

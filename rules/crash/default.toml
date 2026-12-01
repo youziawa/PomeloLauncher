@@ -199,6 +199,21 @@ cause = "系统代理异常、TLS 证书链不完整或正版验证服务器暂�
 suggestion = "在「设置 → 下载 → 网络代理」中切换系统代理/直连，或检查外置皮肤站地址。"
 
 [[rules]]
+id = "missing-main-or-library-class"
+severity = "fatal"
+title = "核心运行库或加载器主类缺失 / 损坏"
+patterns = [
+  "Could not find or load main class",
+  "找不到或无法加载主类",
+  "ClassNotFoundException: net\\.fabricmc\\.loader",
+  "ClassNotFoundException: cpw\\.mods\\.bootstraplauncher",
+  "NoClassDefFoundError: joptsimple",
+  "java\\.lang\\.module\\.FindException",
+]
+cause = "版本所依赖的核心加载器 JAR 或运行库缺失、下载不完整或归档结构损坏，导致 JVM 无法加载启动主类。"
+suggestion = "点击「修复并重试」或前往实例设置点击「检查并修复完整性」，启动器将重新校验并自动补全损坏的依赖文件。"
+
+[[rules]]
 id = "jvm-native-crash"
 severity = "fatal"
 title = "JVM 底层崩溃（hs_err）"
