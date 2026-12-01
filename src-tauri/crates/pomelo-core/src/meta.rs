@@ -524,6 +524,41 @@ pub async fn fetch_version_json(url: &str) -> Result<VersionJson> {
     Ok(resp.json::<VersionJson>().await?)
 }
 
+/// 当使用镜像清单（如 BMCLAPI）时，清单内 `versions[].url` 仍可能指向官方 `piston-meta.mojang.com`，
+/// 将其改写为同源镜像地址（如 `https://bmclapi2.bangbang93.com/v1/packages/...`）。
+pub fn mirror_meta_url(url: &str, manifest_url: &str) -> Option<String> {
+    if manifest_url == OFFICIAL_MANIFEST {
+        return None;
+    }
+    let base = manifest_url
+        .strip_suffix("/mc/game/version_manifest_v2.json")?
+        .trim_end_matches('/');
+    const META_HOSTS: &[&str] = &[
+        "https://piston-meta.mojang.com/",
+        "https://launchermeta.mojang.com/",
+        "https://piston-data.mojang.com/",
+        "https://launcher.mojang.com/",
+    ];
+    for prefix in META_HOSTS {
+        if let Some(rest) = url.strip_prefix(prefix) {
+            return Some(format!("{base}/{rest}"));
+        }
+    }
+    None
+}
+
+async fn fetch_version_json_with_mirror(url: &str, manifest_url: &str) -> Result<VersionJson> {
+    if let Some(mirrored) = mirror_meta_url(url, manifest_url) {
+        match fetch_version_json(&mirrored).await {
+            Ok(json) => return Ok(json),
+            Err(e) => {
+                tracing::warn!("镜像版本 JSON {mirrored} 不可用，回退官方源：{e}");
+            }
+        }
+    }
+    fetch_version_json(url).await
+}
+
 /// 拉取（或读取缓存）版本完整链：versions/<id>/<id>.json + inheritsFrom 父级。
 /// 本地已存在全部 JSON 时完全离线读取，不触发清单网络请求。
 pub async fn load_version_chain(
@@ -550,7 +585,7 @@ pub async fn load_version_chain(
                 .iter()
                 .find(|v| v.id == current)
                 .ok_or_else(|| PomeloError::NotFound(format!("版本 {} 不在清单中", current)))?;
-            let json = fetch_version_json(&summary.url).await?;
+            let json = fetch_version_json_with_mirror(&summary.url, manifest_url).await?;
             std::fs::create_dir_all(&dir)?;
             std::fs::write(&path, serde_json::to_vec_pretty(&json)?)?;
             json
@@ -583,4 +618,27 @@ pub struct AssetObject {
 pub async fn fetch_asset_index(url: &str) -> Result<AssetIndex> {
     let resp = client()?.get(url).send().await?.error_for_status()?;
     Ok(resp.json::<AssetIndex>().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rewrites_version_json_url_when_using_mirror_manifest() {
+        let official_url = "https://piston-meta.mojang.com/v1/packages/e41741935dd/1.21.8.json";
+        assert_eq!(
+            mirror_meta_url(official_url, BMCLAPI_MANIFEST).as_deref(),
+            Some("https://bmclapi2.bangbang93.com/v1/packages/e41741935dd/1.21.8.json")
+        );
+        assert_eq!(
+            mirror_meta_url(
+                "https://launchermeta.mojang.com/v1/packages/abc/1.16.5.json",
+                "https://mirror.example.com/mc/game/version_manifest_v2.json"
+            )
+            .as_deref(),
+            Some("https://mirror.example.com/v1/packages/abc/1.16.5.json")
+        );
+        assert_eq!(mirror_meta_url(official_url, OFFICIAL_MANIFEST), None);
+    }
 }
