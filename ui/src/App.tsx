@@ -11,13 +11,13 @@ import Settings from './pages/Settings'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal } from './overlays'
 import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
 
-const NAV: { key: Page; label: string; icon: string }[] = [
-  { key: 'home', label: '首页', icon: 'home' },
-  { key: 'instances', label: '实例', icon: 'grid' },
-  { key: 'resources', label: '资源', icon: 'package' },
-  { key: 'downloads', label: '下载', icon: 'download' },
-  { key: 'accounts', label: '账户', icon: 'user' },
-  { key: 'settings', label: '设置', icon: 'settings' },
+const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings'; icon: string }[] = [
+  { key: 'home', labelKey: 'nav.home', icon: 'home' },
+  { key: 'instances', labelKey: 'nav.instances', icon: 'grid' },
+  { key: 'resources', labelKey: 'nav.resources', icon: 'package' },
+  { key: 'downloads', labelKey: 'nav.downloads', icon: 'download' },
+  { key: 'accounts', labelKey: 'nav.accounts', icon: 'user' },
+  { key: 'settings', labelKey: 'nav.settings', icon: 'settings' },
 ]
 
 /* 壁纸：像素柚园（几何场景） */
@@ -98,6 +98,11 @@ function Shell() {
     downloads: <Downloads />, accounts: <Accounts />, settings: <Settings />,
   }
 
+  const wpMode = app.settings.wallpaperMode
+  const wpSrc = wpMode === 'builtin' ? WALLPAPER : (wpMode === 'custom' || wpMode === 'folder') ? app.wallpaperUrl : null
+  const wpOpacity = (app.settings.wallpaperOpacity ?? 18) / 100
+  const wpBlur = app.settings.wallpaperBlur ?? 0
+
   return (
     <div className="desktop desktop-mode">
       <div className="window">
@@ -113,27 +118,27 @@ function Shell() {
           <span className="logo" data-tauri-drag-region><Logo />PomeloLauncher</span>
           <span className="spacer" data-tauri-drag-region />
           <div className="winbtns">
-            <button className="winbtn" aria-label="最小化" onClick={() => void windowMinimize()}><Icon name="minimize" size={14} /></button>
-            <button className="winbtn" aria-label="最大化" onClick={() => void windowToggleMaximize()}><Icon name="maximize" size={14} /></button>
-            <button className="winbtn close" aria-label="关闭" onClick={() => void windowClose()}><Icon name="x" size={14} /></button>
+            <button className="winbtn" aria-label={app.t('win.minimize')} onClick={() => void windowMinimize()}><Icon name="minimize" size={14} /></button>
+            <button className="winbtn" aria-label={app.t('win.maximize')} onClick={() => void windowToggleMaximize()}><Icon name="maximize" size={14} /></button>
+            <button className="winbtn close" aria-label={app.t('win.close')} onClick={() => void windowClose()}><Icon name="x" size={14} /></button>
           </div>
         </div>
 
         <div className="body-row">
           {/* 边栏 */}
-          <nav className="sidebar" aria-label="主导航">
+          <nav className="sidebar" aria-label={app.t('nav.aria')}>
             {NAV.map(n => (
               <button key={n.key} className={`nav-item ${app.page === n.key ? 'active' : ''}`} onClick={() => app.go(n.key)}
                 aria-current={app.page === n.key ? 'page' : undefined} style={{ position: 'relative' }}>
                 <Icon name={n.icon} />
-                <span>{n.label}</span>
+                <span>{app.t(n.labelKey)}</span>
                 {n.key === 'downloads' && activeDl > 0 && (
-                  <span style={{ position: 'absolute', top: 6, right: 10, width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} title={`${activeDl} 个下载进行中`} />
+                  <span style={{ position: 'absolute', top: 6, right: 10, width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} title={app.t('nav.activeDownloads', { count: activeDl })} />
                 )}
               </button>
             ))}
             <span className="spacer" />
-            <button className="iconbtn" aria-label="切换深浅主题"
+            <button className="iconbtn" aria-label={app.t('shell.toggleTheme')}
               onClick={() => app.setSettings({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })}>
               <Icon name={document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'} />
             </button>
@@ -142,7 +147,18 @@ function Shell() {
 
           {/* 内容区 */}
           <div className="content">
-            {app.settings.wallpaper && <div className="wallpaper" style={{ backgroundImage: `url("${WALLPAPER}")` }} />}
+            {wpSrc && (
+              <div
+                className={`wallpaper${wpMode === 'builtin' ? '' : ' custom-wp'}`}
+                style={{
+                  backgroundImage: `url("${wpSrc}")`,
+                  backgroundPosition: wpMode === 'builtin' ? 'bottom center' : 'center',
+                  opacity: wpOpacity,
+                  filter: wpBlur > 0 ? `blur(${wpBlur}px)` : undefined,
+                  transform: wpBlur > 0 ? 'scale(1.05)' : undefined,
+                }}
+              />
+            )}
             <div className="page-scroll">
               <div className="page-enter" key={app.page + (app.detailId ?? '')}>
                 {pages[app.page]}
@@ -160,31 +176,31 @@ function Shell() {
       {app.modal?.type === 'export-pack' && <ExportPackModal inst={app.modal.inst} />}
       {dragHot && (
         <div className="ygg-drop-overlay" aria-hidden>
-          <div className="ygg-drop-box">松开以添加外置登录认证服务器</div>
+          <div className="ygg-drop-box">{app.t('shell.yggDropHint')}</div>
         </div>
       )}
       {yggAsk && (
-        <Modal title="添加外置登录认证服务器" onClose={() => setYggAsk(null)}
+        <Modal title={app.t('shell.yggTitle')} onClose={() => setYggAsk(null)}
           footer={<>
-            <button className="btn ghost" onClick={() => setYggAsk(null)}>取消</button>
+            <button className="btn ghost" onClick={() => setYggAsk(null)}>{app.t('common.cancel')}</button>
             <button className="btn primary" onClick={() => {
               const s = yggAsk
               setYggAsk(null)
               rememberYggdrasilServer(s.name, s.url)
                 .catch(() => {})
                 .finally(() => app.openModal({ type: 'add-account', yggdrasil: s.url }))
-            }}>确认并登录</button>
+            }}>{app.t('shell.yggConfirm')}</button>
           </>}>
-          <p className="small muted" style={{ marginBottom: 8 }}>请核对服务器名称与 API 地址，不要添加来历不明的认证服务器。</p>
+          <p className="small muted" style={{ marginBottom: 8 }}>{app.t('shell.yggDesc')}</p>
           <div className="field" style={{ marginBottom: 8 }}>
-            <label>名称</label>
+            <label>{app.t('shell.yggName')}</label>
             <div>{yggAsk.name}</div>
           </div>
           <div className="field">
-            <label>Yggdrasil API 根</label>
+            <label>{app.t('shell.yggRoot')}</label>
             <div className="mono small" style={{ wordBreak: 'break-all' }}>{yggAsk.url}</div>
             {yggAsk.insecure && (
-              <span className="hint" style={{ color: 'var(--danger)' }}>该地址使用明文 HTTP，登录密码在传输中不加密。</span>
+              <span className="hint" style={{ color: 'var(--danger)' }}>{app.t('shell.yggInsecure')}</span>
             )}
           </div>
         </Modal>

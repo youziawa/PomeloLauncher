@@ -1,12 +1,13 @@
 /* PomeloLauncher 前端领域类型与界面常量 */
+import { t } from './i18n'
 
 export type LoaderType = 'Vanilla' | 'Fabric' | 'Forge' | 'NeoForge' | 'Quilt'
 export type IsolationMode = 'off' | 'saves' | 'full'
 
 export function isolationLabel(mode: IsolationMode) {
-  if (mode === 'off') return '不隔离'
-  if (mode === 'saves') return '隔离存档'
-  return '完全隔离'
+  if (mode === 'off') return t('isolation.off')
+  if (mode === 'saves') return t('isolation.saves')
+  return t('isolation.full')
 }
 
 export type IconKind = 'grass' | 'gear' | 'camera' | 'clock' | 'bug' | 'island'
@@ -63,13 +64,17 @@ export function recommendMemoryMB(availableMB: number, totalMB: number, loader: 
   return Math.floor((clamped + 128) / 256) * 256
 }
 
+export function tagColorLabel(tag: TagColor): string {
+  return t(`tag.${tag}`)
+}
+
 export function formatPlayTime(secs: number): string {
-  if (!secs || secs < 60) return secs > 0 ? `${secs} 秒` : ''
+  if (!secs || secs < 60) return secs > 0 ? t('time.secs', { n: secs }) : ''
   const mins = Math.floor(secs / 60)
-  if (mins < 60) return `${mins} 分钟`
+  if (mins < 60) return t('time.mins', { n: mins })
   const h = Math.floor(mins / 60)
   const m = mins % 60
-  return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`
+  return m > 0 ? t('time.hoursMins', { h, m }) : t('time.hours', { h })
 }
 
 export interface Account {
@@ -112,7 +117,7 @@ export interface ResourceItem {
   iconUrl?: string
 }
 
-export type DlStatus = 'downloading' | 'done' | 'error'
+export type DlStatus = 'downloading' | 'paused' | 'cancelled' | 'done' | 'error'
 
 export interface DownloadTask {
   id: string
@@ -126,6 +131,15 @@ export interface DownloadTask {
   error?: string
   instanceName?: string
   receivedMB?: number
+  canControl?: boolean
+  canRetry?: boolean
+}
+
+export function accentLabel(key: string): string {
+  if (key === 'green' || key === 'blue' || key === 'orange' || key === 'pink' || key === 'purple' || key === 'teal' || key === 'graphite' || key === 'yellow') {
+    return t(`accent.${key}`)
+  }
+  return key
 }
 
 export const ACCENTS = [
@@ -138,6 +152,10 @@ export const ACCENTS = [
   { key: 'graphite', label: '石墨', l: '#6B7280' },
   { key: 'yellow', label: '柚瓤黄', l: '#D9A03F' },
 ]
+
+export function getTips(): string[] {
+  return [t('tip.1'), t('tip.2'), t('tip.3'), t('tip.4')]
+}
 
 export const TIPS = [
   '柚子小贴士：版本下载永远由你确认发起，启动器不会在后台自动下载游戏版本。',

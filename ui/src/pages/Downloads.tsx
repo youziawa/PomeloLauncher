@@ -10,47 +10,112 @@ export default function Downloads() {
   const app = useApp()
   const dls = app.downloads
   const active = dls.filter(d => d.status === 'downloading')
+  const paused = dls.filter(d => d.status === 'paused')
   const done = dls.filter(d => d.status === 'done')
+  const finished = dls.filter(d => d.status === 'done' || d.status === 'cancelled')
   const totalSpeed = active.reduce((s, d) => s + d.speedMBs, 0)
 
   return (
     <div>
       <div className="page-head">
-        <h1>下载</h1>
-        <span className="muted small">多源调度 · 断点续传 · SHA1 全量校验</span>
+        <h1>{app.t('dl.title')}</h1>
+        <span className="muted small">{app.t('dl.subtitle')}</span>
       </div>
       <div className="card dl-summary">
-        <div className="stat"><b className="num">{active.length}</b><span>进行中</span></div>
-        <div className="stat"><b className="num">{totalSpeed.toFixed(1)} MB/s</b><span>总速度</span></div>
-        <div className="stat"><b className="num">{done.length}</b><span>已完成</span></div>
+        <div className="stat"><b className="num">{active.length}</b><span>{app.t('dl.active')}</span></div>
+        <div className="stat"><b className="num">{paused.length}</b><span>{app.t('dl.paused')}</span></div>
+        <div className="stat"><b className="num">{totalSpeed.toFixed(1)} MB/s</b><span>{app.t('dl.totalSpeed')}</span></div>
+        <div className="stat"><b className="num">{done.length}</b><span>{app.t('dl.done')}</span></div>
         <span className="grow" style={{ flex: 1 }} />
-        <button className="btn quiet sm" onClick={app.clearDone} disabled={done.length === 0}><Icon name="trash" size={14} />清除已完成</button>
+        <button className="btn quiet sm" onClick={app.clearDone} disabled={finished.length === 0}>
+          <Icon name="trash" size={14} />{app.t('dl.clearDone')}
+        </button>
       </div>
       <div className="card list-card">
         {dls.length === 0 ? (
-          <Empty icon="download" title="下载队列是空的" hint="安装实例、模组或整合包时，任务会出现在这里" action={<button className="btn soft sm" onClick={() => app.go('resources')}>去资源中心</button>} />
+          <Empty
+            icon="download"
+            title={app.t('dl.emptyTitle')}
+            hint={app.t('dl.emptyHint')}
+            action={<button className="btn soft sm" onClick={() => app.go('resources')}>{app.t('dl.goRes')}</button>}
+          />
         ) : dls.map(d => (
           <div key={d.id} className="dl-row">
-            <div className={`dl-kind ${d.status === 'done' ? 'done' : d.status === 'error' ? 'error' : ''}`}>
-              <Icon name={d.status === 'done' ? 'check' : d.status === 'error' ? 'alert' : KIND_ICON[d.kind]} />
+            <div className={`dl-kind ${d.status === 'done' ? 'done' : d.status === 'paused' ? 'paused' : d.status === 'cancelled' ? 'cancelled' : d.status === 'error' ? 'error' : ''}`}>
+              <Icon name={d.status === 'done' ? 'check' : d.status === 'paused' ? 'pause' : d.status === 'cancelled' ? 'x' : d.status === 'error' ? 'alert' : KIND_ICON[d.kind]} />
             </div>
             <div className="info">
               <div className="name">
                 <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 420 }}>{d.name}</span>
                 <span className={`chip ${d.source === 'BMCLAPI' ? 'primary' : 'outline'}`}>{d.source}</span>
                 {d.instanceName && <span className="chip"><Icon name="grid" size={11} />{d.instanceName}</span>}
-                {d.status === 'error' && <span className="chip danger">失败</span>}
+                {d.status === 'paused' && <span className="chip accent">{app.t('dl.chipPaused')}</span>}
+                {d.status === 'cancelled' && <span className="chip outline">{app.t('dl.chipCancelled')}</span>}
+                {d.status === 'error' && <span className="chip danger">{app.t('dl.chipError')}</span>}
               </div>
-              {d.status === 'error' ? (
-                <div className="sub" style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: 3 }}>{d.error}</div>
+              {d.status === 'error' || d.status === 'cancelled' ? (
+                <div className="sub" style={{ color: d.status === 'error' ? 'var(--danger)' : 'var(--muted)', fontSize: '0.8rem', marginTop: 3 }}>
+                  {d.error || app.t('dl.statusCancelled')}
+                </div>
               ) : (
                 <>
-                  <div className="progress" style={{ marginTop: 6 }}><i style={{ width: `${d.progress}%` }} /></div>
+                  <div className={`progress${d.status === 'paused' ? ' paused' : ''}`} style={{ marginTop: 6 }}>
+                    <i style={{ width: `${d.progress}%` }} />
+                  </div>
                   <div className="nums">
-                    <span>{d.status === 'done' ? '已完成 · 校验通过' : `${d.speedMBs.toFixed(1)} MB/s`}</span>
-                    <span>{d.receivedMB != null ? `${d.receivedMB.toFixed(1)} MB 已下载 · ${Math.floor(d.progress)}%` : `${Math.floor(d.progress)}%`}</span>
+                    <span>
+                      {d.status === 'done'
+                        ? app.t('dl.statusDone')
+                        : d.status === 'paused'
+                          ? app.t('dl.statusPaused')
+                          : `${d.speedMBs.toFixed(1)} MB/s`}
+                    </span>
+                    <span>
+                      {d.receivedMB != null
+                        ? app.t('dl.receivedPct', { mb: d.receivedMB.toFixed(1), pct: Math.floor(d.progress) })
+                        : `${Math.floor(d.progress)}%`}
+                    </span>
                   </div>
                 </>
+              )}
+            </div>
+            <div className="ops">
+              {d.status === 'downloading' && d.canControl && (
+                <>
+                  <button type="button" className="btn ghost sm" onClick={() => app.pauseDownload(d.id)}>
+                    <Icon name="pause" size={13} />{app.t('dl.pause')}
+                  </button>
+                  <button type="button" className="iconbtn danger" title={app.t('dl.cancel')} aria-label={app.t('dl.cancel')} onClick={() => app.cancelDownload(d.id)}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </>
+              )}
+              {d.status === 'paused' && d.canControl && (
+                <>
+                  <button type="button" className="btn primary sm" onClick={() => app.resumeDownload(d.id)}>
+                    <Icon name="play" size={13} />{app.t('dl.resume')}
+                  </button>
+                  <button type="button" className="iconbtn danger" title={app.t('dl.cancel')} aria-label={app.t('dl.cancel')} onClick={() => app.cancelDownload(d.id)}>
+                    <Icon name="x" size={14} />
+                  </button>
+                </>
+              )}
+              {(d.status === 'error' || d.status === 'cancelled') && (
+                <>
+                  {d.canRetry && (
+                    <button type="button" className="btn soft sm" onClick={() => app.retryDownload(d.id)}>
+                      <Icon name="refresh" size={13} />{app.t('dl.retry')}
+                    </button>
+                  )}
+                  <button type="button" className="iconbtn" title={app.t('dl.remove')} aria-label={app.t('dl.remove')} onClick={() => app.removeDownload(d.id)}>
+                    <Icon name="trash" size={14} />
+                  </button>
+                </>
+              )}
+              {d.status === 'done' && (
+                <button type="button" className="iconbtn" title={app.t('dl.remove')} aria-label={app.t('dl.remove')} onClick={() => app.removeDownload(d.id)}>
+                  <Icon name="x" size={14} />
+                </button>
               )}
             </div>
           </div>

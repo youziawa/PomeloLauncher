@@ -10,7 +10,12 @@ export interface SystemInfo {
 export interface AppConfig {
   theme: 'light' | 'dark' | 'system'
   accent: string
+  language: 'system' | 'zh-Hans' | 'zh-Hant' | 'en'
   wallpaper: boolean
+  wallpaper_mode: 'off' | 'builtin' | 'custom' | 'folder'
+  wallpaper_opacity: number
+  wallpaper_blur: number
+  wallpaper_folder: string
   motion: boolean
   font_scale: number
   visibility: string
@@ -105,6 +110,7 @@ export interface LoaderBuild {
 }
 
 export interface InstallProgress {
+  task_id?: string
   phase: 'resolve' | 'download' | 'done'
   current: number
   total: number
@@ -153,6 +159,13 @@ export const importConfig = () => invoke<AppConfig>('import_config')
 export const getCacheStats = () => invoke<CacheStats>('get_cache_stats')
 export const getSystemMemory = () => invoke<SystemMemoryStats>('get_system_memory')
 export const clearCache = () => invoke<number>('clear_cache')
+export const pickWallpaper = () => invoke<string>('pick_wallpaper')
+export const pickWallpaperFolder = () => invoke<string>('pick_wallpaper_folder')
+export const readWallpaper = () => invoke<string | null>('read_wallpaper')
+export const clearWallpaper = () => invoke<void>('clear_wallpaper')
+export const pauseDownloadTask = (taskId: string) => invoke<boolean>('pause_download_task', { taskId })
+export const resumeDownloadTask = (taskId: string) => invoke<boolean>('resume_download_task', { taskId })
+export const cancelDownloadTask = (taskId: string) => invoke<boolean>('cancel_download_task', { taskId })
 
 export const listJava = () => invoke<JavaInfo[]>('list_java')
 export const rescanJava = () => invoke<JavaInfo[]>('rescan_java_cmd')
@@ -180,10 +193,10 @@ export const listVersions = (limit = 30, kind = 'release') =>
   invoke<DesktopVersion[]>('list_versions', { limit, kind })
 export const listLoaderVersions = (gameVersion: string, loader: string) =>
   invoke<LoaderBuild[]>('list_loader_versions', { gameVersion, loader })
-export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string, withApi?: boolean) =>
-  invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation, withApi })
-export const changeInstanceLoader = (id: string, loader: string, loaderVersion?: string, withApi?: boolean) =>
-  invoke<DesktopInstance>('change_instance_loader', { id, loader, loaderVersion, withApi })
+export const createInstance = (name: string, version: string, loader: string, loaderVersion?: string, isolation?: string, withApi?: boolean, taskId?: string) =>
+  invoke<DesktopInstance>('create_instance', { name, version, loader, loaderVersion, isolation, withApi, taskId })
+export const changeInstanceLoader = (id: string, loader: string, loaderVersion?: string, withApi?: boolean, taskId?: string) =>
+  invoke<DesktopInstance>('change_instance_loader', { id, loader, loaderVersion, withApi, taskId })
 export const migrateInstance = (id: string, targetFolderId: string, moveFiles: boolean) =>
   invoke<DesktopInstance>('migrate_instance', { id, targetFolderId, moveFiles })
 export const pickInstanceIcon = (id: string) => invoke<string>('pick_instance_icon', { id })
@@ -211,7 +224,7 @@ export const renameInstance = (id: string, name: string) => invoke<DesktopInstan
 export const cloneInstance = (id: string, name: string, includeSaves = false) =>
   invoke<DesktopInstance>('clone_instance', { id, name, includeSaves })
 export const verifyInstance = (id: string) => invoke<VerifyReport>('verify_instance', { id })
-export const repairInstance = (id: string) => invoke<void>('repair_instance', { id })
+export const repairInstance = (id: string, taskId?: string) => invoke<void>('repair_instance', { id, taskId })
 export const exportLaunchScript = (id: string, accountUuid: string) =>
   invoke<string>('export_launch_script', { id, accountUuid })
 export const exportMrpack = (
@@ -219,9 +232,9 @@ export const exportMrpack = (
   opts: { includeMods: boolean; includeConfig: boolean; includeResourcepacks: boolean; includeShaderpacks: boolean },
 ) => invoke<string>('export_mrpack', { id, ...opts })
 export const deleteInstance = (id: string) => invoke<void>('delete_instance', { id })
-export const installInstance = (id: string, mirror: boolean) => invoke<void>('install_instance', { id, mirror })
-export const installMod = (instanceId: string, slug: string, category: string, versionId?: string) =>
-  invoke<string>('install_mod', { instanceId, slug, category, versionId })
+export const installInstance = (id: string, mirror: boolean, taskId?: string) => invoke<void>('install_instance', { id, mirror, taskId })
+export const installMod = (instanceId: string, slug: string, category: string, versionId?: string, taskId?: string) =>
+  invoke<string>('install_mod', { instanceId, slug, category, versionId, taskId })
 
 export interface ModVersionChoice {
   id: string
@@ -251,9 +264,9 @@ export const searchCurseforge = (apiKey: string, query: string, category: string
   invoke<CurseProjectHit[]>('search_curseforge', { apiKey, query, category, gameVersion, loader })
 export const listCurseFiles = (apiKey: string, modId: number, gameVersion?: string, loader?: string) =>
   invoke<ModVersionChoice[]>('list_curse_files', { apiKey, modId, gameVersion, loader })
-export const installCurseFile = (instanceId: string, modId: number, fileId: number, category: string, apiKey: string) =>
-  invoke<string>('install_curse_file', { instanceId, modId, fileId, category, apiKey })
-export const importMrpack = () => invoke<string>('import_mrpack')
+export const installCurseFile = (instanceId: string, modId: number, fileId: number, category: string, apiKey: string, taskId?: string) =>
+  invoke<string>('install_curse_file', { instanceId, modId, fileId, category, apiKey, taskId })
+export const importMrpack = (taskId?: string) => invoke<string>('import_mrpack', { taskId })
 export const deleteSave = (id: string, folder: string) => invoke<void>('delete_save', { id, folder })
 export const backupSave = (id: string, folder: string) => invoke<string>('backup_save', { id, folder })
 export const addGameServer = (id: string, name: string, address: string) =>
@@ -362,8 +375,8 @@ export const pickAndInstallMods = (id: string) =>
   invoke<number>('pick_and_install_mods', { id })
 export const checkModUpdates = (id: string) =>
   invoke<ModUpdateInfo[]>('check_mod_updates', { id })
-export const updateInstanceMod = (id: string, oldName: string, versionId: string) =>
-  invoke<string>('update_instance_mod', { id, oldName, versionId })
+export const updateInstanceMod = (id: string, oldName: string, versionId: string, taskId?: string) =>
+  invoke<string>('update_instance_mod', { id, oldName, versionId, taskId })
 
 /* 事件订阅 */
 export async function onInstallProgress(cb: (p: InstallProgress) => void): Promise<() => void> {

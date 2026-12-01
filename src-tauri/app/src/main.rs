@@ -12,11 +12,12 @@ use pomelo_core::content::{ResourcePackInfo, ShaderInfo};
 use pomelo_core::crash::Diagnosis;
 use pomelo_core::instance::{is_installed, now_local_minute, Instance, InstanceStore};
 use pomelo_core::java::{rescan_java, scan_java_with_root, JavaRuntime};
-use pomelo_downloader::{extract_natives, DownloadItem, Downloader};
+use pomelo_downloader::{extract_natives, DlError, DownloadControl, DownloadItem, Downloader};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -25,6 +26,38 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 struct AppState {
     store: InstanceStore,
     game: Arc<Mutex<Option<Child>>>,
+    tasks: Arc<Mutex<HashMap<String, DownloadControl>>>,
+}
+
+struct TaskGuard {
+    tasks: Arc<Mutex<HashMap<String, DownloadControl>>>,
+    id: String,
+}
+
+impl Drop for TaskGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.tasks.lock() {
+            map.remove(&self.id);
+        }
+    }
+}
+
+fn register_task(state: &AppState, task_id: Option<String>) -> (Option<String>, DownloadControl, Option<TaskGuard>) {
+    let clean = task_id.and_then(|s| {
+        let trimmed = s.trim().to_string();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    });
+    let ctrl = DownloadControl::new();
+    let guard = clean.as_ref().map(|id| {
+        if let Ok(mut map) = state.tasks.lock() {
+            map.insert(id.clone(), ctrl.clone());
+        }
+        TaskGuard {
+            tasks: state.tasks.clone(),
+            id: id.clone(),
+        }
+    });
+    (clean, ctrl, guard)
 }
 
 #[derive(Serialize, Clone)]
@@ -37,6 +70,8 @@ struct SystemInfo {
 
 #[derive(Serialize, Clone)]
 struct InstallProgress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    task_id: Option<String>,
     phase: String,
     current: usize,
     total: usize,
@@ -171,6 +206,90 @@ fn clear_cache(state: State<AppState>) -> Result<u64, String> {
     pomelo_core::config::clear_temp_cache(&state.store.root, &store.shared_dir()).map_err(|e| e.to_string())
 }
 
+/* ---------------- 壁纸 ---------------- */
+
+#[tauri::command]
+fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择背景图片")
+        .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
+        .blocking_pick_file();
+    let Some(file) = picked else {
+        return Err("已取消".into());
+    };
+    let path = file.into_path().map_err(|_| "无效的图片路径".to_string())?;
+    pomelo_core::config::set_custom_wallpaper(&state.store.root, &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState>) -> Result<String, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("选择随机壁纸文件夹")
+        .blocking_pick_folder();
+    let Some(folder) = picked else {
+        return Err("已取消".into());
+    };
+    let path = folder.into_path().map_err(|_| "无效的文件夹路径".to_string())?;
+    let mut cfg = pomelo_core::config::load_config(&state.store.root);
+    cfg.wallpaper_folder = path.display().to_string();
+    cfg.wallpaper_mode = "folder".into();
+    cfg.wallpaper = true;
+    pomelo_core::config::save_config(&state.store.root, &cfg).map_err(|e| e.to_string())?;
+    pomelo_core::config::read_wallpaper_data_url(&state.store.root)
+        .ok_or_else(|| "所选文件夹中没有支持的图片（PNG / JPG / WEBP / GIF）".into())
+}
+
+#[tauri::command]
+fn read_wallpaper(state: State<AppState>) -> Option<String> {
+    pomelo_core::config::read_wallpaper_data_url(&state.store.root)
+}
+
+#[tauri::command]
+fn clear_wallpaper(state: State<AppState>) -> Result<(), String> {
+    pomelo_core::config::clear_custom_wallpaper(&state.store.root).map_err(|e| e.to_string())
+}
+
+/* ---------------- 下载任务控制 ---------------- */
+
+#[tauri::command]
+fn pause_download_task(state: State<AppState>, task_id: String) -> bool {
+    if let Ok(map) = state.tasks.lock() {
+        if let Some(ctrl) = map.get(&task_id) {
+            ctrl.pause();
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn resume_download_task(state: State<AppState>, task_id: String) -> bool {
+    if let Ok(map) = state.tasks.lock() {
+        if let Some(ctrl) = map.get(&task_id) {
+            ctrl.resume();
+            return true;
+        }
+    }
+    false
+}
+
+#[tauri::command]
+fn cancel_download_task(state: State<AppState>, task_id: String) -> bool {
+    if let Ok(map) = state.tasks.lock() {
+        if let Some(ctrl) = map.get(&task_id) {
+            ctrl.cancel();
+            return true;
+        }
+    }
+    false
+}
+
 /* ---------------- Java ---------------- */
 
 #[tauri::command]
@@ -267,7 +386,9 @@ async fn create_instance(
     loader_version: Option<String>,
     isolation: Option<String>,
     with_api: Option<bool>,
+    task_id: Option<String>,
 ) -> Result<Instance, String> {
+    let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
     let mut inst = store
@@ -282,13 +403,29 @@ async fn create_instance(
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     if loader != "vanilla" {
-        materialize_loader(&app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
+        if let Err(e) = materialize_loader(
+            &app,
+            &state.store.root,
+            &store,
+            &mut inst,
+            cfg.source != "official",
+            cfg.concurrency,
+            task_id.as_deref(),
+            &ctrl,
+        )
+        .await
+        {
+            if ctrl.is_cancelled() {
+                let _ = store.delete_version(&inst.id);
+            }
+            return Err(e);
+        }
     } else {
         store.save(&inst).map_err(|e| e.to_string())?;
     }
     if with_api.unwrap_or(false) && (loader == "fabric" || loader == "quilt") {
         let slug = if loader == "quilt" { "qsl" } else { "fabric-api" };
-        install_slug(&store, &inst, slug, &loader)
+        install_slug(&store, &inst, slug, &loader, &ctrl)
             .await
             .map_err(|e| format!("实例已创建，但前置库下载失败：{e}"))?;
     }
@@ -302,12 +439,15 @@ async fn materialize_loader(
     inst: &mut Instance,
     mirror: bool,
     concurrency: usize,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
 ) -> Result<(), String> {
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let loader = inst.loader.clone();
     let want = inst.loader_version.clone().filter(|s| !s.is_empty());
     if loader == "forge" || loader == "neoforge" {
         store.save(inst).map_err(|e| e.to_string())?;
-        install_with_loader(app, launcher_root, store, &inst.id, mirror, concurrency).await?;
+        install_with_loader(app, launcher_root, store, &inst.id, mirror, concurrency, task_id, ctrl).await?;
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -345,11 +485,11 @@ async fn materialize_loader(
             })
             .or_else(|| want);
         store.save(inst).map_err(|e| e.to_string())?;
-        install_chain(app, store, inst, mirror, concurrency).await?;
+        install_chain(app, store, inst, mirror, concurrency, task_id, ctrl).await?;
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
-    install_chain(app, store, inst, mirror, concurrency).await
+    install_chain(app, store, inst, mirror, concurrency, task_id, ctrl).await
 }
 
 #[tauri::command]
@@ -360,7 +500,9 @@ async fn change_instance_loader(
     loader: String,
     loader_version: Option<String>,
     with_api: Option<bool>,
+    task_id: Option<String>,
 ) -> Result<InstanceView, String> {
+    let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -381,10 +523,20 @@ async fn change_instance_loader(
         store.save(&inst).map_err(|e| e.to_string())?;
     } else {
         store.save(&inst).map_err(|e| e.to_string())?;
-        materialize_loader(&app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
+        materialize_loader(
+            &app,
+            &state.store.root,
+            &store,
+            &mut inst,
+            cfg.source != "official",
+            cfg.concurrency,
+            task_id.as_deref(),
+            &ctrl,
+        )
+        .await?;
         if with_api.unwrap_or(false) && (next_loader == "fabric" || next_loader == "quilt") {
             let slug = if next_loader == "quilt" { "qsl" } else { "fabric-api" };
-            install_slug(&store, &inst, slug, &next_loader)
+            install_slug(&store, &inst, slug, &next_loader, &ctrl)
                 .await
                 .map_err(|e| format!("加载器已安装，但前置库下载失败：{e}"))?;
         }
@@ -393,7 +545,13 @@ async fn change_instance_loader(
     Ok(to_instance_view(&store, updated))
 }
 
-async fn install_slug(store: &InstanceStore, inst: &Instance, slug: &str, loader: &str) -> Result<(), String> {
+async fn install_slug(
+    store: &InstanceStore,
+    inst: &Instance,
+    slug: &str,
+    loader: &str,
+    ctrl: &DownloadControl,
+) -> Result<(), String> {
     let version = pomelo_core::modrinth::latest_version(slug, Some(&inst.mc_version), Some(loader))
         .await
         .map_err(|e| e.to_string())?;
@@ -406,7 +564,7 @@ async fn install_slug(store: &InstanceStore, inst: &Instance, slug: &str, loader
         sha1: file.hashes.get("sha1").cloned(),
         size: Some(file.size),
     };
-    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    Downloader::new(true, 4).download_controlled(&item, ctrl).await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -578,10 +736,26 @@ async fn verify_instance(state: State<'_, AppState>, id: String) -> Result<Verif
 }
 
 #[tauri::command]
-async fn repair_instance(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+async fn repair_instance(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    task_id: Option<String>,
+) -> Result<(), String> {
+    let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
-    install_with_loader(&app, &state.store.root, &store, &id, cfg.source != "official", cfg.concurrency).await
+    install_with_loader(
+        &app,
+        &state.store.root,
+        &store,
+        &id,
+        cfg.source != "official",
+        cfg.concurrency,
+        task_id.as_deref(),
+        &ctrl,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -793,20 +967,32 @@ async fn install_chain(
     inst: &Instance,
     mirror: bool,
     concurrency: usize,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
 ) -> Result<(), String> {
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let manifest_url = if mirror {
         pomelo_core::meta::BMCLAPI_MANIFEST
     } else {
         pomelo_core::meta::OFFICIAL_MANIFEST
     };
     let launch_id = pomelo_core::instance::launch_id(inst);
+    let tid = task_id.map(str::to_string);
     let _ = app.emit(
         "install-progress",
-        InstallProgress { phase: "resolve".into(), current: 0, total: 0, bytes: 0, message: format!("解析版本 {}", launch_id) },
+        InstallProgress {
+            task_id: tid.clone(),
+            phase: "resolve".into(),
+            current: 0,
+            total: 0,
+            bytes: 0,
+            message: format!("解析版本 {}", launch_id),
+        },
     );
     let chain = pomelo_core::meta::load_version_chain(&store.versions_dir(), &launch_id, manifest_url)
         .await
         .map_err(|e| e.to_string())?;
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let resolved = pomelo_core::meta::resolve_chain(&chain).map_err(|e| e.to_string())?;
     let env = pomelo_core::meta::Env::current();
 
@@ -893,20 +1079,41 @@ async fn install_chain(
         }
     }
 
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let total = items.len();
     let _ = app.emit(
         "install-progress",
-        InstallProgress { phase: "download".into(), current: 0, total, bytes: 0, message: format!("下载 {} 个文件", total) },
+        InstallProgress {
+            task_id: tid.clone(),
+            phase: "download".into(),
+            current: 0,
+            total,
+            bytes: 0,
+            message: format!("下载 {} 个文件", total),
+        },
     );
     let ah = app.clone();
-    let ticks = Arc::new(AtomicUsize::new(0));
+    let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+    let tid_cb = tid.clone();
     let summary = Downloader::new(mirror, concurrency.clamp(1, 64))
-        .download_all_with_progress(items, move |cur, total, bytes| {
-            let n = ticks.fetch_add(1, Ordering::SeqCst);
-            if n % 20 == 0 || cur == total {
+        .download_all_controlled_with_progress(items, ctrl, move |cur, total, bytes| {
+            let should_emit = cur == total
+                || last_emit
+                    .lock()
+                    .map(|mut t| {
+                        if t.elapsed() >= Duration::from_millis(120) {
+                            *t = Instant::now();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+            if should_emit {
                 let _ = ah.emit(
                     "install-progress",
                     InstallProgress {
+                        task_id: tid_cb.clone(),
                         phase: "download".into(),
                         current: cur,
                         total,
@@ -932,6 +1139,7 @@ async fn install_chain(
     let _ = app.emit(
         "install-progress",
         InstallProgress {
+            task_id: tid,
             phase: "done".into(),
             current: summary.downloaded + summary.skipped,
             total: summary.total,
@@ -946,10 +1154,27 @@ async fn install_chain(
 }
 
 #[tauri::command]
-async fn install_instance(app: tauri::AppHandle, state: State<'_, AppState>, id: String, mirror: bool) -> Result<(), String> {
+async fn install_instance(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    mirror: bool,
+    task_id: Option<String>,
+) -> Result<(), String> {
+    let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let store = store_of(&state);
-    install_with_loader(&app, &state.store.root, &store, &id, mirror, cfg.concurrency).await
+    install_with_loader(
+        &app,
+        &state.store.root,
+        &store,
+        &id,
+        mirror,
+        cfg.concurrency,
+        task_id.as_deref(),
+        &ctrl,
+    )
+    .await
 }
 
 async fn install_with_loader(
@@ -959,7 +1184,10 @@ async fn install_with_loader(
     id: &str,
     mirror: bool,
     concurrency: usize,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
 ) -> Result<(), String> {
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let mut inst = store.load(id).map_err(|e| e.to_string())?;
     let loader_missing = inst.loader != "vanilla"
         && match inst.launch_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -968,13 +1196,23 @@ async fn install_with_loader(
         };
     if loader_missing {
         if inst.loader == "forge" || inst.loader == "neoforge" {
-            run_official_installer(app, launcher_root, store, &inst).await?;
+            run_official_installer(app, launcher_root, store, &inst, task_id, ctrl).await?;
         } else if inst.loader == "fabric" || inst.loader == "quilt" {
-            return Box::pin(materialize_loader(app, launcher_root, store, &mut inst, mirror, concurrency)).await;
+            return Box::pin(materialize_loader(
+                app,
+                launcher_root,
+                store,
+                &mut inst,
+                mirror,
+                concurrency,
+                task_id,
+                ctrl,
+            ))
+            .await;
         }
     }
     let inst = store.load(id).map_err(|e| e.to_string())?;
-    install_chain(app, store, &inst, mirror, concurrency).await
+    install_chain(app, store, &inst, mirror, concurrency, task_id, ctrl).await
 }
 
 async fn run_official_installer(
@@ -982,7 +1220,11 @@ async fn run_official_installer(
     launcher_root: &std::path::Path,
     store: &InstanceStore,
     inst: &Instance,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
 ) -> Result<(), String> {
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
+    let tid = task_id.map(str::to_string);
     let mut inst = inst.clone();
     let loader_version = match inst.loader_version.clone().filter(|s| !s.trim().is_empty()) {
         Some(v) => v,
@@ -1004,6 +1246,7 @@ async fn run_official_installer(
         .instance_dir(&inst.id)
         .join(format!("{}-{}-installer.jar", inst.loader, loader_version));
     let _ = app.emit("install-progress", InstallProgress {
+        task_id: tid.clone(),
         phase: "download".into(), current: 0, total: 1, bytes: 0,
         message: format!("下载 {} {} 安装器", inst.loader, loader_version),
     });
@@ -1011,14 +1254,16 @@ async fn run_official_installer(
     let mut ok = false;
     for url in &urls {
         let item = DownloadItem { url: url.clone(), target: jar_path.clone(), sha1: None, size: None };
-        match Downloader::new(false, 1).download(&item).await {
+        match Downloader::new(false, 1).download_controlled(&item, ctrl).await {
             Ok(_) => { ok = true; break; }
+            Err(DlError::Cancelled) => return Err(DlError::Cancelled.to_string()),
             Err(e) => last_err = e.to_string(),
         }
     }
     if !ok {
         return Err(last_err);
     }
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let runtimes = scan_java_with_root(launcher_root);
     let required = pomelo_core::java::required_java_major(&inst.mc_version);
     let java_path = match pomelo_core::java::select_java_major(&runtimes, required)
@@ -1047,12 +1292,14 @@ async fn run_official_installer(
         .collect();
 
     let _ = app.emit("install-progress", InstallProgress {
+        task_id: tid,
         phase: "resolve".into(), current: 0, total: 1, bytes: 0,
         message: format!("运行 {} 官方安装器", inst.loader),
     });
     let jar_path2 = jar_path.clone();
     let game_dir2 = game_dir.clone();
-    let output = tauri::async_runtime::spawn_blocking(move || {
+    let ctrl_child = ctrl.clone();
+    let output = tauri::async_runtime::spawn_blocking(move || -> std::result::Result<std::process::Output, String> {
         let mut cmd = std::process::Command::new(&java_path);
         cmd.arg("-jar")
             .arg(&jar_path2)
@@ -1066,11 +1313,22 @@ async fn run_official_installer(
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        cmd.output()
+        let mut child = cmd.spawn().map_err(|e| format!("无法启动安装器：{e}"))?;
+        loop {
+            if ctrl_child.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(DlError::Cancelled.to_string());
+            }
+            match child.try_wait() {
+                Ok(Some(_)) => return child.wait_with_output().map_err(|e| format!("无法读取安装器输出：{e}")),
+                Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+                Err(e) => return Err(format!("安装器进程等待失败：{e}")),
+            }
+        }
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("无法启动安装器：{e}"))?;
+    .map_err(|e| e.to_string())??;
     let _ = std::fs::remove_file(&jar_path);
     let _ = std::fs::remove_file(game_dir.join(format!("{}-{}-installer.jar.log", inst.loader, loader_version)));
     if !output.status.success() {
@@ -1108,12 +1366,15 @@ async fn run_official_installer(
 
 #[tauri::command]
 async fn install_mod(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     instance_id: String,
     slug: String,
     category: String,
     version_id: Option<String>,
+    task_id: Option<String>,
 ) -> Result<String, String> {
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
     let store = store_of(&state);
     let inst = store.load(&instance_id).map_err(|e| e.to_string())?;
     let version = if let Some(id) = version_id.filter(|s| !s.trim().is_empty()) {
@@ -1135,14 +1396,31 @@ async fn install_mod(
         "shader" => "shaderpacks",
         _ => "mods",
     };
-    let target = store.game_dir(&inst.id).join(subdir).join(safe_name);
+    let target = store.game_dir(&inst.id).join(subdir).join(safe_name.clone());
     let item = DownloadItem {
         url: file.url.clone(),
         target,
         sha1: file.hashes.get("sha1").cloned(),
         size: Some(file.size),
     };
-    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    let ah = app.clone();
+    let tid_cb = tid.clone();
+    let fname = safe_name.clone();
+    Downloader::new(true, 4)
+        .download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
+            let tot = total.unwrap_or(0) as usize;
+            let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
+            let _ = ah.emit("install-progress", InstallProgress {
+                task_id: tid_cb.clone(),
+                phase: "download".into(),
+                current: cur,
+                total: tot,
+                bytes,
+                message: fname.clone(),
+            });
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(file.filename.clone())
 }
 
@@ -1299,16 +1577,19 @@ async fn list_curse_files(
 
 #[tauri::command]
 async fn install_curse_file(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     instance_id: String,
     mod_id: i64,
     file_id: i64,
     category: String,
     api_key: String,
+    task_id: Option<String>,
 ) -> Result<String, String> {
     if category == "modpack" || category == "world" {
         return Err("整合包和世界还不能直接装进实例目录".into());
     }
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
     let (url, file) = pomelo_core::curseforge::resolve_download(&api_key, mod_id, file_id)
         .await
         .map_err(|e| e.to_string())?;
@@ -1320,14 +1601,31 @@ async fn install_curse_file(
         "shader" => "shaderpacks",
         _ => "mods",
     };
-    let target = store.game_dir(&inst.id).join(subdir).join(safe_name);
+    let target = store.game_dir(&inst.id).join(subdir).join(safe_name.clone());
     let item = DownloadItem {
         url,
         target,
         sha1: file.sha1,
         size: if file.size > 0 { Some(file.size) } else { None },
     };
-    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    let ah = app.clone();
+    let tid_cb = tid.clone();
+    let fname = safe_name.clone();
+    Downloader::new(true, 4)
+        .download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
+            let tot = total.unwrap_or(0) as usize;
+            let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
+            let _ = ah.emit("install-progress", InstallProgress {
+                task_id: tid_cb.clone(),
+                phase: "download".into(),
+                current: cur,
+                total: tot,
+                bytes,
+                message: fname.clone(),
+            });
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(file.file_name)
 }
 
@@ -1375,11 +1673,14 @@ async fn check_mod_updates(state: State<'_, AppState>, id: String) -> Result<Vec
 
 #[tauri::command]
 async fn update_instance_mod(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     id: String,
     old_name: String,
     version_id: String,
+    task_id: Option<String>,
 ) -> Result<String, String> {
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
     let game_dir = store.game_dir(&inst.id);
@@ -1402,7 +1703,24 @@ async fn update_instance_mod(
         sha1: file.hashes.get("sha1").cloned(),
         size: Some(file.size),
     };
-    Downloader::new(true, 4).download(&item).await.map_err(|e| e.to_string())?;
+    let ah = app.clone();
+    let tid_cb = tid.clone();
+    let fname = safe_name.clone();
+    Downloader::new(true, 4)
+        .download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
+            let tot = total.unwrap_or(0) as usize;
+            let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
+            let _ = ah.emit("install-progress", InstallProgress {
+                task_id: tid_cb.clone(),
+                phase: "download".into(),
+                current: cur,
+                total: tot,
+                bytes,
+                message: fname.clone(),
+            });
+        })
+        .await
+        .map_err(|e| e.to_string())?;
     if safe_name != old_name {
         let _ = pomelo_core::content::delete_mod(&game_dir, &old_name);
     }
@@ -1425,7 +1743,11 @@ fn pick_and_install_mods(app: tauri::AppHandle, state: State<AppState>, id: Stri
 }
 
 #[tauri::command]
-async fn import_mrpack(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+async fn import_mrpack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    task_id: Option<String>,
+) -> Result<String, String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -1437,14 +1759,21 @@ async fn import_mrpack(app: tauri::AppHandle, state: State<'_, AppState>) -> Res
         return Err("已取消".into());
     };
     let path = file.into_path().map_err(|_| "这个位置不能当作本地文件打开".to_string())?;
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
     match pomelo_core::packs::sniff(&path).map_err(|e| e.to_string())? {
-        pomelo_core::packs::PackKind::Mrpack => import_modrinth_pack(&app, &state, &path).await,
-        pomelo_core::packs::PackKind::Curse => import_curse_pack(&app, &state, &path).await,
-        pomelo_core::packs::PackKind::MultiMc => import_multi_pack(&app, &state, &path).await,
+        pomelo_core::packs::PackKind::Mrpack => import_modrinth_pack(&app, &state, &path, tid.as_deref(), &ctrl).await,
+        pomelo_core::packs::PackKind::Curse => import_curse_pack(&app, &state, &path, tid.as_deref(), &ctrl).await,
+        pomelo_core::packs::PackKind::MultiMc => import_multi_pack(&app, &state, &path, tid.as_deref(), &ctrl).await,
     }
 }
 
-async fn import_modrinth_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, path: &std::path::Path) -> Result<String, String> {
+async fn import_modrinth_pack(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    path: &std::path::Path,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
+) -> Result<String, String> {
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let index = pomelo_core::mrpack::read_index(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
@@ -1453,21 +1782,35 @@ async fn import_modrinth_pack(app: &tauri::AppHandle, state: &State<'_, AppState
         .map_err(|e| e.to_string())?;
     inst.loader_version = index.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
-    if index.loader == "vanilla" {
-        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency).await?;
+    let res = if index.loader == "vanilla" {
+        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
+        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
+    };
+    if let Err(e) = res {
+        if ctrl.is_cancelled() {
+            let _ = store.delete_version(&inst.id);
+        }
+        return Err(e);
     }
     let game = store.game_dir(&inst.id);
     let overrides = pomelo_core::mrpack::extract_overrides(path, &game).map_err(|e| e.to_string())?;
     let total = index.files.len();
+    let tid = task_id.map(str::to_string);
     for (i, file) in index.files.iter().enumerate() {
+        if let Err(e) = ctrl.wait_if_paused().await {
+            if ctrl.is_cancelled() {
+                let _ = store.delete_version(&inst.id);
+            }
+            return Err(e.to_string());
+        }
         let rel = pomelo_core::mrpack::safe_rel(&file.path).map_err(|e| e.to_string())?;
         let dest = game.join(rel);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let _ = app.emit("install-progress", InstallProgress {
+            task_id: tid.clone(),
             phase: "download".into(),
             current: i,
             total,
@@ -1480,12 +1823,23 @@ async fn import_modrinth_pack(app: &tauri::AppHandle, state: &State<'_, AppState
             sha1: file.sha1.clone(),
             size: file.size,
         };
-        Downloader::new(cfg.source != "official", cfg.concurrency).download(&item).await.map_err(|e| e.to_string())?;
+        if let Err(e) = Downloader::new(cfg.source != "official", cfg.concurrency).download_controlled(&item, ctrl).await {
+            if ctrl.is_cancelled() {
+                let _ = store.delete_version(&inst.id);
+            }
+            return Err(e.to_string());
+        }
     }
     Ok(format!("{}（覆盖 {} 个文件，下载 {} 个）", index.name, overrides, total))
 }
 
-async fn import_curse_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, path: &std::path::Path) -> Result<String, String> {
+async fn import_curse_pack(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    path: &std::path::Path,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
+) -> Result<String, String> {
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let pack = pomelo_core::packs::read_curse(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
@@ -1494,16 +1848,30 @@ async fn import_curse_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
         .map_err(|e| e.to_string())?;
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
-    if pack.loader == "vanilla" {
-        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency).await?;
+    let res = if pack.loader == "vanilla" {
+        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
+        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
+    };
+    if let Err(e) = res {
+        if ctrl.is_cancelled() {
+            let _ = store.delete_version(&inst.id);
+        }
+        return Err(e);
     }
     let game = store.game_dir(&inst.id);
     let overrides = pomelo_core::packs::extract_prefixes(path, &game, &[&pack.overrides]).map_err(|e| e.to_string())?;
     let total = pack.files.len();
+    let tid = task_id.map(str::to_string);
     for (i, file) in pack.files.iter().enumerate() {
+        if let Err(e) = ctrl.wait_if_paused().await {
+            if ctrl.is_cancelled() {
+                let _ = store.delete_version(&inst.id);
+            }
+            return Err(e.to_string());
+        }
         let _ = app.emit("install-progress", InstallProgress {
+            task_id: tid.clone(),
             phase: "download".into(),
             current: i,
             total,
@@ -1519,12 +1887,23 @@ async fn import_curse_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let item = DownloadItem { url, target: dest, sha1: meta.sha1, size: if meta.size > 0 { Some(meta.size) } else { None } };
-        Downloader::new(cfg.source != "official", cfg.concurrency).download(&item).await.map_err(|e| e.to_string())?;
+        if let Err(e) = Downloader::new(cfg.source != "official", cfg.concurrency).download_controlled(&item, ctrl).await {
+            if ctrl.is_cancelled() {
+                let _ = store.delete_version(&inst.id);
+            }
+            return Err(e.to_string());
+        }
     }
     Ok(format!("{}（覆盖 {} 个文件，下载 {} 个模组）", pack.name, overrides, total))
 }
 
-async fn import_multi_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, path: &std::path::Path) -> Result<String, String> {
+async fn import_multi_pack(
+    app: &tauri::AppHandle,
+    state: &State<'_, AppState>,
+    path: &std::path::Path,
+    task_id: Option<&str>,
+    ctrl: &DownloadControl,
+) -> Result<String, String> {
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let pack = pomelo_core::packs::read_multi(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
@@ -1533,10 +1912,16 @@ async fn import_multi_pack(app: &tauri::AppHandle, state: &State<'_, AppState>, 
         .map_err(|e| e.to_string())?;
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
-    if pack.loader == "vanilla" {
-        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency).await?;
+    let res = if pack.loader == "vanilla" {
+        install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency).await?;
+        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
+    };
+    if let Err(e) = res {
+        if ctrl.is_cancelled() {
+            let _ = store.delete_version(&inst.id);
+        }
+        return Err(e);
     }
     let game = store.game_dir(&inst.id);
     let copied = pomelo_core::packs::extract_prefixes(path, &game, &[".minecraft", "minecraft", "overrides"])
@@ -2553,7 +2938,11 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { store, game: Arc::new(Mutex::new(None)) })
+        .manage(AppState {
+            store,
+            game: Arc::new(Mutex::new(None)),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
+        })
         .setup(move |app| {
             if let Some(target_id) = quick_launch_id {
                 let ah = app.handle().clone();
@@ -2573,6 +2962,13 @@ fn main() {
             get_cache_stats,
             get_system_memory,
             clear_cache,
+            pick_wallpaper,
+            pick_wallpaper_folder,
+            read_wallpaper,
+            clear_wallpaper,
+            pause_download_task,
+            resume_download_task,
+            cancel_download_task,
             list_java,
             rescan_java_cmd,
             list_versions,

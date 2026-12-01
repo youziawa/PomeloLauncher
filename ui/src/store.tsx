@@ -20,15 +20,28 @@ import {
   exportLaunchScript, exportMrpack, setModEnabled,
   createInstance as createDesktopInstance,
   changeInstanceLoader,
+  pickWallpaper as pickDesktopWallpaper,
+  pickWallpaperFolder as pickDesktopWallpaperFolder,
+  readWallpaper as readDesktopWallpaper,
+  clearWallpaper as clearDesktopWallpaper,
+  pauseDownloadTask, resumeDownloadTask, cancelDownloadTask,
   DesktopInstance, DesktopAccount, VerifyReport,
 } from './desktop'
+import { I18nKey, LocaleSetting, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from './i18n'
 
 export type Page = 'home' | 'instances' | 'resources' | 'downloads' | 'accounts' | 'settings'
+
+export type WallpaperMode = 'off' | 'builtin' | 'custom' | 'folder'
 
 export interface Settings {
   theme: 'light' | 'dark' | 'system'
   accent: string
+  language: LocaleSetting
   wallpaper: boolean
+  wallpaperMode: WallpaperMode
+  wallpaperOpacity: number
+  wallpaperBlur: number
+  wallpaperFolder: string
   motion: boolean
   fontScale: number
   visibility: string
@@ -54,7 +67,9 @@ export interface Settings {
 }
 
 const defaultSettings: Settings = {
-  theme: 'light', accent: 'green', wallpaper: false, motion: true, fontScale: 100,
+  theme: 'light', accent: 'green', language: 'zh-Hans',
+  wallpaper: false, wallpaperMode: 'off', wallpaperOpacity: 18, wallpaperBlur: 0, wallpaperFolder: '',
+  motion: true, fontScale: 100,
   visibility: 'hide', memory: 4096, autoMemory: true, preflight: true,
   source: 'bmclapi', customMirror: '', concurrency: 8, proxy: 'system', proxyUrl: '',
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', defaultGc: 'g1',
@@ -62,10 +77,23 @@ const defaultSettings: Settings = {
 }
 
 export function fromAppConfig(c: AppConfig): Settings {
+  const mode: WallpaperMode =
+    c.wallpaper_mode === 'builtin' || c.wallpaper_mode === 'custom' || c.wallpaper_mode === 'folder' || c.wallpaper_mode === 'off'
+      ? c.wallpaper_mode
+      : (c.wallpaper ? 'builtin' : 'off')
+  const lang: LocaleSetting =
+    c.language === 'system' || c.language === 'zh-Hans' || c.language === 'zh-Hant' || c.language === 'en'
+      ? c.language
+      : 'zh-Hans'
   return {
     theme: c.theme === 'dark' || c.theme === 'system' ? c.theme : 'light',
     accent: c.accent || 'green',
-    wallpaper: !!c.wallpaper,
+    language: lang,
+    wallpaper: mode !== 'off',
+    wallpaperMode: mode,
+    wallpaperOpacity: c.wallpaper_opacity || 18,
+    wallpaperBlur: c.wallpaper_blur ?? 0,
+    wallpaperFolder: c.wallpaper_folder || '',
     motion: c.motion !== false,
     fontScale: c.font_scale || 100,
     visibility: c.visibility || 'hide',
@@ -95,7 +123,12 @@ function toAppConfig(s: Settings): AppConfig {
   return {
     theme: s.theme,
     accent: s.accent,
-    wallpaper: s.wallpaper,
+    language: s.language,
+    wallpaper: s.wallpaperMode !== 'off',
+    wallpaper_mode: s.wallpaperMode,
+    wallpaper_opacity: s.wallpaperOpacity,
+    wallpaper_blur: s.wallpaperBlur,
+    wallpaper_folder: s.wallpaperFolder,
     motion: s.motion,
     font_scale: s.fontScale,
     visibility: s.visibility,
@@ -152,6 +185,18 @@ interface Ctx {
   addAccount: (a: Account) => void; removeAccount: (id: string) => void
   downloads: DownloadTask[]
   clearDone: () => void
+  pauseDownload: (id: string) => void
+  resumeDownload: (id: string) => void
+  cancelDownload: (id: string) => void
+  retryDownload: (id: string) => void
+  removeDownload: (id: string) => void
+  locale: ResolvedLocale
+  t: (key: I18nKey, vars?: Record<string, string | number>) => string
+  wallpaperUrl: string | null
+  pickCustomWallpaper: () => Promise<void>
+  pickRandomWallpaperFolder: () => Promise<void>
+  rerollWallpaper: () => Promise<void>
+  clearCustomWallpaper: () => Promise<void>
   startLaunch: (id?: string, serverOverride?: string) => void
   stopLaunch: () => void
   exportHelp: () => void
@@ -274,6 +319,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [, setClockTick] = useState(0)
   const dLaunchRef = useRef(dLaunch)
   dLaunchRef.current = dLaunch
+  const taskStatusRef = useRef<Record<string, DownloadTask['status']>>({})
+  const retryMapRef = useRef<Map<string, () => void>>(new Map())
+  const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null)
+
+  const locale = resolveLocale(settings.language)
+  setActiveLocale(locale)
+  const t = useCallback((key: I18nKey, vars?: Record<string, string | number>) => translate(key, vars), [locale])
+
+  useEffect(() => {
+    const map: Record<string, DownloadTask['status']> = {}
+    for (const d of downloads) map[d.id] = d.status
+    taskStatusRef.current = map
+  }, [downloads])
 
   /* 游戏运行态秒表刷新 */
   useEffect(() => {
@@ -292,6 +350,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       root.dataset.accent = settings.accent
       root.dataset.motion = settings.motion ? 'on' : 'off'
       root.style.fontSize = `${14 * settings.fontScale / 100}px`
+      root.lang = resolveLocale(settings.language)
     }
     apply()
     mq.addEventListener('change', apply)
@@ -344,6 +403,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .catch(e => console.warn('list_accounts failed', e))
     return () => { alive = false }
   }, [])
+
+  useEffect(() => {
+    if (!configLoaded) return
+    if (settings.wallpaperMode === 'custom' || settings.wallpaperMode === 'folder') {
+      readDesktopWallpaper().then(setWallpaperUrl).catch(() => setWallpaperUrl(null))
+    } else {
+      setWallpaperUrl(null)
+    }
+  }, [configLoaded, settings.wallpaperMode, settings.wallpaperFolder])
 
   useEffect(() => {
     void setNetConfig(
@@ -418,22 +486,129 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setModal({ type: 'crash' })
           })
       } else {
-        toast('游戏已退出', 'info')
+        toast(translate('toast.gameExited'), 'info')
       }
     }).then(u => { un = u }).catch(() => {})
     return () => { un?.() }
   }, [toast])
 
-  const setSettings = useCallback((patch: Partial<Settings>) => setSettingsState(s => ({ ...s, ...patch })), [])
+  const setSettings = useCallback((patch: Partial<Settings>) => setSettingsState(s => {
+    const next = { ...s, ...patch }
+    if (patch.wallpaperMode !== undefined) {
+      next.wallpaper = patch.wallpaperMode !== 'off'
+    } else if (patch.wallpaper !== undefined) {
+      next.wallpaperMode = patch.wallpaper ? (s.wallpaperMode === 'off' ? 'builtin' : s.wallpaperMode) : 'off'
+    }
+    return next
+  }), [])
   const replaceSettings = useCallback((next: Settings) => setSettingsState(next), [])
+
+  const pickCustomWallpaper = useCallback(async () => {
+    try {
+      const url = await pickDesktopWallpaper()
+      setWallpaperUrl(url)
+      setSettings({ wallpaperMode: 'custom', wallpaper: true })
+      toast(translate('set.wpSavedToast'), 'success')
+    } catch (e) {
+      if (String(e) !== '已取消') toast(String(e), 'danger')
+    }
+  }, [setSettings, toast])
+
+  const pickRandomWallpaperFolder = useCallback(async () => {
+    try {
+      const url = await pickDesktopWallpaperFolder()
+      const cfg = await loadConfig()
+      setSettings({ wallpaperMode: 'folder', wallpaper: true, wallpaperFolder: cfg.wallpaper_folder || '' })
+      setWallpaperUrl(url)
+      toast(translate('set.wpSavedToast'), 'success')
+    } catch (e) {
+      if (String(e) !== '已取消') toast(String(e), 'danger')
+    }
+  }, [setSettings, toast])
+
+  const rerollWallpaper = useCallback(async () => {
+    try {
+      const url = await readDesktopWallpaper()
+      if (url) setWallpaperUrl(url)
+    } catch { /* ignore */ }
+  }, [])
+
+  const clearCustomWallpaper = useCallback(async () => {
+    try {
+      await clearDesktopWallpaper()
+      setWallpaperUrl(null)
+      setSettings({ wallpaperMode: 'off', wallpaper: false })
+      toast(translate('set.wpClearedToast'), 'info')
+    } catch (e) {
+      toast(String(e), 'danger')
+    }
+  }, [setSettings, toast])
+
+  const attachTaskProgress = useCallback((taskId: string, formatName: (msg: string) => string) => {
+    const sample = { t: performance.now(), bytes: 0, speed: 0 }
+    return onInstallProgress(p => {
+      if (p.task_id && p.task_id !== taskId) return
+      const curStatus = taskStatusRef.current[taskId]
+      if (curStatus === 'paused' || curStatus === 'cancelled') return
+      const now = performance.now()
+      const dt = (now - sample.t) / 1000
+      const got = p.bytes ?? 0
+      if (dt >= 0.4 && got >= sample.bytes) {
+        sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
+        sample.t = now
+        sample.bytes = got
+      }
+      setDownloads(ts => ts.map(item => item.id === taskId && item.status === 'downloading' ? {
+        ...item,
+        progress: p.total ? Math.min(99, (p.current / p.total) * 100) : item.progress,
+        speedMBs: sample.speed,
+        receivedMB: got / (1024 * 1024),
+        name: formatName(p.message),
+      } : item))
+    })
+  }, [])
+
+  const isCancelErr = (e: unknown, taskId: string) =>
+    taskStatusRef.current[taskId] === 'cancelled' || String(e).includes('已取消')
+
+  const pauseDownload = useCallback((id: string) => {
+    taskStatusRef.current[id] = 'paused'
+    setDownloads(ts => ts.map(t => t.id === id && t.status === 'downloading' ? { ...t, status: 'paused', speedMBs: 0 } : t))
+    void pauseDownloadTask(id)
+    toast(translate('dl.pausedToast'), 'info')
+  }, [toast])
+
+  const resumeDownload = useCallback((id: string) => {
+    taskStatusRef.current[id] = 'downloading'
+    setDownloads(ts => ts.map(t => t.id === id && t.status === 'paused' ? { ...t, status: 'downloading' } : t))
+    void resumeDownloadTask(id)
+    toast(translate('dl.resumedToast'), 'info')
+  }, [toast])
+
+  const cancelDownload = useCallback((id: string) => {
+    taskStatusRef.current[id] = 'cancelled'
+    setDownloads(ts => ts.map(t => t.id === id ? { ...t, status: 'cancelled', speedMBs: 0, error: translate('dl.cancelledMsg') } : t))
+    void cancelDownloadTask(id)
+    toast(translate('dl.cancellingToast'), 'info')
+  }, [toast])
+
+  const retryDownload = useCallback((id: string) => {
+    const fn = retryMapRef.current.get(id)
+    if (fn) fn()
+  }, [])
+
+  const removeDownload = useCallback((id: string) => {
+    retryMapRef.current.delete(id)
+    setDownloads(ts => ts.filter(t => t.id !== id))
+  }, [])
 
   const startLaunch = useCallback((id?: string, serverOverride?: string) => {
     const inst = instances.find(i => i.id === (id ?? currentId))
-    if (!inst) { toast('未选择实例', 'warning'); return }
-    if (!inst.installed) { toast('请先安装游戏文件', 'warning'); return }
+    if (!inst) { toast(translate('toast.noInstSelected'), 'warning'); return }
+    if (!inst.installed) { toast(translate('toast.installFirst'), 'warning'); return }
     const acc = accounts.find(a => a.id === currentAccId)
     if (!acc) {
-      toast('请先添加账户（账户页）', 'warning')
+      toast(translate('toast.addAccountFirst'), 'warning')
       return
     }
     setCurrentId(inst.id)
@@ -443,9 +618,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     launchDesktopInstance(inst.id, acc.id, inst.memoryMB, settings.preflight, serverOverride, settings.visibility)
       .then(pid => {
         setDLaunch({ instanceId: inst.id, pid, startedAt: Date.now() })
-        toast(serverOverride ? `已启动并准备加入 ${serverOverride}` : '游戏已启动，正在加载资源…', 'success')
+        toast(serverOverride ? translate('toast.launchedDirect', { server: serverOverride }) : translate('toast.launched'), 'success')
       })
-      .catch(e => toast(`启动失败：${e}`, 'danger'))
+      .catch(e => toast(translate('toast.launchFailed', { err: String(e) }), 'danger'))
   }, [currentId, instances, accounts, currentAccId, toast, settings.preflight, settings.visibility])
   startLaunchRef.current = startLaunch
 
@@ -453,9 +628,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     stopDesktopGame()
       .then(() => {
         setDLaunch({ instanceId: null, pid: null, startedAt: 0 })
-        toast('已结束游戏', 'info')
+        toast(translate('toast.gameStopped'), 'info')
       })
-      .catch(e => toast(`结束失败：${e}`, 'danger'))
+      .catch(e => toast(translate('toast.stopFailed', { err: String(e) }), 'danger'))
   }, [toast])
 
   const disableCulpritAndRelaunch = useCallback(() => {
@@ -465,17 +640,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setModEnabled(instId, modName, false)
       .then(() => {
         setModal(null)
-        toast(`已禁用疑似肇事模组 ${modName}，正在重启…`, 'success')
+        toast(translate('toast.culpritDisabled', { mod: modName }), 'success')
         startLaunch(instId)
       })
-      .catch(e => toast(`禁用模组失败：${e}`, 'danger'))
+      .catch(e => toast(translate('toast.disableModFail', { err: String(e) }), 'danger'))
   }, [crashReport, startLaunch, toast])
 
   const exportHelp = useCallback(() => {
     const id = crashReport?.instanceId ?? dLaunchRef.current.instanceId ?? currentId
     exportHelpPack(id)
-      .then(path => toast(`求助包已导出（已脱敏 .zip）：${path}`, 'success'))
-      .catch(e => toast(`导出失败：${e}`, 'danger'))
+      .then(path => toast(translate('toast.helpExported', { path }), 'success'))
+      .catch(e => toast(String(e), 'danger'))
   }, [toast, currentId, crashReport])
 
   const dropInstance = useCallback((id: string) => {
@@ -510,38 +685,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const installResource = useCallback((res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => {
     const target = instances.find(i => i.id === (targetId ?? currentId))
     setModal(null)
-    if (!target) { toast('未选择目标实例', 'warning'); return }
+    if (!target) { toast(translate('toast.noTargetInst'), 'warning'); return }
     if (res.category === 'modpack' || (res.source === 'curseforge' && res.category === 'world')) {
-      toast(res.category === 'modpack' ? '整合包请使用实例页「导入整合包」' : '世界文件暂不支持直接装入实例', 'warning')
+      toast(res.category === 'modpack' ? translate('toast.packUseImport') : translate('toast.worldUnsupported'), 'warning')
       return
     }
     const taskId = `real-mod-${res.id}-${target.id}`
     const fromCurse = res.source === 'curseforge'
-    setDownloads(ts => [
-      { id: taskId, name: `${res.zhName}（${res.name}）→ ${target.name}`, kind: res.category === 'mod' ? 'mod' : 'pack', sizeMB: 0, progress: 5, speedMBs: 0, status: 'downloading', source: fromCurse ? 'CurseForge' : 'Modrinth', instanceName: target.name },
-      ...ts.filter(t => t.id !== taskId),
-    ])
-    const job = (async () => {
-      if (withDeps && res.deps) {
-        for (const dep of res.deps) {
-          await installDesktopMod(target.id, dep.id, 'mod')
+    const startJob = () => {
+      taskStatusRef.current[taskId] = 'downloading'
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: `${res.zhName}（${res.name}）→ ${target.name}`,
+          kind: res.category === 'mod' ? 'mod' : 'pack',
+          sizeMB: 0, progress: 5, speedMBs: 0, status: 'downloading',
+          source: fromCurse ? 'CurseForge' : 'Modrinth',
+          instanceName: target.name,
+          canControl: true, canRetry: true,
+        },
+        ...ts.filter(t => t.id !== taskId),
+      ])
+      ;(async () => {
+        let off: (() => void) | undefined
+        try {
+          off = await attachTaskProgress(taskId, msg => `${msg} → ${target.name}`)
+          if (withDeps && res.deps) {
+            for (const dep of res.deps) {
+              await installDesktopMod(target.id, dep.id, 'mod', undefined, taskId)
+            }
+          }
+          const fname = fromCurse
+            ? await installCurseFile(target.id, res.curseId ?? 0, Number(versionId), res.category, settings.curseforgeKey, taskId)
+            : res.slug
+              ? await installDesktopMod(target.id, res.slug, res.category, versionId, taskId)
+              : await Promise.reject(new Error('No download source'))
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, speedMBs: 0, status: 'done', name: `${fname} → ${target.name}` } : t))
+          setInstalledIds(ids => [...ids, res.id])
+          toast(translate('toast.modInstalled', { inst: target.name, file: fname }), 'success')
+        } catch (e) {
+          if (isCancelErr(e, taskId)) {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+          } else {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+            toast(translate('toast.installFailed', { err: String(e) }), 'danger')
+          }
+        } finally {
+          off?.()
         }
-      }
-      if (fromCurse) return installCurseFile(target.id, res.curseId ?? 0, Number(versionId), res.category, settings.curseforgeKey)
-      if (res.slug) return installDesktopMod(target.id, res.slug, res.category, versionId)
-      throw new Error('该资源没有可下载的来源')
-    })()
-    job
-      .then(fname => {
-        setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', name: `${fname} → ${target.name}` } : t))
-        setInstalledIds(ids => [...ids, res.id])
-        toast(`已安装到 ${target.name}：${fname}`, 'success')
-      })
-      .catch(e => {
-        setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', error: String(e) } : t))
-        toast(`安装失败：${e}`, 'danger')
-      })
-  }, [instances, currentId, settings.curseforgeKey, toast])
+      })()
+    }
+    retryMapRef.current.set(taskId, startJob)
+    startJob()
+  }, [instances, currentId, settings.curseforgeKey, toast, attachTaskProgress])
 
   const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => {
     const backendLoader = loader.toLowerCase()
@@ -550,144 +746,156 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const taskId = `real-create-${Date.now()}`
 
     setModal(null)
-    if (isModded) {
-      setPage('downloads')
-      toast(`开始创建「${name}」，正在后台安装 ${loader}${verNote} 与游戏文件…`, 'info')
-      setDownloads(ts => [
-        {
-          id: taskId,
-          name: `${name}（准备 ${loader}${verNote}…）`,
-          kind: 'game',
-          sizeMB: 0,
-          progress: 2,
-          speedMBs: 0,
-          status: 'downloading',
-          source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
-          instanceName: name,
-        },
-        ...ts.filter(t => t.id !== taskId),
-      ])
-    } else {
-      toast(`正在创建实例「${name}」…`, 'info')
-    }
+    const runCreate = () => {
+      if (isModded) {
+        taskStatusRef.current[taskId] = 'downloading'
+        setPage('downloads')
+        toast(translate('toast.creatingModded', { name, loader, ver: verNote }), 'info')
+        setDownloads(ts => [
+          {
+            id: taskId,
+            name: translate('store.preparingCreate', { name, loader, ver: verNote }),
+            kind: 'game',
+            sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
+            source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
+            instanceName: name,
+            canControl: true, canRetry: true,
+          },
+          ...ts.filter(t => t.id !== taskId),
+        ])
+      } else {
+        toast(translate('toast.creatingVanilla', { name }), 'info')
+      }
 
-    ;(async () => {
-      let off: (() => void) | undefined
-      try {
-        if (isModded) {
-          const sample = { t: performance.now(), bytes: 0, speed: 0 }
-          off = await onInstallProgress(p => {
-            const now = performance.now()
-            const dt = (now - sample.t) / 1000
-            const got = p.bytes ?? 0
-            if (dt >= 0.4 && got >= sample.bytes) {
-              sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
-              sample.t = now
-              sample.bytes = got
-            }
+      ;(async () => {
+        let off: (() => void) | undefined
+        try {
+          if (isModded) {
+            off = await attachTaskProgress(taskId, msg => `${name}（${msg}）`)
+          }
+          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation, withApi, isModded ? taskId : undefined)
+          const list = await listDesktopInstances()
+          const mapped = list.map(mapDesktopInstance)
+          setInstances(mapped)
+          setCurrentId(created.id)
+          if (isModded) {
             setDownloads(ts => ts.map(t => t.id === taskId ? {
-              ...t,
-              progress: p.total ? Math.min(99, (p.current / p.total) * 100) : 2,
-              speedMBs: sample.speed,
-              receivedMB: got / (1024 * 1024),
-              name: `${name}（${p.message}）`,
+              ...t, progress: 100, status: 'done', speedMBs: 0, name: `${name}（${loader}${verNote}）`,
             } : t))
-          })
+          } else {
+            setPage('instances')
+          }
+          const apiNote = withApi && (loader === 'Fabric' || loader === 'Quilt') ? (loader === 'Quilt' ? ' + QSL' : ' + Fabric API') : ''
+          toast(
+            loader === 'Vanilla'
+              ? translate('toast.createdVanilla', { name })
+              : translate('toast.createdModded', { name, loader, ver: verNote, api: apiNote }),
+            'success',
+          )
+        } catch (e) {
+          if (isModded) {
+            if (isCancelErr(e, taskId)) {
+              setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0, name: `${name}（${loader}${verNote}）` } : t))
+              toast(translate('toast.createCancelled', { name }), 'info')
+            } else {
+              setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e), name: `${name}（${loader}${verNote}）` } : t))
+              toast(translate('toast.createFailed', { err: String(e) }), 'danger')
+            }
+          } else {
+            toast(translate('toast.createFailed', { err: String(e) }), 'danger')
+          }
+        } finally {
+          off?.()
         }
+      })()
+    }
+    if (isModded) retryMapRef.current.set(taskId, runCreate)
+    runCreate()
+  }, [settings.isolation, settings.source, toast, attachTaskProgress])
 
-        const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation, withApi)
+  const importPack = useCallback(() => {
+    toast(translate('toast.importPickHint'), 'info')
+    const taskId = `real-pack-${Date.now()}`
+    let off: (() => void) | undefined
+    ;(async () => {
+      try {
+        off = await attachTaskProgress(taskId, msg => msg)
+        taskStatusRef.current[taskId] = 'downloading'
+        setDownloads(ts => [
+          {
+            id: taskId,
+            name: translate('store.importingPack'),
+            kind: 'pack',
+            sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
+            source: 'Modrinth',
+            canControl: true, canRetry: false,
+          },
+          ...ts,
+        ])
+        const res = await importMrpack(taskId)
         const list = await listDesktopInstances()
-        const mapped = list.map(mapDesktopInstance)
-        setInstances(mapped)
-        setCurrentId(created.id)
-        if (isModded) {
-          setDownloads(ts => ts.map(t => t.id === taskId ? {
-            ...t,
-            progress: 100,
-            status: 'done',
-            speedMBs: 0,
-            name: `${name}（${loader}${verNote}）`,
-          } : t))
-        } else {
-          setPage('instances')
-        }
-        const apiNote = withApi && (loader === 'Fabric' || loader === 'Quilt') ? (loader === 'Quilt' ? '，并附带 QSL' : '，并附带 Fabric API') : ''
-        toast(
-          loader === 'Vanilla'
-            ? `实例「${name}」已创建 · 游戏文件需在实例页确认安装`
-            : `实例「${name}」已创建，${loader}${verNote} 与游戏文件安装完成${apiNote}`,
-          'success',
-        )
+        setInstances(list.map(mapDesktopInstance))
+        setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, speedMBs: 0, status: 'done', name: res } : t))
+        toast(translate('toast.importedPack', { res }), 'success')
       } catch (e) {
-        if (isModded) {
-          setDownloads(ts => ts.map(t => t.id === taskId ? {
-            ...t,
-            status: 'error',
-            speedMBs: 0,
-            error: String(e),
-            name: `${name}（${loader}${verNote}）`,
-          } : t))
+        if (String(e) === '已取消' || isCancelErr(e, taskId)) {
+          setDownloads(ts => ts.filter(t => t.id !== taskId || taskStatusRef.current[taskId] === 'cancelled'))
+          if (taskStatusRef.current[taskId] === 'cancelled') {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+            toast(translate('toast.importCancelled'), 'info')
+          }
+        } else {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+          toast(String(e), 'danger')
         }
-        toast(`创建失败：${e}`, 'danger')
       } finally {
         off?.()
       }
     })()
-  }, [settings.isolation, settings.source, toast])
-
-  const importPack = useCallback(() => {
-    toast('选择 .mrpack、CurseForge 或 MultiMC 整合包。导入会先装游戏，再补齐包里的文件。', 'info')
-    importMrpack()
-      .then(async name => {
-        const list = await listDesktopInstances()
-        setInstances(list.map(mapDesktopInstance))
-        toast(`已导入：${name}`, 'success')
-      })
-      .catch(e => { if (String(e) !== '已取消') toast(String(e), 'danger') })
-  }, [toast])
+  }, [toast, attachTaskProgress])
 
   const installGame = useCallback((id: string) => {
     const inst = instances.find(i => i.id === id)
     if (!inst || inst.installed) return
     const taskId = `real-${id}`
-    const run = async () => {
+    const run = () => {
+      taskStatusRef.current[taskId] = 'downloading'
       setDownloads(ts => [
-        { id: taskId, name: `${inst.mcVersion} 游戏文件（准备中…）`, kind: 'game', sizeMB: 0, progress: 1, speedMBs: 0, status: 'downloading', source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI', instanceName: inst.name },
+        {
+          id: taskId,
+          name: translate('store.preparingGame', { ver: inst.mcVersion }),
+          kind: 'game',
+          sizeMB: 0, progress: 1, speedMBs: 0, status: 'downloading',
+          source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
+          instanceName: inst.name,
+          canControl: true, canRetry: true,
+        },
         ...ts.filter(t => t.id !== taskId),
       ])
-      let off: (() => void) | undefined
-      try {
-        const sample = { t: performance.now(), bytes: 0, speed: 0 }
-        off = await onInstallProgress(p => {
-          const now = performance.now()
-          const dt = (now - sample.t) / 1000
-          const got = p.bytes ?? 0
-          if (dt >= 0.4 && got >= sample.bytes) {
-            sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
-            sample.t = now
-            sample.bytes = got
+      ;(async () => {
+        let off: (() => void) | undefined
+        try {
+          off = await attachTaskProgress(taskId, msg => `${inst.mcVersion}（${msg}）`)
+          await installDesktopInstance(id, settings.source !== 'official', taskId)
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: inst.mcVersion } : t))
+          setInstances(list => list.map(i => i.id === id ? { ...i, installed: true } : i))
+          toast(translate('toast.gameInstalled'), 'success')
+        } catch (e) {
+          if (isCancelErr(e, taskId)) {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0, name: inst.mcVersion } : t))
+            toast(translate('toast.installCancelled'), 'info')
+          } else {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e), name: inst.mcVersion } : t))
+            toast(translate('toast.installFailed', { err: String(e) }), 'danger')
           }
-          setDownloads(ts => ts.map(t => t.id === taskId ? {
-            ...t,
-            progress: p.total ? Math.min(99, (p.current / p.total) * 100) : 2,
-            speedMBs: sample.speed,
-            receivedMB: got / (1024 * 1024),
-            name: `${inst.mcVersion} 游戏文件（${p.message}）`,
-          } : t))
-        })
-        await installDesktopInstance(id, settings.source !== 'official')
-        setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: `${inst.mcVersion} 游戏文件` } : t))
-        setInstances(list => list.map(i => i.id === id ? { ...i, installed: true } : i))
-        toast('游戏文件安装完成', 'success')
-      } catch (e) {
-        setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e), name: `${inst.mcVersion} 游戏文件` } : t))
-        toast(`安装失败：${e}`, 'danger')
-      } finally {
-        off?.()
-      }
+        } finally {
+          off?.()
+        }
+      })()
     }
-    void run()
-  }, [instances, toast, settings.source])
+    retryMapRef.current.set(taskId, run)
+    run()
+  }, [instances, toast, settings.source, attachTaskProgress])
 
   const value: Ctx = {
     page,
@@ -702,9 +910,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setAccounts(mapped)
           const found = mapped.find(x => x.name === a.name)
           if (found) setCurrentAccId(found.id)
-          toast(`账户「${a.name}」已添加并设为当前`, 'success')
+          toast(translate('toast.accAdded', { name: a.name }), 'success')
         })
-        .catch(e => toast(`添加失败：${e}`, 'danger'))
+        .catch(e => toast(translate('toast.addFailed', { err: String(e) }), 'danger'))
     },
     removeAccount: id => {
       removeDesktopAccount(id)
@@ -712,12 +920,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const mapped = list.map(mapDesktopAccount)
           setAccounts(mapped)
           if (!mapped.some(x => x.id === currentAccId)) setCurrentAccId(mapped[0]?.id ?? '')
-          toast('账户已删除', 'info')
+          toast(translate('toast.accRemoved'), 'info')
         })
-        .catch(e => toast(`删除失败：${e}`, 'danger'))
+        .catch(e => toast(translate('toast.deleteFailed', { err: String(e) }), 'danger'))
     },
     downloads,
-    clearDone: () => setDownloads(ds => ds.filter(d => d.status !== 'done')),
+    clearDone: () => setDownloads(ds => ds.filter(d => d.status !== 'done' && d.status !== 'cancelled')),
+    pauseDownload, resumeDownload, cancelDownload, retryDownload, removeDownload,
+    locale, t,
+    wallpaperUrl, pickCustomWallpaper, pickRandomWallpaperFolder, rerollWallpaper, clearCustomWallpaper,
     startLaunch, stopLaunch, exportHelp, disableCulpritAndRelaunch,
     settings, setSettings, replaceSettings,
     sysMemory,
@@ -729,16 +940,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (usesGlobal) {
         const auto = settings.autoMemory
         const memoryMB = auto ? recommendMemoryMB(avail, total, inst.loader, inst.modsCount) : settings.memory
-        const javaLabel = settings.javaPath ? `全局 (${settings.javaPath.split(/[\\/]/).pop()})` : 'Java（自动匹配）'
+        const javaLabel = settings.javaPath ? `Java (${settings.javaPath.split(/[\\/]/).pop()})` : translate('set.globalJavaAuto')
         return { usesGlobal: true, autoMemory: auto, memoryMB, javaLabel, gc: settings.defaultGc || 'g1' }
       }
       const auto = !!inst.autoMemory
       const memoryMB = auto ? recommendMemoryMB(avail, total, inst.loader, inst.modsCount) : inst.memoryMB
-      return { usesGlobal: false, autoMemory: auto, memoryMB, javaLabel: inst.java, gc: inst.gc || 'g1' }
+      const javaLabel = inst.javaPath ? `Java (${inst.javaPath.split(/[\\/]/).pop()})` : translate('set.globalJavaAuto')
+      return { usesGlobal: false, autoMemory: auto, memoryMB, javaLabel, gc: inst.gc || 'g1' }
     },
     settingsCatRequest,
     clearSettingsCatRequest: () => setSettingsCatRequest(null),
-    openGlobalLaunchSettings: () => { setSettingsCatRequest('launch'); setPage('settings'); setDetailId(null) },
+    openGlobalLaunchSettings: () => { setSettingsCatRequest('game'); setPage('settings'); setDetailId(null) },
     toasts, toast,
     modal, openModal: setModal, closeModal: () => setModal(null),
     installedIds, installResource, createInstance, importPack, installGame,
@@ -750,17 +962,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const verNote = loaderVersion ? ` ${loaderVersion}` : ''
       const taskId = `real-loader-${id}-${Date.now()}`
       if (isModded) {
+        taskStatusRef.current[taskId] = 'downloading'
         setDownloads(ts => [
           {
             id: taskId,
-            name: `${name}（切换 ${loader}${verNote}…）`,
+            name: translate('store.preparingLoader', { name, loader, ver: verNote }),
             kind: 'game',
-            sizeMB: 0,
-            progress: 2,
-            speedMBs: 0,
-            status: 'downloading',
+            sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
             source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
             instanceName: name,
+            canControl: true, canRetry: false,
           },
           ...ts.filter(t => t.id !== taskId),
         ])
@@ -768,37 +979,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       let off: (() => void) | undefined
       try {
         if (isModded) {
-          const sample = { t: performance.now(), bytes: 0, speed: 0 }
-          off = await onInstallProgress(p => {
-            const now = performance.now()
-            const dt = (now - sample.t) / 1000
-            const got = p.bytes ?? 0
-            if (dt >= 0.4 && got >= sample.bytes) {
-              sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
-              sample.t = now
-              sample.bytes = got
-            }
-            setDownloads(ts => ts.map(t => t.id === taskId ? {
-              ...t,
-              progress: p.total ? Math.min(99, (p.current / p.total) * 100) : 4,
-              speedMBs: sample.speed,
-              receivedMB: got / (1024 * 1024),
-              name: `${name}（${p.message}）`,
-            } : t))
-          })
+          off = await attachTaskProgress(taskId, msg => `${name}（${msg}）`)
         }
-        const updated = await changeInstanceLoader(id, backendLoader, loaderVersion, withApi)
+        const updated = await changeInstanceLoader(id, backendLoader, loaderVersion, withApi, isModded ? taskId : undefined)
         const mapped = mapDesktopInstance(updated)
         setInstances(list => list.map(i => i.id === id ? mapped : i))
         if (isModded) {
           setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: `${name}（${loader}${verNote}）` } : t))
         }
-        toast(loader === 'Vanilla' ? `已切换为原版（${inst?.mcVersion ?? ''}）` : `已为「${name}」安装 ${loader}${verNote}`, 'success')
+        toast(loader === 'Vanilla' ? translate('toast.loaderSwitchedVanilla', { ver: inst?.mcVersion ?? '' }) : translate('toast.loaderInstalled', { name, loader, ver: verNote }), 'success')
       } catch (e) {
         if (isModded) {
-          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+          if (isCancelErr(e, taskId)) {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+            toast(translate('toast.loaderCancelled'), 'info')
+          } else {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+            toast(translate('toast.loaderFailed', { err: String(e) }), 'danger')
+          }
+        } else {
+          toast(translate('toast.loaderFailed', { err: String(e) }), 'danger')
         }
-        toast(`切换加载器失败：${e}`, 'danger')
         throw e
       } finally {
         off?.()
@@ -824,34 +1025,65 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const mapped = mapDesktopInstance(d)
           setInstances(list => list.map(i => i.id === id ? mapped : i))
         })
-        .catch(e => toast(`保存失败：${e}`, 'danger'))
+        .catch(e => toast(String(e), 'danger'))
     },
     renameInstance: async (id, name) => {
       const d = await renameDesktopInstance(id, name)
       const mapped = mapDesktopInstance(d)
       setInstances(list => list.map(i => i.id === id ? mapped : i))
-      toast(`已重命名为「${mapped.name}」`, 'success')
+      toast(translate('toast.renamed', { name: mapped.name }), 'success')
     },
     cloneInstance: async (id, name, includeSaves = false) => {
       await cloneDesktopInstance(id, name, includeSaves)
       await reloadInstances()
-      toast(`已复制生成实例「${name}」`, 'success')
+      toast(translate('toast.cloned', { name }), 'success')
     },
     verifyAndRepair: async id => verifyDesktopInstance(id),
     runRepair: async id => {
-      toast('正在校验并修复缺失游戏文件…', 'info')
-      await repairDesktopInstance(id)
-      await reloadInstances()
-      toast('完整性修复完成', 'success')
+      const inst = instances.find(i => i.id === id)
+      const name = inst?.name ?? id
+      const taskId = `real-repair-${id}-${Date.now()}`
+      taskStatusRef.current[taskId] = 'downloading'
+      toast(translate('toast.repairing'), 'info')
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: translate('store.preparingRepair', { name }),
+          kind: 'asset',
+          sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
+          source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
+          instanceName: name,
+          canControl: true, canRetry: false,
+        },
+        ...ts,
+      ])
+      let off: (() => void) | undefined
+      try {
+        off = await attachTaskProgress(taskId, msg => `${name}（${msg}）`)
+        await repairDesktopInstance(id, taskId)
+        setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: `${name} · ${translate('toast.repaired')}` } : t))
+        await reloadInstances()
+        toast(translate('toast.repaired'), 'success')
+      } catch (e) {
+        if (isCancelErr(e, taskId)) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+          toast(translate('toast.repairCancelled'), 'info')
+        } else {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+          toast(translate('toast.repairFailed', { err: String(e) }), 'danger')
+        }
+      } finally {
+        off?.()
+      }
     },
     exportScript: async id => {
       const acc = accounts.find(a => a.id === currentAccId)?.id ?? ''
       const out = await exportLaunchScript(id, acc)
-      toast(`启动脚本已导出（AccessToken 已脱敏）：${out}`, 'success')
+      toast(translate('toast.scriptExported', { path: out }), 'success')
     },
     exportPack: async (id, opts) => {
       const out = await exportMrpack(id, opts)
-      toast(`整合包已导出：${out}`, 'success')
+      toast(translate('toast.packExported', { path: out }), 'success')
     },
   }
 

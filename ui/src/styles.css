@@ -199,13 +199,17 @@ a:hover { text-decoration: underline; }
 .sidebar .ver { font-size: 0.71rem; color: var(--muted); }
 
 /* ---- 内容区 ---- */
-.content { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
+.content { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
 .wallpaper {
   position: absolute; inset: 0; pointer-events: none;
   background-repeat: no-repeat; background-position: bottom center; background-size: cover;
   opacity: 0.16;
+  transition: opacity 220ms var(--ease), filter 220ms var(--ease);
 }
 [data-theme="dark"] .wallpaper { opacity: 0.10; }
+[data-theme="dark"] .wallpaper.custom-wp::after {
+  content: ""; position: absolute; inset: 0; background: rgba(16, 18, 12, 0.36); pointer-events: none;
+}
 .page-scroll { flex: 1; overflow-y: auto; padding: var(--page-pad); position: relative; }
 .page-enter { animation: pageIn 240ms var(--ease); }
 @keyframes pageIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
@@ -671,7 +675,14 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .dl-kind { width: 34px; height: 34px; border-radius: 9px; flex: none; display: flex; align-items: center; justify-content: center; background: var(--primary-soft); color: var(--primary); }
 .dl-kind svg { width: 17px; height: 17px; }
 .dl-kind.done { background: var(--success-soft); color: var(--success); }
+.dl-kind.paused { background: var(--warning-soft); color: var(--warning); }
+.dl-kind.cancelled { background: var(--surface-3); color: var(--muted); }
 .dl-kind.error { background: var(--danger-soft); color: var(--danger); }
+.progress.paused i { background: var(--warning); }
+.wp-preview {
+  width: 112px; height: 64px; border-radius: 9px; border: 1px solid var(--border);
+  background: var(--surface-2) center / cover no-repeat; flex: none;
+}
 
 /* ============================================================
    账户页

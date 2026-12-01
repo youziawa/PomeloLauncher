@@ -7,6 +7,7 @@ import { blockForKind, blockForVersion } from './mcBlocks'
 import { ClassicFace, classicSkinUrl } from './officialSkins'
 import { fetchModrinthIcon, headUrl, skinUrl, preloadImage, isSkinRemoteDisabled, disableSkinRemote } from './net'
 import { useApp } from './store'
+import { t } from './i18n'
 import { mojangSkin, readInstanceIcon, SystemMemoryStats, yggdrasilSkin } from './desktop'
 
 /* ---------------- 图标系统：手绘 SVG，统一 1.8 描边 ---------------- */
@@ -63,6 +64,7 @@ const P: Record<string, React.ReactNode> = {
   bell: <><path d="M6 9a6 6 0 0 1 12 0c0 5 2 6 2 6H4s2-1 2-6" /><path d="M10 19a2.2 2.2 0 0 0 4 0" /></>,
   wifi: <><path d="M2.5 9a14 14 0 0 1 19 0" /><path d="M6 12.5a9 9 0 0 1 12 0" /><path d="M9.5 16a4.5 4.5 0 0 1 5 0" /><path d="M12 19.2v.2" /></>,
   eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" /></>,
+  edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>,
   gamepad: <><path d="M6 9h12a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2L15 14H9l-1.8 2A3 3 0 0 1 2 14v-1a4 4 0 0 1 4-4Z" /><path d="M7 11.5v2M6 12.5h2M16 11.5v.2M18 13v.2" /></>,
 }
 
@@ -110,7 +112,7 @@ export function Modal({ title, onClose, children, footer, wide, className }: {
       <div className={`modal${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true">
         <div className="modal-head">
           <h3>{title}</h3>
-          <button className="iconbtn" onClick={onClose} aria-label="关闭"><Icon name="x" /></button>
+          <button className="iconbtn" onClick={onClose} aria-label={t('win.close')}><Icon name="x" /></button>
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
@@ -216,7 +218,7 @@ export function Skin3D({ skin = 'steve', name, texture, slim, width = 92, height
     }
     return () => { disposed = true; viewer.dispose() }
   }, [skin, name, texture, slim, motionOff, width, height])
-  return <div className="skin-stage" style={{ width, height }}><canvas ref={canvasRef} style={{ width, height }} aria-label="3D 皮肤预览" /></div>
+  return <div className="skin-stage" style={{ width, height }}><canvas ref={canvasRef} style={{ width, height }} aria-label={t('ui.skin3dAria')} /></div>
 }
 
 const yggSkinCache = new Map<string, { dataUrl: string; slim: boolean }>()
@@ -264,7 +266,7 @@ function SkinFace({ src, size }: { src: string; size: number }) {
     }
     img.src = src
   }, [src, size])
-  return <canvas ref={ref} className="acc-head" width={size} height={size} style={{ width: size, height: size }} aria-label="皮肤头像" />
+  return <canvas ref={ref} className="acc-head" width={size} height={size} style={{ width: size, height: size }} aria-label={t('ui.skinHeadAria')} />
 }
 
 /* ---------------- 玩家头像：优先真实头像（Mojang/Yggdrasil 纹理渲染），失败回退默认模板 ---------------- */
@@ -401,14 +403,14 @@ export function Select({ value, onChange, options, ariaLabel, width, disabled }:
 }
 
 export function LoaderChip({ loader, version }: { loader: string; version?: string }) {
-  if (loader === 'Vanilla') return <span className="chip outline">原版</span>
+  if (loader === 'Vanilla') return <span className="chip outline">{t('common.vanilla')}</span>
   return <span className="chip primary">{loader}{version ? ` ${version}` : ''}</span>
 }
 
 export function TagDot({ tag }: { tag?: TagColor }) {
   if (!tag) return null
   const info = TAG_COLORS[tag]
-  return <span className="tag-dot" style={{ background: info.hex }} title={`标签：${info.label}`} />
+  return <span className="tag-dot" style={{ background: info.hex }} title={t('tag.label', { label: t(`tag.${tag}`) })} />
 }
 
 export function PingChip({ ping }: { ping: number }) {
@@ -472,18 +474,18 @@ export function MemoryAllocator({
           <Toggle
             checked={auto}
             onChange={v => onChange(v ? { auto: true } : { auto: false, memoryMB: recMB })}
-            label="自动分配内存"
+            label={t('mem.autoToggle')}
           />
-          <span>自动分配内存</span>
+          <span>{t('mem.autoToggle')}</span>
           <span className={`chip ${auto ? 'primary' : 'outline'}`}>
-            {auto ? '智能推荐' : '手动分配'}
+            {auto ? t('mem.smartRec') : t('mem.manual')}
           </span>
         </label>
         <div className="mem-readout">
           <span className="mem-gib num">{(effectiveMB / 1024).toFixed(2)} GiB</span>
           <span className="muted small num">({effectiveMB} MiB)</span>
           {onRefreshSys && (
-            <button type="button" className="iconbtn" title="刷新系统内存占用" aria-label="刷新系统内存" onClick={onRefreshSys}>
+            <button type="button" className="iconbtn" title={t('mem.refreshSys')} aria-label={t('mem.refreshSys')} onClick={onRefreshSys}>
               <Icon name="refresh" size={13} />
             </button>
           )}
@@ -499,7 +501,7 @@ export function MemoryAllocator({
           step={256}
           value={Math.min(maxSliderMB, Math.max(1024, effectiveMB))}
           onChange={e => onChange({ auto: false, memoryMB: Number(e.target.value) })}
-          aria-label="内存分配滑块"
+          aria-label={t('mem.sliderAria')}
         />
         <div className="mem-input-wrap">
           <input
@@ -512,7 +514,7 @@ export function MemoryAllocator({
             onChange={e => setDraft(e.target.value)}
             onBlur={commitDraft}
             onKeyDown={e => { if (e.key === 'Enter') commitDraft() }}
-            aria-label="内存大小 (MiB)"
+            aria-label={t('mem.inputAria')}
           />
           <span className="muted small">MiB</span>
         </div>
@@ -533,21 +535,21 @@ export function MemoryAllocator({
         </div>
       )}
 
-      <div className="mem-bar" role="img" aria-label={`系统已用 ${(usedMB / 1024).toFixed(1)} GiB，游戏分配 ${(effectiveMB / 1024).toFixed(1)} GiB，总内存 ${(totalMB / 1024).toFixed(1)} GiB`}>
+      <div className="mem-bar" role="img" aria-label={t('mem.barAria', { used: (usedMB / 1024).toFixed(1), alloc: (effectiveMB / 1024).toFixed(1), total: (totalMB / 1024).toFixed(1) })}>
         <span className="mem-seg used" style={{ width: `${usedPct}%` }} />
         <span className={`mem-seg alloc ${barTone}`} style={{ width: `${allocPct}%` }} />
       </div>
 
       <div className="mem-legend num">
-        <span><i className="dot used" />系统已用 {(usedMB / 1024).toFixed(1)} GiB</span>
-        <span><i className={`dot alloc ${barTone}`} />游戏分配 {(effectiveMB / 1024).toFixed(1)} GiB</span>
-        <span><i className="dot free" />剩余可用 {(freeAfterMB / 1024).toFixed(1)} GiB / 总计 {(totalMB / 1024).toFixed(1)} GiB</span>
+        <span><i className="dot used" />{t('mem.used', { val: (usedMB / 1024).toFixed(1) })}</span>
+        <span><i className={`dot alloc ${barTone}`} />{t('mem.alloc', { val: (effectiveMB / 1024).toFixed(1) })}</span>
+        <span><i className="dot free" />{t('mem.free', { free: (freeAfterMB / 1024).toFixed(1), total: (totalMB / 1024).toFixed(1) })}</span>
       </div>
 
       {overAvail && (
         <div className="mem-warn">
           <Icon name="alert" size={14} />
-          <span>分配内存超过当前系统可用内存（可用 {(availMB / 1024).toFixed(1)} GiB），启动可能报错或引发系统卡顿。</span>
+          <span>{t('mem.overWarn', { avail: (availMB / 1024).toFixed(1) })}</span>
         </div>
       )}
     </div>

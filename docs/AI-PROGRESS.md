@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-12-01 11:29 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
+> 最后更新：2026-12-01 15:10 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -102,7 +102,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 ## 5. Backlog（按建议顺序）
 
 - M1：已闭环（多段 Range 分片下载、TOML 外置崩溃规则引擎 16 条、微软令牌刷新、`customMirror` + HTTP/SOCKS5 手动代理、CurseForge/MultiMC/Modrinth 导入、完整 `.part` 命名与安全路径审计）；Microsoft 端到端登录后仍待真机账户实测。
-- M2：核心能力已完成（HMCL/SJMCL 标准 `.minecraft/versions/<id>/pomelo.json` 目录互通与智能认领、90+ 模组中英词典、资源包 `options.txt`/光影 `iris.properties` 真实读写、截图缩略图与灯箱、实时日志流、实例收藏/标签/克隆/改名/校验修复、`.mrpack` 与脱敏启动脚本导出、`AppConfig` 持久化导入导出、缓存统计清理）；剩余：i18n 多语言切换与扩展插件机制。
+- M2：核心能力已完成（HMCL/SJMCL 标准 `.minecraft/versions/<id>/pomelo.json` 目录互通与智能认领、90+ 模组中英词典、资源包 `options.txt`/光影 `iris.properties` 真实读写、截图缩略图与灯箱、实时日志流、实例收藏/标签/克隆/改名/校验修复、`.mrpack` 与脱敏启动脚本导出、`AppConfig` 持久化导入导出、缓存统计清理、设置独立「全局游戏设置」分栏、`zh-Hans`/`zh-Hant`/`en` 实时多语言 i18n、自定义本地/随机文件夹壁纸与模糊/不透明度、下载单任务暂停/恢复/取消/重试）；剩余：自动更新、OptiFine 安装、扩展插件机制。
 - M3：P2P 联机评估、发现页、统计、多渠道分发、三平台 CI。
 
 ## 6. 代理变更日志（追加式）
@@ -158,6 +158,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 | 2026-12-01 02:42 | Antigravity(Gemini 4 Neon) | 修复 Forge/Fabric/NeoForge/Quilt 模组加载全链路并复刻 HMCL/SJMCL 目录与实例管理：`meta.rs` 支持 HMCL `patches`/Maven `@ext`/离线懒加载清单；`launch.rs` 补全 `${classpath_separator}` 与 BootstrapLauncher `-DignoreList`；`instance.rs` 修复 `is_installed` 非原版必须校验加载器 JSON、新增跨目录迁移 `migrate_instance` 与自定义图标；`folders.rs` 认领 HMCL `patches`+`hmclversion.cfg` 并支持目录重命名与实例计数；`content.rs` 解析 `.jar` 真实模组元信息与加载器匹配检查；`main.rs` 安装器自动生成 `launcher_profiles.json`、跳过空 URL 本地库、硬拦截未装加载器防回退原版，并新增在线换装加载器/快捷子目录/跨目录迁移/桌面快捷方式 `--launch`；前端升级多目录栏、加载器筛选、模组元信息与不匹配提示、加载器管理器与迁移弹窗 | `cargo test --workspace` 60 项全过（core 47+core_tests 10+downloader 3）；真实联网 `loader_e2e`（Fabric 1.21.4 + NeoForge 1.21.1 官方安装器+启动参数生成）57.41s 通过；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 可视化实机手点验证（如加载器切换、跨目录迁移与桌面快捷方式） |
 | 2026-12-01 10:42 | Antigravity(Gemini 4 Carbon) | 优化游戏目录导入与版本列表加载性能：`content::count_mods` O(1) 目录项计数（列表页不再全量解压模组 `.jar`）+ `list_mods` mtime/size 进程缓存与并发解析；`folders::adopt_versions` 轻量反序列化 `LightVersionJson` + `std::thread::scope` 8 线程并发认领；`folder_instance_count` 零 JSON 解析目录计数；`list_instances` 按共享目录去重计数并移除热路径 `ensure_layout` 建目录写操作；目录管理命令全面异步化 `spawn_blocking`；前端消除重复请求 `listGameFolders` 并增加加载中提示 | `cargo test --workspace` 61 项全过（含 50 版本+100 模组并发单测 `adopts_many_versions_and_counts_mods_quickly`，`pomelo-core` 48 项共 0.24s）；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe`（19.55 MB，PE subsystem=2）并已清缓存 | 可直接导入大型 `.minecraft` 实机体验加载速度 |
 | 2026-12-01 11:29 | Antigravity(Gemini 4 Carbon) | 实现 HMCL 模式全局/独立游戏设置联动与 HMCL+SJMCL 风格 Java 内存分配：`config.rs` 扩展全局 Java/JVM参数/分辨率/直连服务器/自动内存开关，实现 `query_system_memory`（Win32 `GlobalMemoryStatusEx` / Linux `/proc/meminfo`）、启发式 `recommend_memory_mb` 与 `resolve_effective_instance`（未隔离 `off` 自动沿用全局配置，隔离模式使用独立 `pomelo.json`）；`main.rs` 暴露 `get_system_memory` 并统一在 `launch_instance` 与 `export_launch_script` 走有效设置解析；前端新增 `<MemoryAllocator />` 三段式物理内存占用条（系统已用/游戏分配/剩余可用 + 超限预警 + 自动/手动切换 + GiB/MiB 双单位精确输入与快捷预设），并在 `Settings.tsx` 与 `Instances.tsx` 完成未隔离全局提示与一键跳转 | `cargo test --workspace` 62 项全过（含 `resolves_global_when_unisolated_and_independent_when_isolated`，core 49+core_tests 10+downloader 3）；`pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 可视化实机查看内存条与未隔离/隔离设置切换 |
+| 2026-12-01 15:10 | Antigravity(Gemini 4 Carbon) | 完成设置页「全局游戏设置」独立分栏、全量 i18n（简体中文/繁體中文/English/跟随系统）、自定义背景壁纸系统与下载单任务暂停/恢复/取消：`config.rs` 新增 `language`/`wallpaper_mode`（`off`/`builtin`/`custom`/`folder`）/`wallpaper_opacity`/`wallpaper_blur`/`wallpaper_folder` 及本地壁纸魔数校验读写与随机文件夹选取；`pomelo-downloader` 新增基于 `tokio::sync::watch` 的 `DownloadControl`（无竞态暂停/Flush/长暂停 Range 重连续传/毫秒级中断取消清理 `.part` 与分片）并透传单文件字节进度；`main.rs` 建立 `AppState.tasks` 任务控制表、暴露 `pause/resume/cancel_download_task` 与 `pick/pick_folder/read/clear_wallpaper` 并在安装/换加载器/模组/整合包/修复全链路透传 `task_id`（取消 forge/neoforge 官方安装器同步 kill Java 子进程）；前端新增 `ui/src/i18n/` 三语全量词典，设置页拆分独立「全局游戏设置」分栏并在「外观」加入壁纸预览/模糊度/不透明度/深色压暗与语言切换，下载页补齐单任务暂停/继续/取消/重试/移除与统计 | `cargo test --workspace` 65 项全过（含 `legacy_wallpaper_upgrades_and_custom_wallpaper_roundtrips`、`pause_and_resume_completes_download_and_verifies_sha1`、`cancel_aborts_inflight_download_and_removes_part`，core 50+core_tests 10+downloader 5）；`pnpm --dir ui typecheck` & `build` 0 错；TSX 中文遗留扫描 0 未国际化工件；MSVC release `pomelo-launcher.exe`（19.9 MB，PE subsystem=2）编译通过并已清缓存 | 可视化实机体验切换语言、自定义壁纸模糊度与暂停/恢复大型版本安装 |
 
 ## 7. 归档
 
