@@ -29,14 +29,6 @@ function formatCount(n: number) {
 export default function Resources() {
   const app = useApp()
   const t = app.t
-  const CATS: { key: 'all' | ResCategory; label: string; icon: string }[] = [
-    { key: 'all', label: t('res.catAll'), icon: 'grid' },
-    { key: 'mod', label: t('res.catMod'), icon: 'package' },
-    { key: 'resourcepack', label: t('res.catRp'), icon: 'image' },
-    { key: 'shader', label: t('res.catShader'), icon: 'sun' },
-    { key: 'modpack', label: t('res.catModpack'), icon: 'layers' },
-    ...(sourceIsCurseOnly() ? [{ key: 'world' as const, label: t('res.catWorld'), icon: 'globe' }] : []),
-  ]
 
   const [q, setQ] = useState('')
   const [cat, setCat] = useState<'all' | ResCategory>('all')
@@ -52,9 +44,14 @@ export default function Resources() {
   const current = app.instances.find(i => i.id === app.currentId)
   const key = app.settings.curseforgeKey.trim()
 
-  function sourceIsCurseOnly() {
-    return source === 'curseforge'
-  }
+  const CATS: { key: 'all' | ResCategory; label: string; icon: string }[] = [
+    { key: 'all', label: t('res.catAll'), icon: 'grid' },
+    { key: 'mod', label: t('res.catMod'), icon: 'package' },
+    { key: 'resourcepack', label: t('res.catRp'), icon: 'image' },
+    { key: 'shader', label: t('res.catShader'), icon: 'sun' },
+    { key: 'modpack', label: t('res.catModpack'), icon: 'layers' },
+    ...(source === 'curseforge' ? [{ key: 'world' as const, label: t('res.catWorld'), icon: 'globe' }] : []),
+  ]
 
   useEffect(() => {
     let on = true
@@ -75,7 +72,7 @@ export default function Resources() {
   }, [source, cat])
 
   const supportsLoader = cat === 'all' || cat === 'mod' || cat === 'modpack'
-  const availableTags = TAG_SLUGS_BY_CAT[cat]
+  const availableTags = TAG_SLUGS_BY_CAT[cat] ?? []
 
   useEffect(() => {
     if (tag && !availableTags.includes(tag)) {

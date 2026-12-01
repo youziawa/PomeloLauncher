@@ -1,7 +1,7 @@
 # AI 协作进度交接文档（AI-PROGRESS）
 
 > **本文件是所有参与本项目的 AI/代理的唯一进度权威来源。**
-> 最后更新：2026-12-01 20:30 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
+> 最后更新：2026-12-01 20:40 (Asia/Shanghai) · 更新者：Antigravity (Gemini 4 Carbon)
 > 配套强制约定见仓库根 [AGENTS.md](../AGENTS.md)（已被 DSH harness 作为工作区指令自动加载，实测生效）。
 
 ---
@@ -166,6 +166,7 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 | 2026-12-01 18:31 | Antigravity(Gemini 4 Carbon) | 根治 `1.21.1` 启动秒退失败并新增 HMCL/PCL 风格多阶段启动进度条：`pomelo-downloader` 新增 `is_valid_zip_archive`、流式 `Content-Length` 校验、无 `create(true)` 的安全 Range 续传、批内去重与 `maven.fabricmc.net`/`maven.minecraftforge.net` 镜像重写；`launch.rs` 修复 `BufRead::lines()` 遇中文 Windows GBK 报错整段丢弃致 `launcher.log` 0 字节缺陷（改用 `read_until` + `MultiByteToWideChar` 兜底解码并即时 flush）；`default.toml` 新增 `missing-main-or-library-class` 规则；`main.rs` 修复 `launch_instance`/`verify_instance`/`export_launch_script` 硬编码官方清单问题、增强 `verify_instance` SHA-1/ZIP 深度校验、为 `launch_instance` 加入 6 阶段 `launch-progress` 事件、启动前坏库自动重下修复、`cancel_launch` 及 `visibility=hide/reopen` 任务栏最小化防失联；前端 `store.tsx`/`Home.tsx`/`Instances.tsx` 实现 0ms 即时启动面板（进度条、6 阶段步骤、实时日志预览、取消与「修复并重试」横幅、无账户直接弹登录框）与三语 i18n | `pnpm --dir ui typecheck` & `build` 0 错；`cargo test --offline --workspace` 全过（含 `corrupt_jar_without_sha1_is_rejected_by_zip_check` 与 `decodes_utf8_and_non_utf8_gbk_lines_without_dropping`）；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 用户联网双击启动 `1.21.1` 将自动校验并补全损坏的 `fabric-loader-0.20.1.jar` |
 | 2026-12-01 19:33 | Antigravity(Gemini 4 Carbon) | 重制内置「像素柚园」壁纸为高精细 16:9 HD 像素画插画并完善设置预览：通过 `image-generator` 生成符合 `DESIGN.md` 配色（淡青天色+梯田+柚子树+苔藓石板+木长椅与竹篮+石灯笼）的像素全景图并优化为 `ui/src/assets/pomelo-garden.jpg`（1920×1080，393.8 KB）；替换 `App.tsx` 简陋 SVG 内联图形；`styles.css` 统一深色模式 `.wallpaper::after` 压暗遮罩与 `.wp-preview` 缩略图样式；`Settings.tsx` 与三语字典新增「像素柚园」内置场景预览行 | 图像目视验收无文字/瑕疵、`pnpm --dir ui typecheck` & `build` 0 错、MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | — |
 | 2026-12-01 20:30 | Antigravity(Gemini 4 Carbon) | 升级资源中心与实例管理菜单：`store.tsx`/`Resources.tsx` 移除全局 `installedIds` 锁定以支持多实例重复下载；`Resources.tsx`/`overlays.tsx`/`main.rs` 解除材质包与光影的「仅当前实例版本/加载器」限制；`modrinth.rs`/`curseforge.rs`/`main.rs` 新增游戏版本、加载器、子分类标签（CurseForge 进程缓存 `/categories`）与 4 种排序多维筛选；新增 `install_online_modpack` 打通 Modrinth `.mrpack` 与 CurseForge `.zip` 整合包在线一键建实例并发安装（含自定义名称、自动分流资源包/光影、写入封面图标与失败/取消清理）；`ui.tsx`/`styles.css`/`Instances.tsx` 新增 Portal 浮层 `<DropdownMenu>` 统一实例详情「打开目录」菜单视觉 | `pnpm --dir ui typecheck` & `build` 0 错；`cargo test --offline --workspace` 71 项全过（含 `builds_multidimensional_search_facets`、`maps_sort_indices`、`maps_sort_and_extracts_versions_from_mod_indexes`）；MSVC release `pomelo-launcher.exe` 编译通过（PE subsystem=2）并已清缓存 | 在线搜索筛选与一键安装整合包待用户在桌面端实机点选验证 |
+| 2026-12-01 20:40 | Antigravity(Gemini 4 Carbon) | 修复点击「资源」页面触发前端白屏崩溃：`Resources.tsx` 中 `CATS` 在 `useState` 声明 `source` 前调用 `sourceIsCurseOnly()` 导致 TDZ `ReferenceError`，调整声明顺序至 `source` 初始化之后并移除多余辅助函数；`App.tsx` 为页面路由外层补充 `<PageErrorBoundary>` 防止单页渲染异常波及标题栏与侧边栏 | `pnpm --dir ui typecheck` & `build` 0 错；MSVC release `pomelo-launcher.exe` 重编嵌入新 `ui/dist/`（PE subsystem=2）并已清缓存 | — |
 
 ## 7. 归档
 

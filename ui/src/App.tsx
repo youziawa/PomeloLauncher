@@ -1,7 +1,7 @@
 /* PomeloLauncher — 桌面应用外壳：自定义标题栏 / 边栏 / 路由 / 弹层 */
 import React, { useEffect, useRef, useState } from 'react'
 import { AppProvider, useApp, Page } from './store'
-import { Icon, Logo, Modal, Toasts } from './ui'
+import { Empty, Icon, Logo, Modal, Toasts } from './ui'
 import Home from './pages/Home'
 import Instances from './pages/Instances'
 import Resources from './pages/Resources'
@@ -23,6 +23,43 @@ const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources'
 
 /* 壁纸：高精细像素柚园（与 Pomelo Garden 视觉体系统一） */
 const WALLPAPER = builtinWallpaper
+
+class PageErrorBoundary extends React.Component<
+  { resetKey: string; retryLabel: string; failTitle: string; children: React.ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null })
+    }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="card">
+          <Empty
+            icon="alert"
+            title={this.props.failTitle}
+            hint={this.state.error.message || String(this.state.error)}
+            action={
+              <button className="btn soft sm" onClick={() => this.setState({ error: null })}>
+                <Icon name="refresh" size={13} />{this.props.retryLabel}
+              </button>
+            }
+          />
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 function Shell() {
   const app = useApp()
@@ -144,7 +181,13 @@ function Shell() {
             )}
             <div className="page-scroll">
               <div className="page-enter" key={app.page + (app.detailId ?? '')}>
-                {pages[app.page]}
+                <PageErrorBoundary
+                  resetKey={app.page + (app.detailId ?? '')}
+                  failTitle={app.t('res.searchFail')}
+                  retryLabel={app.t('dl.retry')}
+                >
+                  {pages[app.page]}
+                </PageErrorBoundary>
               </div>
             </div>
           </div>
