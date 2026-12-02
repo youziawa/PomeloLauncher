@@ -69,6 +69,9 @@ pub struct Instance {
     /// true：标准 HMCL/SJMCL 布局（`.minecraft/versions/<id>/pomelo.json`）；false：旧版 `instances/<id>/`
     #[serde(default)]
     pub version_isolated_layout: bool,
+    /// 上次启动或为该实例选择的账号 UUID（用于记忆实例的登录方式）
+    #[serde(default)]
+    pub last_account_id: Option<String>,
 }
 
 pub fn normalize_isolation(raw: &str) -> String {
@@ -393,6 +396,7 @@ impl InstanceStore {
             fullscreen: false,
             auto_server: None,
             version_isolated_layout: true,
+            last_account_id: None,
         };
         self.save(&inst)?;
         let _ = self.ensure_layout(&inst);

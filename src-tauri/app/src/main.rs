@@ -688,6 +688,7 @@ fn update_instance(
     window_height: Option<u32>,
     fullscreen: Option<bool>,
     auto_server: Option<String>,
+    last_account_id: Option<String>,
 ) -> Result<InstanceView, String> {
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -743,6 +744,9 @@ fn update_instance(
     }
     if let Some(srv) = auto_server {
         inst.auto_server = if srv.trim().is_empty() { None } else { Some(srv.trim().to_string()) };
+    }
+    if let Some(acc_id) = last_account_id {
+        inst.last_account_id = if acc_id.trim().is_empty() { None } else { Some(acc_id.trim().to_string()) };
     }
     store.save(&inst).map_err(|e| e.to_string())?;
     store.ensure_layout(&inst).map_err(|e| e.to_string())?;
@@ -2776,6 +2780,9 @@ async fn launch_instance(
 
     emit_launch_progress(&app, &id, 6, 95, "spawn", "正在拉起 JVM 进程，等待游戏窗口初始化…");
     inst.last_played = Some(now_local_minute());
+    if stored.is_some() && !account_uuid.trim().is_empty() {
+        inst.last_account_id = Some(account_uuid.trim().to_string());
+    }
     let _ = store.save(&inst);
 
     let mut child = pomelo_core::launch::spawn(&java_path, &args, &paths.game_dir).map_err(|e| e.to_string())?;

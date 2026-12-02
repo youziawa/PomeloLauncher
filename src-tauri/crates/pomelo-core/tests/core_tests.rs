@@ -175,6 +175,7 @@ fn launch_arguments_substitution() {
         favorite: false, tag: None, play_time_secs: 0, gc: Some("g1".into()),
         jvm_args: Some("-Ddemo=1".into()), window_width: Some(1280), window_height: Some(720),
         fullscreen: false, auto_server: Some("mc.example:25565".into()), auto_memory: None, version_isolated_layout: true,
+        last_account_id: None,
     };
     let account = pomelo_core::auth::OfflineAccount::new("Steve");
     let args = build_arguments(&resolved, &paths, &inst, &account, 2048, SessionKind::Offline, &env).unwrap();
@@ -282,10 +283,13 @@ fn classifier_variants_are_distinct_and_arch_filtered() {
 fn instance_store_roundtrip() {
     let root = std::env::temp_dir().join(format!("pomelo-test-{}", std::process::id()));
     let store = InstanceStore::new(&root);
-    let inst = store.create("测试实例", "1.21.4", "vanilla", "full").unwrap();
+    let mut inst = store.create("测试实例", "1.21.4", "vanilla", "full").unwrap();
     assert!(store.game_dir(&inst.id).exists());
+    inst.last_account_id = Some("acc-uuid-123".into());
+    store.save(&inst).unwrap();
     let loaded = store.load(&inst.id).unwrap();
     assert_eq!(loaded.name, "测试实例");
+    assert_eq!(loaded.last_account_id.as_deref(), Some("acc-uuid-123"));
     assert_eq!(store.list().len(), 1);
     assert!(!is_installed(&store, &inst));
     let _ = std::fs::remove_dir_all(&root);

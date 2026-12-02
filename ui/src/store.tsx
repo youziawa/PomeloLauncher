@@ -294,6 +294,7 @@ function mapDesktopInstance(d: DesktopInstance): Instance {
     windowHeight: d.window_height,
     fullscreen: !!d.fullscreen,
     autoServer: d.auto_server,
+    lastAccountId: d.last_account_id,
   }
 }
 
@@ -319,7 +320,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [currentId, setCurrentId] = useState('')
   const [accounts, setAccounts] = useState<Account[]>([])
-  const [currentAccId, setCurrentAccId] = useState('')
+  const [currentAccId, setCurrentAccIdState] = useState('')
   const [settings, setSettingsState] = useState<Settings>(loadLocalFallback)
   const [configLoaded, setConfigLoaded] = useState(false)
   const [toasts, setToasts] = useState<Toast[]>([])
@@ -418,11 +419,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (!alive) return
         const mapped = accs.map(mapDesktopAccount)
         setAccounts(mapped)
-        if (mapped.length > 0) setCurrentAccId(mapped[0].id)
+        if (mapped.length > 0) setCurrentAccIdState(prev => prev || mapped[0].id)
       })
       .catch(e => console.warn('list_accounts failed', e))
     return () => { alive = false }
   }, [])
+
+  useEffect(() => {
+    if (!currentId || accounts.length === 0) return
+    const inst = instances.find(i => i.id === currentId)
+    if (inst?.lastAccountId && accounts.some(a => a.id === inst.lastAccountId)) {
+      setCurrentAccIdState(prev => (prev === inst.lastAccountId ? prev : inst.lastAccountId!))
+    } else {
+      setCurrentAccIdState(prev => (accounts.some(a => a.id === prev) ? prev : accounts[0].id))
+    }
+  }, [currentId, instances, accounts])
+
+  const setCurrentAccId = useCallback((id: string) => {
+    setCurrentAccIdState(id)
+    if (!currentId || !id) return
+    setInstances(list => list.map(i => (i.id === currentId ? { ...i, lastAccountId: id } : i)))
+    void updateDesktopInstance(currentId, { lastAccountId: id }).catch(() => {})
+  }, [currentId])
 
   useEffect(() => {
     if (!configLoaded) return
@@ -666,7 +684,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toast(translate('toast.installFirst'), 'warning')
       return
     }
-    const acc = accounts.find(a => a.id === currentAccId)
+    const targetAccId = (id && id !== currentId && inst.lastAccountId && accounts.some(a => a.id === inst.lastAccountId))
+      ? inst.lastAccountId
+      : currentAccId
+    const acc = accounts.find(a => a.id === targetAccId) ?? accounts[0]
     if (!acc) {
       toast(translate('toast.addAccountFirst'), 'warning')
       setModal({ type: 'add-account' })
@@ -677,6 +698,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       launchDoneTimerRef.current = null
     }
     setCurrentId(inst.id)
+    setCurrentAccIdState(acc.id)
+    setInstances(list => list.map(i => (i.id === inst.id ? { ...i, lastAccountId: acc.id } : i)))
     setPage('home')
     setDetailId(null)
     setLiveLogs(prev => ({ ...prev, [inst.id]: [] }))
@@ -798,7 +821,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .then(list => {
         const mapped = list.map(mapDesktopAccount)
         setAccounts(mapped)
-        setCurrentAccId(prev => (mapped.some(a => a.id === prev) ? prev : mapped[0]?.id ?? ''))
+        setCurrentAccIdState(prev => (mapped.some(a => a.id === prev) ? prev : mapped[0]?.id ?? ''))
       })
       .catch(e => console.warn('refresh accounts failed', e))
   }, [])
@@ -1108,7 +1131,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .then(list => {
           const mapped = list.map(mapDesktopAccount)
           setAccounts(mapped)
-          if (!mapped.some(x => x.id === currentAccId)) setCurrentAccId(mapped[0]?.id ?? '')
+          if (!mapped.some(x => x.id === currentAccId)) setCurrentAccIdState(mapped[0]?.id ?? '')
           toast(translate('toast.accRemoved'), 'info')
         })
         .catch(e => toast(translate('toast.deleteFailed', { err: String(e) }), 'danger'))
@@ -1241,6 +1264,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         windowHeight: patch.windowHeight,
         fullscreen: patch.fullscreen,
         autoServer: patch.autoServer,
+        lastAccountId: patch.lastAccountId,
       })
         .then(d => {
           const mapped = mapDesktopInstance(d)

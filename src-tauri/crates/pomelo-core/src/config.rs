@@ -551,6 +551,7 @@ mod tests {
             fullscreen: false,
             auto_server: Some("local.mc".into()),
             version_isolated_layout: true,
+            last_account_id: None,
         };
 
         let (eff_global, mem_g, uses_g) = resolve_effective_instance(&cfg, &inst, &sys, 10);

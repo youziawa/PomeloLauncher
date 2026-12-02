@@ -47,6 +47,7 @@ export interface Instance {
   windowHeight?: number
   fullscreen?: boolean
   autoServer?: string
+  lastAccountId?: string
 }
 
 export function recommendMemoryMB(availableMB: number, totalMB: number, loader: LoaderType, modsCount: number): number {

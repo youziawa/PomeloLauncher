@@ -83,6 +83,7 @@ export interface DesktopInstance {
   window_height?: number
   fullscreen?: boolean
   auto_server?: string
+  last_account_id?: string
   mods_count?: number
   has_custom_icon?: boolean
 }
@@ -218,6 +219,7 @@ export const updateInstance = (
     windowHeight?: number
     fullscreen?: boolean
     autoServer?: string
+    lastAccountId?: string
   },
 ) => invoke<DesktopInstance>('update_instance', { id, ...patch })
 export const renameInstance = (id: string, name: string) => invoke<DesktopInstance>('rename_instance', { id, name })

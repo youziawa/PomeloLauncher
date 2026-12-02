@@ -407,6 +407,7 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             auto_server: hmcl_cfg.as_ref().and_then(|c| c.server_ip.clone()).filter(|s| !s.trim().is_empty()),
             auto_memory: None,
             version_isolated_layout: true,
+            last_account_id: None,
         };
         inst.installed = is_installed(store, &inst);
         usize::from(store.save(&inst).is_ok())
