@@ -20,7 +20,7 @@ export default function Home() {
 
   const [instDir, setInstDir] = useState<1 | -1>(1)
   const [instTick, setInstTick] = useState(0)
-  const instWheelRef = useRef<HTMLDivElement>(null)
+  const instWheelRef = useRef<HTMLElement>(null)
   const cycleInstance = (dir: number) => {
     if (app.instances.length < 2 || !inst) return
     const idx = app.instances.findIndex(i => i.id === inst.id)
@@ -90,8 +90,8 @@ export default function Home() {
   return (
     <div className="home">
       <div className="hero-grid">
-        <section className="card hero-instance">
-          <div className="hero-inst-top" ref={instWheelRef} title={t('home.wheelInstHint')}>
+        <section className="card hero-instance" ref={instWheelRef} title={t('home.wheelInstHint')}>
+          <div className="hero-inst-top">
             <div key={`${inst.id}-${instTick}`} className={`hero-inst-swap${instTick ? (instDir > 0 ? ' swap-next' : ' swap-prev') : ''}`}>
               <InstanceIcon kind={inst.icon} version={inst.mcVersion} size="lg" instanceId={inst.id} hasCustomIcon={inst.hasCustomIcon} />
               <div className="meta">
