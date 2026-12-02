@@ -929,6 +929,31 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 }
 .res-filter-bar .psel-btn { padding: 5px 10px; font-size: 0.85rem; }
 
+/* ZuluJDK 下载与管理 */
+.zulu-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 14px; padding: 10px 14px;
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+}
+.zulu-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+.zulu-card {
+  display: flex; flex-direction: column; gap: 10px; padding: 16px;
+}
+.zulu-head { display: flex; align-items: center; gap: 10px; }
+.zulu-major {
+  width: 42px; height: 42px; border-radius: 10px; flex-shrink: 0;
+  display: grid; place-items: center; font-weight: 700; font-size: 1.05rem;
+  background: var(--primary-soft); color: var(--primary);
+}
+.zulu-title { font-weight: 600; font-size: 0.98rem; }
+.zulu-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.zulu-progress { display: flex; flex-direction: column; gap: 6px; }
+.zulu-ops { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: auto; padding-top: 4px; }
+
 /* ============================================================
    增强动效、截图灯箱、崩溃徽标、标签拾色器与隐私表格
    ============================================================ */

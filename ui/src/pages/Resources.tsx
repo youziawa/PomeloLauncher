@@ -1,9 +1,12 @@
 /* 资源中心：Modrinth / CurseForge 多维筛选搜索 + 直接安装模组/资源包/光影/整合包 */
 import React, { useEffect, useMemo, useState } from 'react'
 import { useApp } from '../store'
-import { Icon, Empty, ResourceIcon, Select } from '../ui'
+import { Icon, Empty, ResourceIcon, Select, Modal } from '../ui'
 import { ResCategory, ResourceItem } from '../types'
-import { listVersions, searchCurseforge, searchModrinth } from '../desktop'
+import {
+  listVersions, searchCurseforge, searchModrinth,
+  listZuluPackages, openZuluDir, uninstallZuluJava, ZuluPackageInfo,
+} from '../desktop'
 
 const FALLBACK_VERSIONS = [
   '1.21.4', '1.21.3', '1.21.1', '1.21',
@@ -31,8 +34,14 @@ export default function Resources() {
   const t = app.t
 
   const [q, setQ] = useState('')
-  const [cat, setCat] = useState<'all' | ResCategory>('all')
+  const [cat, setCat] = useState<'all' | ResCategory | 'java'>('all')
   const [source, setSource] = useState<'modrinth' | 'curseforge'>('modrinth')
+  const [zuluPkgType, setZuluPkgType] = useState<'jdk' | 'jre'>('jdk')
+  const [zuluList, setZuluList] = useState<ZuluPackageInfo[]>([])
+  const [zuluLoading, setZuluLoading] = useState(false)
+  const [zuluErr, setZuluErr] = useState('')
+  const [zuluReload, setZuluReload] = useState(0)
+  const [confirmUninstall, setConfirmUninstall] = useState<ZuluPackageInfo | null>(null)
   const [gameVersion, setGameVersion] = useState('')
   const [loader, setLoader] = useState('')
   const [tag, setTag] = useState('')
@@ -44,14 +53,22 @@ export default function Resources() {
   const current = app.instances.find(i => i.id === app.currentId)
   const key = app.settings.curseforgeKey.trim()
 
-  const CATS: { key: 'all' | ResCategory; label: string; icon: string }[] = [
+  const CATS: { key: 'all' | ResCategory | 'java'; label: string; icon: string }[] = [
     { key: 'all', label: t('res.catAll'), icon: 'grid' },
     { key: 'mod', label: t('res.catMod'), icon: 'package' },
     { key: 'resourcepack', label: t('res.catRp'), icon: 'image' },
     { key: 'shader', label: t('res.catShader'), icon: 'sun' },
     { key: 'modpack', label: t('res.catModpack'), icon: 'layers' },
     ...(source === 'curseforge' ? [{ key: 'world' as const, label: t('res.catWorld'), icon: 'globe' }] : []),
+    { key: 'java', label: t('res.catJava'), icon: 'cpu' },
   ]
+
+  useEffect(() => {
+    if (app.pendingResCat === 'java') {
+      app.consumePendingResCat()
+      setCat('java')
+    }
+  }, [app.pendingResCat])
 
   useEffect(() => {
     let on = true
@@ -72,7 +89,18 @@ export default function Resources() {
   }, [source, cat])
 
   const supportsLoader = cat === 'all' || cat === 'mod' || cat === 'modpack'
-  const availableTags = TAG_SLUGS_BY_CAT[cat] ?? []
+  const availableTags = cat === 'java' ? [] : (TAG_SLUGS_BY_CAT[cat] ?? [])
+
+  useEffect(() => {
+    if (cat !== 'java') return
+    let on = true
+    setZuluLoading(true)
+    setZuluErr('')
+    listZuluPackages(zuluPkgType)
+      .then(list => { if (on) { setZuluList(list); setZuluLoading(false) } })
+      .catch(e => { if (on) { setZuluErr(String(e)); setZuluLoading(false) } })
+    return () => { on = false }
+  }, [cat, zuluPkgType, zuluReload])
 
   useEffect(() => {
     if (tag && !availableTags.includes(tag)) {
@@ -81,6 +109,7 @@ export default function Resources() {
   }, [cat, tag, availableTags])
 
   useEffect(() => {
+    if (cat === 'java') return
     let on = true
     const timer = window.setTimeout(() => {
       setLoading(true)
@@ -164,21 +193,42 @@ export default function Resources() {
     setSort('relevance')
   }
 
+  const mcHintFor = (major: number) => {
+    if (major === 21) return t('zulu.mcHint21')
+    if (major === 17) return t('zulu.mcHint17')
+    if (major === 8) return t('zulu.mcHint8')
+    if (major === 25) return t('zulu.mcHint25')
+    return t('zulu.mcHint11')
+  }
+
   return (
     <div>
       <div className="page-head">
         <h1>{t('res.title')}</h1>
-        <button type="button" className={`chip ${source === 'modrinth' ? 'primary' : 'outline'}`} onClick={() => setSource('modrinth')}>
-          <Icon name="globe" size={12} />Modrinth
-        </button>
-        <button type="button" className={`chip ${source === 'curseforge' ? 'primary' : 'outline'}`} onClick={() => setSource('curseforge')}>
-          CurseForge
-        </button>
-        <span className="spacer" />
-        <span className="search-wrap">
-          <Icon name="search" />
-          <input className="input" style={{ width: 280 }} placeholder={t('res.searchPlaceholder')} value={q} onChange={e => setQ(e.target.value)} />
-        </span>
+        {cat !== 'java' ? (
+          <>
+            <button type="button" className={`chip ${source === 'modrinth' ? 'primary' : 'outline'}`} onClick={() => setSource('modrinth')}>
+              <Icon name="globe" size={12} />Modrinth
+            </button>
+            <button type="button" className={`chip ${source === 'curseforge' ? 'primary' : 'outline'}`} onClick={() => setSource('curseforge')}>
+              CurseForge
+            </button>
+            <span className="spacer" />
+            <span className="search-wrap">
+              <Icon name="search" />
+              <input className="input" style={{ width: 280 }} placeholder={t('res.searchPlaceholder')} value={q} onChange={e => setQ(e.target.value)} />
+            </span>
+          </>
+        ) : (
+          <>
+            <button type="button" className={`chip ${zuluPkgType === 'jdk' ? 'primary' : 'outline'}`} onClick={() => setZuluPkgType('jdk')}>JDK</button>
+            <button type="button" className={`chip ${zuluPkgType === 'jre' ? 'primary' : 'outline'}`} onClick={() => setZuluPkgType('jre')}>JRE</button>
+            <span className="spacer" />
+            <button type="button" className="btn quiet sm" disabled={zuluLoading} onClick={() => setZuluReload(n => n + 1)}>
+              <Icon name="refresh" size={13} />{t('zulu.refresh')}
+            </button>
+          </>
+        )}
       </div>
       <div className="tabs" style={{ marginBottom: 10 }}>
         {CATS.map(c => (
@@ -187,6 +237,127 @@ export default function Resources() {
           </button>
         ))}
       </div>
+      {cat === 'java' ? (
+        <>
+          <div className="zulu-bar">
+            <Icon name="cpu" size={14} />
+            <span className="muted small" style={{ flex: 1 }}>{t('zulu.subtitle')}</span>
+            {zuluList[0] && (
+              <span className="chip outline num">{zuluList[0].os} · {zuluList[0].arch}</span>
+            )}
+          </div>
+          {zuluLoading && <p className="muted small">{t('zulu.loading')}</p>}
+          {zuluErr && (
+            <div className="card">
+              <Empty
+                icon="alert"
+                title={t('zulu.loadFail')}
+                hint={zuluErr}
+                action={<button className="btn soft sm" onClick={() => setZuluReload(n => n + 1)}>{t('zulu.retry')}</button>}
+              />
+            </div>
+          )}
+          {!zuluErr && zuluList.length > 0 && (
+            <div className="zulu-grid">
+              {zuluList.map(pkg => {
+                const taskId = `zulu-${pkg.major}-${pkg.package_type}`
+                const task = app.downloads.find(d => d.id === taskId)
+                const busy = task?.status === 'downloading' || task?.status === 'paused'
+                const isGlobal = !!pkg.managed_path && app.settings.javaPath === pkg.managed_path
+                return (
+                  <div key={pkg.package_uuid} className="card zulu-card">
+                    <div className="zulu-head">
+                      <div className="zulu-major num">{pkg.major}</div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="zulu-title">Azul Zulu {pkg.major} ({pkg.package_type.toUpperCase()})</div>
+                        <div className="muted small">{mcHintFor(pkg.major)}</div>
+                      </div>
+                    </div>
+                    <div className="zulu-meta">
+                      <span className="chip outline num">Java {pkg.java_version}</span>
+                      <span className="chip outline num">Zulu {pkg.zulu_version}</span>
+                      {pkg.installed_managed && <span className="chip primary">{t('zulu.installedManaged')}</span>}
+                      {!pkg.installed_managed && pkg.system_installed && (
+                        <span className="chip info">{t('zulu.installedSys', { ver: pkg.system_version ?? pkg.major })}</span>
+                      )}
+                    </div>
+                    {busy && task && (
+                      <div className="zulu-progress">
+                        <div className="progress"><i style={{ width: `${Math.max(4, task.progress)}%` }} /></div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem' }}>
+                          <span className="muted truncate" style={{ maxWidth: '62%' }}>{task.name}</span>
+                          <span className="muted num">
+                            {task.status === 'paused' ? t('dl.paused') : `${task.speedMBs.toFixed(1)} MB/s`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                    <div className="zulu-ops">
+                      {busy && task ? (
+                        <>
+                          {task.status === 'downloading' ? (
+                            <button className="btn quiet sm" onClick={() => app.pauseDownload(task.id)}>
+                              <Icon name="pause" size={13} />{t('dl.pause')}
+                            </button>
+                          ) : (
+                            <button className="btn soft sm" onClick={() => app.resumeDownload(task.id)}>
+                              <Icon name="play" size={13} />{t('dl.resume')}
+                            </button>
+                          )}
+                          <button className="btn ghost sm" onClick={() => app.cancelDownload(task.id)}>
+                            <Icon name="x" size={13} />{t('common.cancel')}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className={pkg.installed_managed ? 'btn quiet sm' : 'btn primary sm'}
+                            onClick={() => app.installZulu(pkg, () => setZuluReload(n => n + 1))}
+                          >
+                            <Icon name="download" size={13} />
+                            {pkg.installed_managed ? t('zulu.reinstall') : t('zulu.install')}
+                          </button>
+                          {pkg.installed_managed && pkg.managed_path && (
+                            <>
+                              <button
+                                className={isGlobal ? 'btn soft sm' : 'btn quiet sm'}
+                                disabled={isGlobal}
+                                onClick={() => {
+                                  app.setSettings({ javaPath: pkg.managed_path! })
+                                  app.toast(t('zulu.setGlobalToast', { major: pkg.major }), 'success')
+                                }}
+                              >
+                                <Icon name="check" size={13} />
+                                {isGlobal ? t('zulu.isGlobal') : t('zulu.setGlobal')}
+                              </button>
+                              <button
+                                className="iconbtn"
+                                title={t('zulu.openDir')}
+                                onClick={() => openZuluDir(pkg.major, pkg.package_type).catch(e => app.toast(String(e), 'danger'))}
+                              >
+                                <Icon name="folder" size={14} />
+                              </button>
+                              <button
+                                className="iconbtn"
+                                title={t('zulu.uninstall')}
+                                onClick={() => setConfirmUninstall(pkg)}
+                              >
+                                <Icon name="trash" size={14} />
+                              </button>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          <p className="muted small" style={{ marginTop: 14 }}>{t('zulu.footNote')}</p>
+        </>
+      ) : (
+        <>
       <div className="res-filter-bar">
         <Icon name="filter" size={14} />
         <Select
@@ -302,6 +473,35 @@ export default function Resources() {
       <p className="muted small" style={{ marginTop: 14 }}>
         {t('res.footNote')}
       </p>
+        </>
+      )}
+      {confirmUninstall && (
+        <Modal
+          title={t('zulu.uninstallTitle', { major: confirmUninstall.major })}
+          onClose={() => setConfirmUninstall(null)}
+          footer={<>
+            <span className="spacer" />
+            <button className="btn ghost" onClick={() => setConfirmUninstall(null)}>{t('common.cancel')}</button>
+            <button
+              className="btn danger-soft"
+              onClick={() => {
+                const target = confirmUninstall
+                setConfirmUninstall(null)
+                uninstallZuluJava(target.major, target.package_type)
+                  .then(() => {
+                    app.toast(t('zulu.uninstalledToast', { major: target.major }), 'info')
+                    setZuluReload(n => n + 1)
+                  })
+                  .catch(e => app.toast(String(e), 'danger'))
+              }}
+            >
+              {t('zulu.uninstall')}
+            </button>
+          </>}
+        >
+          <p className="muted">{t('zulu.uninstallBody', { major: confirmUninstall.major, pkg: confirmUninstall.package_type.toUpperCase() })}</p>
+        </Modal>
+      )}
     </div>
   )
 }

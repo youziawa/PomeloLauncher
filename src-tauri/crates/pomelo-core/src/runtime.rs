@@ -216,6 +216,203 @@ async fn download_foojay(dir: &Path, major: u32) -> Result<()> {
     Ok(())
 }
 
+pub const ZULU_MAJORS: &[u32] = &[21, 17, 8, 25, 11];
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ZuluPackage {
+    pub package_uuid: String,
+    pub major: u32,
+    pub java_version: String,
+    pub zulu_version: String,
+    pub package_type: String,
+    pub name: String,
+    pub download_url: String,
+    pub os: String,
+    pub arch: String,
+    pub sha256: Option<String>,
+    pub size: Option<u64>,
+}
+
+pub fn normalize_zulu_pkg_type(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("jre") {
+        "jre"
+    } else {
+        "jdk"
+    }
+}
+
+pub fn zulu_install_dir(root: &Path, major: u32, package_type: &str) -> PathBuf {
+    root.join("java")
+        .join(format!("zulu-{major}-{}", normalize_zulu_pkg_type(package_type)))
+}
+
+fn format_ver_parts(parts: &[u32]) -> String {
+    parts.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(".")
+}
+
+/// 解析 Azul Metadata API v1 返回的包列表，按 `ZULU_MAJORS` 顺序各取最新一个非 CRaC/CP 正式包。
+pub fn parse_zulu_packages(raw_json: &str, package_type: &str) -> Result<Vec<ZuluPackage>> {
+    #[derive(serde::Deserialize)]
+    struct ApiEntry {
+        package_uuid: String,
+        name: String,
+        download_url: String,
+        #[serde(default)]
+        java_version: Vec<u32>,
+        #[serde(default)]
+        distro_version: Vec<u32>,
+        #[serde(default)]
+        sha256_hash: Option<String>,
+        #[serde(default)]
+        size: Option<u64>,
+    }
+
+    let entries: Vec<ApiEntry> = serde_json::from_str(raw_json)?;
+    let pkg = normalize_zulu_pkg_type(package_type).to_string();
+    let os = foojay_os().to_string();
+    let arch = foojay_arch().to_string();
+
+    let mut out = Vec::new();
+    for &major in ZULU_MAJORS {
+        if let Some(item) = entries.iter().find(|e| {
+            e.java_version.first() == Some(&major)
+                && !e.name.contains("-crac-")
+                && !e.name.contains("-cp")
+                && e.download_url.starts_with("https://")
+        }) {
+            out.push(ZuluPackage {
+                package_uuid: item.package_uuid.clone(),
+                major,
+                java_version: format_ver_parts(&item.java_version),
+                zulu_version: format_ver_parts(&item.distro_version),
+                package_type: pkg.clone(),
+                name: item.name.clone(),
+                download_url: item.download_url.clone(),
+                os: os.clone(),
+                arch: arch.clone(),
+                sha256: item.sha256_hash.clone(),
+                size: item.size,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub async fn list_zulu_packages(package_type: &str) -> Result<Vec<ZuluPackage>> {
+    let pkg = normalize_zulu_pkg_type(package_type);
+    let url = format!(
+        "https://api.azul.com/metadata/v1/zulu/packages/?os={}&arch={}&archive_type=zip&java_package_type={}&javafx_bundled=false&crac_supported=false&latest=true&release_status=ga&availability_types=CA&page_size=60",
+        foojay_os(),
+        foojay_arch(),
+        pkg
+    );
+    let http = client()?;
+    let raw = http.get(&url).send().await?.error_for_status()?.text().await?;
+    parse_zulu_packages(&raw, pkg)
+}
+
+pub async fn fetch_zulu_package_detail(package_uuid: &str) -> Result<(Option<String>, Option<u64>)> {
+    let clean = package_uuid.trim();
+    if clean.is_empty() || !clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(PomeloError::Verify("无效的 Azul package_uuid".into()));
+    }
+    let url = format!("https://api.azul.com/metadata/v1/zulu/packages/{clean}");
+    let http = client()?;
+    let val: serde_json::Value = http.get(&url).send().await?.error_for_status()?.json().await?;
+    let sha256 = val
+        .get("sha256_hash")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let size = val.get("size").and_then(|v| v.as_u64());
+    Ok((sha256, size))
+}
+
+pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = hex::encode(hasher.finalize());
+    Ok(actual.eq_ignore_ascii_case(expected_hex.trim()))
+}
+
+/// 安全解压 Zulu ZIP 归档到 `target_dir`（自动剥离唯一顶层目录，拒绝路径穿越）。
+pub fn extract_zulu_zip(zip_path: &Path, target_dir: &Path) -> Result<PathBuf> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| PomeloError::Verify(format!("无法打开 Zulu 压缩包：{e}")))?;
+
+    let mut top_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut valid_entries: Vec<(usize, String)> = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| PomeloError::Verify(e.to_string()))?;
+        let raw = entry.name().replace('\\', "/");
+        let trimmed = raw.trim_start_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let _ = safe_rel(trimmed)?;
+        let rel = trimmed.to_string();
+        let first = rel.split('/').next().unwrap_or("").to_string();
+        if !first.is_empty() {
+            top_dirs.insert(first);
+        }
+        if !raw.ends_with('/') {
+            valid_entries.push((i, rel));
+        }
+    }
+    if valid_entries.is_empty() {
+        return Err(PomeloError::Verify("Zulu 压缩包内容为空".into()));
+    }
+    let strip_prefix = if top_dirs.len() == 1 {
+        top_dirs.into_iter().next().map(|d| format!("{d}/"))
+    } else {
+        None
+    };
+
+    if target_dir.exists() {
+        std::fs::remove_dir_all(target_dir)?;
+    }
+    std::fs::create_dir_all(target_dir)?;
+
+    for (idx, rel) in valid_entries {
+        let mut entry = archive.by_index(idx).map_err(|e| PomeloError::Verify(e.to_string()))?;
+        let final_rel = match &strip_prefix {
+            Some(prefix) => rel.strip_prefix(prefix.as_str()).unwrap_or(&rel),
+            None => &rel,
+        };
+        if final_rel.is_empty() {
+            continue;
+        }
+        let dest = target_dir.join(final_rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut out = std::fs::File::create(&dest)?;
+        std::io::copy(&mut entry, &mut out)?;
+    }
+
+    find_java(target_dir)
+        .ok_or_else(|| PomeloError::NotFound("Zulu 解压完成，但未找到 java 可执行文件".into()))
+}
+
+pub fn uninstall_zulu(root: &Path, major: u32, package_type: &str) -> Result<()> {
+    let dir = zulu_install_dir(root, major, package_type);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +429,47 @@ mod tests {
     fn rejects_runtime_path_escape() {
         assert!(safe_rel("../java.exe").is_err());
         assert!(safe_rel("bin/java.exe").is_ok());
+    }
+
+    #[test]
+    fn parses_zulu_packages_and_skips_crac() {
+        let raw = r#"[
+            {"package_uuid":"crac-21","name":"zulu21.54.203-ca-crac-jdk21.0.13.1.1-win_x64.zip","download_url":"https://cdn.azul.com/crac.zip","java_version":[21,0,13],"distro_version":[21,54,203]},
+            {"package_uuid":"ok-21","name":"zulu21.54.201-ca-jdk21.0.13.1-win_x64.zip","download_url":"https://cdn.azul.com/ok21.zip","java_version":[21,0,13,1],"distro_version":[21,54,201]},
+            {"package_uuid":"ok-17","name":"zulu17.70.201-ca-jdk17.0.21.1-win_x64.zip","download_url":"https://cdn.azul.com/ok17.zip","java_version":[17,0,21,1],"distro_version":[17,70,201]},
+            {"package_uuid":"ok-8","name":"zulu8.98.0.201-ca-jdk8.0.514-win_x64.zip","download_url":"https://cdn.azul.com/ok8.zip","java_version":[8,0,514],"distro_version":[8,98,0]}
+        ]"#;
+        let parsed = parse_zulu_packages(raw, "jdk").unwrap();
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].major, 21);
+        assert_eq!(parsed[0].package_uuid, "ok-21");
+        assert_eq!(parsed[1].major, 17);
+        assert_eq!(parsed[2].major, 8);
+    }
+
+    #[test]
+    fn extracts_zulu_zip_and_strips_top_dir() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("pomelo-zulu-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("zulu.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            let exe = if cfg!(windows) { "zulu21-win/bin/javaw.exe" } else { "zulu21-lin/bin/java" };
+            zw.start_file(exe, opts).unwrap();
+            zw.write_all(b"dummy-java").unwrap();
+            zw.finish().unwrap();
+        }
+        let target = zulu_install_dir(&root, 21, "jdk");
+        let bin = extract_zulu_zip(&zip_path, &target).unwrap();
+        assert!(bin.is_file());
+        assert!(bin.starts_with(&target));
+        assert!(target.join("bin").is_dir());
+        uninstall_zulu(&root, 21, "jdk").unwrap();
+        assert!(!target.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

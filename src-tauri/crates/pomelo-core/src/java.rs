@@ -55,8 +55,23 @@ pub fn probe_java(path: &Path) -> Option<JavaRuntime> {
     if !path.exists() {
         return None;
     }
+    let probe_bin: PathBuf = if cfg!(windows)
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("javaw.exe"))
+    {
+        let sibling = path.with_file_name("java.exe");
+        if sibling.is_file() {
+            sibling
+        } else {
+            path.to_path_buf()
+        }
+    } else {
+        path.to_path_buf()
+    };
     // 小堆 + 串行 GC：只读版本号，避免每个 java 都预留约 512MB，连点时把内存打爆并写出 hs_err。
-    let out = hidden(path)
+    let out = hidden(&probe_bin)
         .args([
             "-Xms8m",
             "-Xmx32m",

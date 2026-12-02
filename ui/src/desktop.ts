@@ -168,8 +168,47 @@ export const pauseDownloadTask = (taskId: string) => invoke<boolean>('pause_down
 export const resumeDownloadTask = (taskId: string) => invoke<boolean>('resume_download_task', { taskId })
 export const cancelDownloadTask = (taskId: string) => invoke<boolean>('cancel_download_task', { taskId })
 
+export interface ZuluPackageInfo {
+  package_uuid: string
+  major: number
+  java_version: string
+  zulu_version: string
+  package_type: 'jdk' | 'jre'
+  name: string
+  download_url: string
+  os: string
+  arch: string
+  sha256?: string
+  size?: number
+  installed_managed: boolean
+  managed_path?: string
+  system_installed: boolean
+  system_version?: string
+}
+
 export const listJava = () => invoke<JavaInfo[]>('list_java')
 export const rescanJava = () => invoke<JavaInfo[]>('rescan_java_cmd')
+export const listZuluPackages = (packageType: 'jdk' | 'jre' = 'jdk') =>
+  invoke<ZuluPackageInfo[]>('list_zulu_packages', { packageType })
+export const installZuluJava = (opts: {
+  major: number
+  packageType: string
+  packageUuid: string
+  downloadUrl: string
+  fileName: string
+  taskId?: string
+}) => invoke<string>('install_zulu_java', {
+  major: opts.major,
+  packageType: opts.packageType,
+  packageUuid: opts.packageUuid,
+  downloadUrl: opts.downloadUrl,
+  fileName: opts.fileName,
+  taskId: opts.taskId,
+})
+export const uninstallZuluJava = (major: number, packageType: string) =>
+  invoke<void>('uninstall_zulu_java', { major, packageType })
+export const openZuluDir = (major: number, packageType: string) =>
+  invoke<void>('open_zulu_dir', { major, packageType })
 export const listInstances = () => invoke<DesktopInstance[]>('list_instances')
 
 export interface GameFolderInfo {

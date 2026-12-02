@@ -138,7 +138,7 @@ export interface DownloadTask {
   progress: number
   speedMBs: number
   status: DlStatus
-  source: 'BMCLAPI' | 'Mojang' | 'Modrinth' | 'CurseForge'
+  source: 'BMCLAPI' | 'Mojang' | 'Modrinth' | 'CurseForge' | 'Azul Zulu'
   error?: string
   instanceName?: string
   receivedMB?: number

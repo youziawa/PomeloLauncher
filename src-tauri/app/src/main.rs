@@ -386,6 +386,202 @@ fn rescan_java_cmd(state: State<AppState>) -> Vec<JavaRuntime> {
     rescan_java(Some(&state.store.root))
 }
 
+#[derive(Serialize)]
+struct ZuluPackageView {
+    #[serde(flatten)]
+    pkg: pomelo_core::runtime::ZuluPackage,
+    installed_managed: bool,
+    managed_path: Option<String>,
+    system_installed: bool,
+    system_version: Option<String>,
+}
+
+#[tauri::command]
+async fn list_zulu_packages(
+    state: State<'_, AppState>,
+    package_type: Option<String>,
+) -> Result<Vec<ZuluPackageView>, String> {
+    let pkg_type = pomelo_core::runtime::normalize_zulu_pkg_type(
+        package_type.as_deref().unwrap_or("jdk"),
+    );
+    let pkgs = pomelo_core::runtime::list_zulu_packages(pkg_type)
+        .await
+        .map_err(|e| e.to_string())?;
+    let root = state.store.root.clone();
+    let runtimes = scan_java_with_root(&root);
+    let views = pkgs
+        .into_iter()
+        .map(|pkg| {
+            let dir = pomelo_core::runtime::zulu_install_dir(&root, pkg.major, &pkg.package_type);
+            let managed_bin = pomelo_core::runtime::find_java(&dir);
+            let installed_managed = managed_bin.is_some();
+            let managed_path = managed_bin.map(|p| p.display().to_string());
+            let sys_rt = runtimes.iter().find(|r| r.major == pkg.major);
+            ZuluPackageView {
+                pkg,
+                installed_managed,
+                managed_path,
+                system_installed: sys_rt.is_some(),
+                system_version: sys_rt.map(|r| r.full_version.clone()),
+            }
+        })
+        .collect();
+    Ok(views)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+async fn install_zulu_java(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    major: u32,
+    package_type: String,
+    package_uuid: String,
+    download_url: String,
+    file_name: String,
+    task_id: Option<String>,
+) -> Result<String, String> {
+    if !download_url.starts_with("https://") {
+        return Err("Zulu 下载地址必须为 HTTPS".into());
+    }
+    let safe_name = validate_safe_file(&file_name)?;
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
+    let pkg_norm = pomelo_core::runtime::normalize_zulu_pkg_type(&package_type).to_string();
+    let root = state.store.root.clone();
+    let dl_dir = root.join("java").join(".downloads");
+    std::fs::create_dir_all(&dl_dir).map_err(|e| e.to_string())?;
+    let zip_path = dl_dir.join(&safe_name);
+
+    let _ = app.emit(
+        "install-progress",
+        InstallProgress {
+            task_id: tid.clone(),
+            phase: "resolve".into(),
+            current: 0,
+            total: 1,
+            bytes: 0,
+            message: format!("获取 Zulu Java {major} ({}) 校验信息…", pkg_norm.to_uppercase()),
+        },
+    );
+    let (sha256, size) = pomelo_core::runtime::fetch_zulu_package_detail(&package_uuid)
+        .await
+        .unwrap_or((None, None));
+
+    let item = DownloadItem {
+        url: download_url,
+        target: zip_path.clone(),
+        sha1: None,
+        size,
+    };
+    let app_dl = app.clone();
+    let tid_dl = tid.clone();
+    let pkg_upper = pkg_norm.to_uppercase();
+    let dl_res = Downloader::new(false, 1)
+        .download_all_controlled_with_progress(vec![item], &ctrl, move |done, total, bytes| {
+            let _ = app_dl.emit(
+                "install-progress",
+                InstallProgress {
+                    task_id: tid_dl.clone(),
+                    phase: "download".into(),
+                    current: done,
+                    total: total.max(1),
+                    bytes,
+                    message: format!("下载 Zulu Java {major} ({pkg_upper})"),
+                },
+            );
+        })
+        .await;
+
+    match dl_res {
+        Ok(sum) if sum.failed == 0 => {}
+        Ok(_) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err("Zulu 压缩包下载失败".into());
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err(e.to_string());
+        }
+    }
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
+    if ctrl.is_cancelled() {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(DlError::Cancelled.to_string());
+    }
+
+    if let Some(expected) = sha256.as_deref() {
+        let _ = app.emit(
+            "install-progress",
+            InstallProgress {
+                task_id: tid.clone(),
+                phase: "resolve".into(),
+                current: 1,
+                total: 1,
+                bytes: 0,
+                message: format!("校验 Zulu Java {major} SHA-256…"),
+            },
+        );
+        let ok = pomelo_core::runtime::verify_file_sha256(&zip_path, expected)
+            .map_err(|e| e.to_string())?;
+        if !ok {
+            let _ = std::fs::remove_file(&zip_path);
+            return Err("Zulu 压缩包 SHA-256 校验失败，请重试".into());
+        }
+    }
+    if !pomelo_downloader::is_valid_zip_archive(&zip_path) {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err("下载的 Zulu 压缩包已损坏，请重试".into());
+    }
+
+    let _ = app.emit(
+        "install-progress",
+        InstallProgress {
+            task_id: tid.clone(),
+            phase: "resolve".into(),
+            current: 1,
+            total: 1,
+            bytes: 0,
+            message: format!("正在解压 Zulu Java {major}…"),
+        },
+    );
+    let target_dir = pomelo_core::runtime::zulu_install_dir(&root, major, &pkg_norm);
+    let zip_for_extract = zip_path.clone();
+    let bin = tauri::async_runtime::spawn_blocking(move || {
+        pomelo_core::runtime::extract_zulu_zip(&zip_for_extract, &target_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&zip_path);
+    let _ = rescan_java(Some(&root));
+    Ok(bin.display().to_string())
+}
+
+#[tauri::command]
+fn uninstall_zulu_java(
+    state: State<AppState>,
+    major: u32,
+    package_type: String,
+) -> Result<(), String> {
+    pomelo_core::runtime::uninstall_zulu(&state.store.root, major, &package_type)
+        .map_err(|e| e.to_string())?;
+    let _ = rescan_java(Some(&state.store.root));
+    Ok(())
+}
+
+#[tauri::command]
+fn open_zulu_dir(
+    state: State<AppState>,
+    major: u32,
+    package_type: String,
+) -> Result<(), String> {
+    let dir = pomelo_core::runtime::zulu_install_dir(&state.store.root, major, &package_type);
+    if !dir.exists() {
+        return Err("该 Zulu 运行时尚未安装".into());
+    }
+    open_path(&dir)
+}
+
 /* ---------------- 实例与游戏文件夹 ---------------- */
 
 #[derive(Serialize)]
@@ -4132,6 +4328,10 @@ fn main() {
             cancel_download_task,
             list_java,
             rescan_java_cmd,
+            list_zulu_packages,
+            install_zulu_java,
+            uninstall_zulu_java,
+            open_zulu_dir,
             list_versions,
             list_loader_versions,
             list_instances,

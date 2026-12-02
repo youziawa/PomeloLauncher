@@ -450,9 +450,14 @@ export default function Settings() {
                             <div className="t">{t('set.javaTitle')}</div>
                             <div className="hint">{t('set.javaHint')}</div>
                           </div>
-                          <button className="btn quiet sm" disabled={scanningJava} onClick={doRescanJava}>
-                            <Icon name="refresh" size={13} />{scanningJava ? t('folder.rescanning') : t('set.rescanJava')}
-                          </button>
+                          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                            <button className="btn soft sm" onClick={app.openJavaDownload}>
+                              <Icon name="download" size={13} />{t('set.downloadZulu')}
+                            </button>
+                            <button className="btn quiet sm" disabled={scanningJava} onClick={doRescanJava}>
+                              <Icon name="refresh" size={13} />{scanningJava ? t('folder.rescanning') : t('set.rescanJava')}
+                            </button>
+                          </div>
                         </div>
                         {javas.length === 0 ? (
                           <p className="set-empty">{t('set.javaEmpty')}</p>

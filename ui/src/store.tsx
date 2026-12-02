@@ -26,6 +26,7 @@ import {
   readWallpaper as readDesktopWallpaper,
   clearWallpaper as clearDesktopWallpaper,
   pauseDownloadTask, resumeDownloadTask, cancelDownloadTask,
+  installZuluJava as installDesktopZuluJava, ZuluPackageInfo,
   DesktopInstance, DesktopAccount, VerifyReport,
 } from './desktop'
 import { I18nKey, LocaleSetting, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from './i18n'
@@ -227,6 +228,9 @@ interface Ctx {
   resolveInstanceDisplay: (inst: Instance) => { usesGlobal: boolean; autoMemory: boolean; memoryMB: number; javaLabel: string; gc: string }
   settingsCatRequest: string | null; clearSettingsCatRequest: () => void
   openGlobalLaunchSettings: () => void
+  pendingResCat: string | null; consumePendingResCat: () => string | null
+  openJavaDownload: () => void
+  installZulu: (pkg: ZuluPackageInfo, onDone?: () => void) => void
   toasts: Toast[]; toast: (text: string, kind?: Toast['kind']) => void
   modal: ModalState; openModal: (m: ModalState) => void; closeModal: () => void
   installResource: (res: ResourceItem, withDeps: boolean, targetId?: string, versionId?: string) => void
@@ -337,6 +341,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [crashReport, setCrashReport] = useState<CrashReport | null>(null)
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
   const [settingsCatRequest, setSettingsCatRequest] = useState<string | null>(null)
+  const [pendingResCat, setPendingResCat] = useState<string | null>(null)
   const [, setClockTick] = useState(0)
   const dLaunchRef = useRef(dLaunch)
   dLaunchRef.current = dLaunch
@@ -1194,6 +1199,64 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     settingsCatRequest,
     clearSettingsCatRequest: () => setSettingsCatRequest(null),
     openGlobalLaunchSettings: () => { setSettingsCatRequest('game'); setPage('settings'); setDetailId(null) },
+    pendingResCat,
+    consumePendingResCat: () => {
+      const v = pendingResCat
+      if (v) setPendingResCat(null)
+      return v
+    },
+    openJavaDownload: () => { setPendingResCat('java'); setPage('resources'); setDetailId(null) },
+    installZulu: (pkg, onDone) => {
+      const taskId = `zulu-${pkg.major}-${pkg.package_type}`
+      const label = `Azul Zulu ${pkg.major} (${pkg.package_type.toUpperCase()})`
+      const run = () => {
+        taskStatusRef.current[taskId] = 'downloading'
+        setDownloads(ts => [
+          {
+            id: taskId,
+            name: label,
+            kind: 'java',
+            sizeMB: pkg.size ? pkg.size / (1024 * 1024) : 0,
+            progress: 2,
+            speedMBs: 0,
+            status: 'downloading',
+            source: 'Azul Zulu',
+            canControl: true,
+            canRetry: true,
+          },
+          ...ts.filter(t => t.id !== taskId),
+        ])
+        ;(async () => {
+          let off: (() => void) | undefined
+          try {
+            off = await attachTaskProgress(taskId, msg => msg)
+            await installDesktopZuluJava({
+              major: pkg.major,
+              packageType: pkg.package_type,
+              packageUuid: pkg.package_uuid,
+              downloadUrl: pkg.download_url,
+              fileName: pkg.name,
+              taskId,
+            })
+            setDownloads(ts => ts.map(t => (t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: label } : t)))
+            toast(translate('zulu.installedToast', { major: pkg.major, pkg: pkg.package_type.toUpperCase() }), 'success')
+            onDone?.()
+          } catch (e) {
+            if (isCancelErr(e, taskId)) {
+              setDownloads(ts => ts.map(t => (t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0, name: label } : t)))
+              toast(translate('zulu.cancelledToast', { major: pkg.major }), 'info')
+            } else {
+              setDownloads(ts => ts.map(t => (t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e), name: label } : t)))
+              toast(translate('zulu.installFail', { err: String(e) }), 'danger')
+            }
+          } finally {
+            off?.()
+          }
+        })()
+      }
+      retryMapRef.current.set(taskId, run)
+      run()
+    },
     toasts, toast,
     modal, openModal: setModal, closeModal: () => setModal(null),
     installResource, installOnlineModpack, createInstance, importPack, installGame,
