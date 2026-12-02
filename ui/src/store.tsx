@@ -620,7 +620,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const now = performance.now()
       const dt = (now - sample.t) / 1000
       const got = p.bytes ?? 0
-      if (dt >= 0.4 && got >= sample.bytes) {
+      if (p.phase === 'resolve') {
+        sample.speed = 0
+        sample.t = now
+        sample.bytes = got
+      } else if (got < sample.bytes) {
+        sample.bytes = got
+        sample.t = now
+        sample.speed = 0
+      } else if (dt >= 0.4) {
         sample.speed = (got - sample.bytes) / dt / (1024 * 1024)
         sample.t = now
         sample.bytes = got
@@ -953,50 +961,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const createInstance = useCallback((name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => {
     const backendLoader = loader.toLowerCase()
-    const isModded = loader !== 'Vanilla'
     const verNote = loaderVersion ? ` ${loaderVersion}` : ''
+    const displayLabel = loader === 'Vanilla' ? `${name}（${ver}）` : `${name}（${loader}${verNote}）`
     const taskId = `real-create-${Date.now()}`
 
     setModal(null)
     const runCreate = () => {
-      if (isModded) {
-        taskStatusRef.current[taskId] = 'downloading'
-        setPage('downloads')
-        toast(translate('toast.creatingModded', { name, loader, ver: verNote }), 'info')
-        setDownloads(ts => [
-          {
-            id: taskId,
-            name: translate('store.preparingCreate', { name, loader, ver: verNote }),
-            kind: 'game',
-            sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
-            source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
-            instanceName: name,
-            canControl: true, canRetry: true,
-          },
-          ...ts.filter(t => t.id !== taskId),
-        ])
-      } else {
-        toast(translate('toast.creatingVanilla', { name }), 'info')
-      }
+      taskStatusRef.current[taskId] = 'downloading'
+      setPage('downloads')
+      toast(
+        loader === 'Vanilla'
+          ? translate('toast.creatingVanilla', { name })
+          : translate('toast.creatingModded', { name, loader, ver: verNote }),
+        'info',
+      )
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: translate('store.preparingCreate', { name, loader, ver: verNote }),
+          kind: 'game',
+          sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
+          source: settings.source === 'official' ? 'Mojang' : 'BMCLAPI',
+          instanceName: name,
+          canControl: true, canRetry: true,
+        },
+        ...ts.filter(t => t.id !== taskId),
+      ])
 
       ;(async () => {
         let off: (() => void) | undefined
         try {
-          if (isModded) {
-            off = await attachTaskProgress(taskId, msg => `${name}（${msg}）`)
-          }
-          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation, withApi, isModded ? taskId : undefined)
+          off = await attachTaskProgress(taskId, msg => `${name}（${msg}）`)
+          const created = await createDesktopInstance(name, ver, backendLoader, loaderVersion, settings.isolation, withApi, taskId)
           const list = await listDesktopInstances()
           const mapped = list.map(mapDesktopInstance)
           setInstances(mapped)
           setCurrentId(created.id)
-          if (isModded) {
-            setDownloads(ts => ts.map(t => t.id === taskId ? {
-              ...t, progress: 100, status: 'done', speedMBs: 0, name: `${name}（${loader}${verNote}）`,
-            } : t))
-          } else {
-            setPage('instances')
-          }
+          setDownloads(ts => ts.map(t => t.id === taskId ? {
+            ...t, progress: 100, status: 'done', speedMBs: 0, name: displayLabel,
+          } : t))
           const apiNote = withApi && (loader === 'Fabric' || loader === 'Quilt') ? (loader === 'Quilt' ? ' + QSL' : ' + Fabric API') : ''
           toast(
             loader === 'Vanilla'
@@ -1005,15 +1008,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             'success',
           )
         } catch (e) {
-          if (isModded) {
-            if (isCancelErr(e, taskId)) {
-              setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0, name: `${name}（${loader}${verNote}）` } : t))
-              toast(translate('toast.createCancelled', { name }), 'info')
-            } else {
-              setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e), name: `${name}（${loader}${verNote}）` } : t))
-              toast(translate('toast.createFailed', { err: String(e) }), 'danger')
-            }
+          if (isCancelErr(e, taskId)) {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0, name: displayLabel } : t))
+            toast(translate('toast.createCancelled', { name }), 'info')
           } else {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e), name: displayLabel } : t))
             toast(translate('toast.createFailed', { err: String(e) }), 'danger')
           }
         } finally {
@@ -1021,7 +1020,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         }
       })()
     }
-    if (isModded) retryMapRef.current.set(taskId, runCreate)
+    retryMapRef.current.set(taskId, runCreate)
     runCreate()
   }, [settings.isolation, settings.source, toast, attachTaskProgress])
 

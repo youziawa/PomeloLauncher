@@ -178,6 +178,52 @@ pub async fn list_for(loader: &str, game_version: &str) -> Result<Vec<LoaderBuil
     }
 }
 
+/// 从 Forge / NeoForge 官方安装器 JAR 内的 `install_profile.json` 与 `version.json` 提取依赖库列表并去重。
+pub fn extract_installer_libraries(jar_path: &std::path::Path) -> Result<Vec<crate::meta::Library>> {
+    use std::collections::HashSet;
+    use std::io::Read;
+
+    #[derive(Deserialize)]
+    struct LibList {
+        #[serde(default)]
+        libraries: Vec<crate::meta::Library>,
+    }
+
+    let file = std::fs::File::open(jar_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| PomeloError::Verify(format!("读取安装器压缩包失败：{e}")))?;
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for entry_name in ["install_profile.json", "version.json"] {
+        let Ok(mut entry) = archive.by_name(entry_name) else {
+            continue;
+        };
+        let mut raw = String::new();
+        entry.read_to_string(&mut raw)?;
+        let Ok(parsed) = serde_json::from_str::<LibList>(&raw) else {
+            continue;
+        };
+        for lib in parsed.libraries {
+            let Some(art) = crate::meta::artifact_of(&lib) else {
+                continue;
+            };
+            if art.url.trim().is_empty() {
+                continue;
+            }
+            let key = format!(
+                "{}|{}",
+                lib.name,
+                art.path.as_deref().unwrap_or("")
+            );
+            if seen.insert(key) {
+                out.push(lib);
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +237,35 @@ mod tests {
         assert!(neo[0].contains("/neoforge/21.1.172/neoforge-21.1.172-installer.jar"));
         assert_eq!(installed_version_ids("forge", "1.20.1", "47.3.0")[0], "1.20.1-forge-47.3.0");
         assert_eq!(installed_version_ids("neoforge", "1.21.1", "21.1.172")[0], "neoforge-21.1.172");
+    }
+
+    #[test]
+    fn extracts_libraries_from_installer_jar() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("pomelo-installer-libs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let jar = root.join("test-installer.jar");
+        {
+            let f = std::fs::File::create(&jar).unwrap();
+            let mut zip = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("install_profile.json", opts).unwrap();
+            zip.write_all(br#"{"libraries":[
+                {"name":"net.example:shared:1.0","downloads":{"artifact":{"path":"net/example/shared/1.0/shared-1.0.jar","url":"https://maven.minecraftforge.net/net/example/shared/1.0/shared-1.0.jar"}}},
+                {"name":"net.example:local-only:1.0","downloads":{"artifact":{"path":"net/example/local-only/1.0/local-only-1.0.jar","url":""}}}
+            ]}"#).unwrap();
+            zip.start_file("version.json", opts).unwrap();
+            zip.write_all(br#"{"libraries":[
+                {"name":"net.example:shared:1.0","downloads":{"artifact":{"path":"net/example/shared/1.0/shared-1.0.jar","url":"https://maven.minecraftforge.net/net/example/shared/1.0/shared-1.0.jar"}}},
+                {"name":"net.example:runtime:2.0","downloads":{"artifact":{"path":"net/example/runtime/2.0/runtime-2.0.jar","url":"https://libraries.minecraft.net/net/example/runtime/2.0/runtime-2.0.jar"}}}
+            ]}"#).unwrap();
+            zip.finish().unwrap();
+        }
+        let libs = extract_installer_libraries(&jar).unwrap();
+        let names: Vec<&str> = libs.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, vec!["net.example:shared:1.0", "net.example:runtime:2.0"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -219,6 +219,15 @@ pub fn mirror_url_with_base(url: &str, base: &str) -> String {
     if let Some(rest) = url.strip_prefix("https://maven.minecraftforge.net/") {
         return format!("{}/maven/{}", base, rest);
     }
+    if let Some(rest) = url.strip_prefix("https://maven.neoforged.net/releases/") {
+        return format!("{}/maven/{}", base, rest);
+    }
+    if let Some(rest) = url.strip_prefix("https://maven.quiltmc.org/repository/release/") {
+        return format!("{}/maven/{}", base, rest);
+    }
+    if let Some(rest) = url.strip_prefix("https://files.minecraftforge.net/maven/") {
+        return format!("{}/maven/{}", base, rest);
+    }
     url.to_string()
 }
 
@@ -991,5 +1000,31 @@ mod tests {
         assert!(!target.exists());
         assert!(!part.exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rewrites_neoforge_quilt_and_files_forge_maven_urls() {
+        let base = "https://bmclapi2.bangbang93.com";
+        assert_eq!(
+            mirror_url_with_base(
+                "https://maven.neoforged.net/releases/net/neoforged/neoforge/21.1.1/neoforge-21.1.1.jar",
+                base
+            ),
+            "https://bmclapi2.bangbang93.com/maven/net/neoforged/neoforge/21.1.1/neoforge-21.1.1.jar"
+        );
+        assert_eq!(
+            mirror_url_with_base(
+                "https://maven.quiltmc.org/repository/release/org/quiltmc/quilt-loader/0.26.0/quilt-loader-0.26.0.jar",
+                base
+            ),
+            "https://bmclapi2.bangbang93.com/maven/org/quiltmc/quilt-loader/0.26.0/quilt-loader-0.26.0.jar"
+        );
+        assert_eq!(
+            mirror_url_with_base(
+                "https://files.minecraftforge.net/maven/net/minecraftforge/forge/1.21.1-52.1.21/forge-1.21.1-52.1.21.jar",
+                base
+            ),
+            "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/1.21.1-52.1.21/forge-1.21.1-52.1.21.jar"
+        );
     }
 }

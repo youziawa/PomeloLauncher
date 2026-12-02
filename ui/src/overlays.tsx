@@ -168,7 +168,7 @@ export function NewInstanceModal() {
   const loaderMeta = LOADERS.find(l => l.id === loader)!
   const needsBuild = loader !== 'Vanilla'
   const canCreate = !submitting && name.trim().length > 0 && !!ver && (!needsBuild || !!loaderVer) && buildState !== 'loading' && buildState !== 'error'
-  const actionLabel = submitting ? t('newInst.submitting') : loader === 'Vanilla' ? t('newInst.create') : t('newInst.createInstall')
+  const actionLabel = submitting ? t('newInst.submitting') : t('newInst.createInstall')
 
   return (
     <Modal title={t('newInst.title')} onClose={app.closeModal} className="new-inst"

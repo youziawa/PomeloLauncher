@@ -14,10 +14,10 @@ use pomelo_core::instance::{is_installed, now_local_minute, Instance, InstanceSt
 use pomelo_core::java::{rescan_java, scan_java_with_root, JavaRuntime};
 use pomelo_downloader::{extract_natives, DlError, DownloadControl, DownloadItem, Downloader};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +28,48 @@ struct AppState {
     game: Arc<Mutex<Option<Child>>>,
     tasks: Arc<Mutex<HashMap<String, DownloadControl>>>,
     launch_cancel: Arc<AtomicBool>,
+    installing_instances: Arc<Mutex<HashSet<String>>>,
+    installer_active: Arc<AtomicUsize>,
+}
+
+struct InstallingGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    id: String,
+}
+
+impl Drop for InstallingGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.id);
+        }
+    }
+}
+
+fn register_installing(state: &AppState, id: &str) -> InstallingGuard {
+    if let Ok(mut guard) = state.installing_instances.lock() {
+        guard.insert(id.to_string());
+    }
+    InstallingGuard {
+        set: state.installing_instances.clone(),
+        id: id.to_string(),
+    }
+}
+
+struct InstallerActiveGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for InstallerActiveGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn enter_official_installer(counter: &Arc<AtomicUsize>) -> InstallerActiveGuard {
+    counter.fetch_add(1, Ordering::SeqCst);
+    InstallerActiveGuard {
+        counter: counter.clone(),
+    }
 }
 
 struct TaskGuard {
@@ -375,12 +417,23 @@ fn to_instance_view(store: &InstanceStore, inst: Instance) -> InstanceView {
 #[tauri::command]
 async fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>, String> {
     let store = store_of(&state);
+    let installing: HashSet<String> = state
+        .installing_instances
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let busy = state.installer_active.load(Ordering::SeqCst) > 0 || !installing.is_empty();
     tokio::task::spawn_blocking(move || {
-        let _ = pomelo_core::folders::adopt_versions(&store);
+        if !busy {
+            let _ = pomelo_core::folders::adopt_versions(&store);
+        }
         let mut list = store.list();
         let mut mods_cache = std::collections::HashMap::new();
         let mut out = Vec::with_capacity(list.len());
         for inst in &mut list {
+            if installing.contains(&inst.id) {
+                continue;
+            }
             store.adopt_legacy_if_needed(inst);
             inst.installed = is_installed(&store, inst);
             out.push(to_instance_view_with_cache(&store, inst.clone(), &mut mods_cache));
@@ -436,6 +489,7 @@ async fn create_instance(
     let mut inst = store
         .create(&name, &version, &loader, isolation.as_deref().unwrap_or(&cfg.isolation))
         .map_err(|e| e.to_string())?;
+    let _inst_guard = register_installing(&state, &inst.id);
     inst.memory_mb = cfg.memory;
     inst.auto_memory = Some(cfg.auto_memory);
     inst.gc = Some(cfg.default_gc.clone());
@@ -444,26 +498,21 @@ async fn create_instance(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    if loader != "vanilla" {
-        if let Err(e) = materialize_loader(
-            &app,
-            &state.store.root,
-            &store,
-            &mut inst,
-            cfg.source != "official",
-            cfg.concurrency,
-            task_id.as_deref(),
-            &ctrl,
-        )
-        .await
-        {
-            if ctrl.is_cancelled() {
-                let _ = store.delete_version(&inst.id);
-            }
-            return Err(e);
-        }
-    } else {
-        store.save(&inst).map_err(|e| e.to_string())?;
+    if let Err(e) = materialize_loader(
+        &app,
+        &state.store.root,
+        &store,
+        &mut inst,
+        cfg.source != "official",
+        cfg.concurrency,
+        task_id.as_deref(),
+        &ctrl,
+        &state.installer_active,
+    )
+    .await
+    {
+        let _ = store.delete_version(&inst.id);
+        return Err(e);
     }
     if with_api.unwrap_or(false) && (loader == "fabric" || loader == "quilt") {
         let slug = if loader == "quilt" { "qsl" } else { "fabric-api" };
@@ -506,13 +555,25 @@ async fn materialize_loader(
     concurrency: usize,
     task_id: Option<&str>,
     ctrl: &DownloadControl,
+    installer_active: &Arc<AtomicUsize>,
 ) -> Result<(), String> {
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let loader = inst.loader.clone();
     let want = inst.loader_version.clone().filter(|s| !s.is_empty());
     if loader == "forge" || loader == "neoforge" {
         store.save(inst).map_err(|e| e.to_string())?;
-        install_with_loader(app, launcher_root, store, &inst.id, mirror, concurrency, task_id, ctrl).await?;
+        install_with_loader(
+            app,
+            launcher_root,
+            store,
+            &inst.id,
+            mirror,
+            concurrency,
+            task_id,
+            ctrl,
+            installer_active,
+        )
+        .await?;
         *inst = store.load(&inst.id).map_err(|e| e.to_string())?;
         return Ok(());
     }
@@ -626,6 +687,7 @@ async fn change_instance_loader(
         cfg.concurrency,
         task_id.as_deref(),
         &ctrl,
+        &state.installer_active,
     )
     .await?;
     if with_api.unwrap_or(false) && (next_loader == "fabric" || next_loader == "quilt") {
@@ -897,6 +959,7 @@ async fn repair_instance(
         cfg.concurrency,
         task_id.as_deref(),
         &ctrl,
+        &state.installer_active,
     )
     .await
 }
@@ -1321,6 +1384,7 @@ async fn install_instance(
         cfg.concurrency,
         task_id.as_deref(),
         &ctrl,
+        &state.installer_active,
     )
     .await
 }
@@ -1334,6 +1398,7 @@ async fn install_with_loader(
     concurrency: usize,
     task_id: Option<&str>,
     ctrl: &DownloadControl,
+    installer_active: &Arc<AtomicUsize>,
 ) -> Result<(), String> {
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let mut inst = store.load(id).map_err(|e| e.to_string())?;
@@ -1343,7 +1408,18 @@ async fn install_with_loader(
     };
     if json_missing {
         if inst.loader == "forge" || inst.loader == "neoforge" {
-            run_official_installer(app, launcher_root, store, &inst, mirror, task_id, ctrl).await?;
+            run_official_installer(
+                app,
+                launcher_root,
+                store,
+                &inst,
+                mirror,
+                concurrency,
+                task_id,
+                ctrl,
+                installer_active,
+            )
+            .await?;
         } else {
             return Box::pin(materialize_loader(
                 app,
@@ -1354,6 +1430,7 @@ async fn install_with_loader(
                 concurrency,
                 task_id,
                 ctrl,
+                installer_active,
             ))
             .await;
         }
@@ -1362,15 +1439,21 @@ async fn install_with_loader(
     install_chain(app, store, &inst, mirror, concurrency, task_id, ctrl).await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_official_installer(
     app: &tauri::AppHandle,
     launcher_root: &std::path::Path,
     store: &InstanceStore,
     inst: &Instance,
     mirror: bool,
+    concurrency: usize,
     task_id: Option<&str>,
     ctrl: &DownloadControl,
+    installer_active: &Arc<AtomicUsize>,
 ) -> Result<(), String> {
+    use std::io::{BufRead, BufReader};
+
+    let _active_guard = enter_official_installer(installer_active);
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     let tid = task_id.map(str::to_string);
     let mut inst = inst.clone();
@@ -1402,16 +1485,159 @@ async fn run_official_installer(
     let mut ok = false;
     for url in &urls {
         let item = DownloadItem { url: url.clone(), target: jar_path.clone(), sha1: None, size: None };
-        match Downloader::new(false, 1).download_controlled(&item, ctrl).await {
-            Ok(_) => { ok = true; break; }
-            Err(DlError::Cancelled) => return Err(DlError::Cancelled.to_string()),
+        let app_dl = app.clone();
+        let tid_dl = tid.clone();
+        let dl_msg = format!("下载 {} {} 安装器", inst.loader, loader_version);
+        match Downloader::new(false, 1)
+            .download_all_controlled_with_progress(vec![item], ctrl, move |done, total, bytes| {
+                let _ = app_dl.emit("install-progress", InstallProgress {
+                    task_id: tid_dl.clone(),
+                    phase: "download".into(),
+                    current: done,
+                    total: total.max(1),
+                    bytes,
+                    message: dl_msg.clone(),
+                });
+            })
+            .await
+        {
+            Ok(sum) if sum.failed == 0 => { ok = true; break; }
+            Ok(_) => last_err = "安装器下载失败".into(),
+            Err(DlError::Cancelled) => {
+                let _ = std::fs::remove_file(&jar_path);
+                return Err(DlError::Cancelled.to_string());
+            }
             Err(e) => last_err = e.to_string(),
         }
     }
     if !ok {
+        let _ = std::fs::remove_file(&jar_path);
         return Err(last_err);
     }
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
+
+    let versions = store.versions_dir();
+    let existing_versions: HashSet<String> = std::fs::read_dir(&versions)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+
+    let cleanup_temp = |found_id: Option<&str>| {
+        let _ = std::fs::remove_file(&jar_path);
+        let _ = std::fs::remove_file(
+            store.shared_dir().join(format!("{}-{}-installer.jar.log", inst.loader, loader_version)),
+        );
+        let mut candidates = pomelo_core::loaders::installed_version_ids(&inst.loader, &inst.mc_version, &loader_version);
+        if let Some(fid) = found_id {
+            if !candidates.iter().any(|c| c == fid) {
+                candidates.push(fid.to_string());
+            }
+        }
+        for vid in candidates {
+            if vid == inst.id || existing_versions.contains(&vid) {
+                continue;
+            }
+            let used_by_other = store.list().iter().any(|o| {
+                o.id != inst.id && pomelo_core::instance::launch_id(o) == vid
+            });
+            if !used_by_other {
+                let _ = std::fs::remove_dir_all(versions.join(&vid));
+            }
+        }
+        if !existing_versions.contains(&inst.mc_version) && inst.mc_version != inst.id {
+            let used_by_other = store.list().iter().any(|o| {
+                o.id != inst.id && pomelo_core::instance::launch_id(o) == inst.mc_version
+            });
+            if !used_by_other {
+                let _ = std::fs::remove_dir_all(versions.join(&inst.mc_version));
+            }
+        }
+    };
+
+    let vanilla_json = match load_vanilla_json_for(store, &inst.mc_version, mirror).await {
+        Ok(vj) => vj,
+        Err(e) => {
+            cleanup_temp(None);
+            return Err(e);
+        }
+    };
+    let vanilla_dir = versions.join(&inst.mc_version);
+    let vanilla_json_path = vanilla_dir.join(format!("{}.json", inst.mc_version));
+    if !vanilla_json_path.is_file() {
+        let _ = std::fs::create_dir_all(&vanilla_dir);
+        if let Ok(bytes) = serde_json::to_vec_pretty(&vanilla_json) {
+            let _ = std::fs::write(&vanilla_json_path, bytes);
+        }
+    }
+
+    let mut pre_items: Vec<DownloadItem> = Vec::new();
+    if let Some(art) = vanilla_json.downloads.as_ref().and_then(|d| d.client.as_ref()) {
+        pre_items.push(DownloadItem {
+            url: art.url.clone(),
+            target: vanilla_dir.join(format!("{}.jar", inst.mc_version)),
+            sha1: art.sha1.clone(),
+            size: art.size,
+        });
+    }
+    if let Ok(libs) = pomelo_core::loaders::extract_installer_libraries(&jar_path) {
+        for lib in libs {
+            let Some(art) = pomelo_core::meta::artifact_of(&lib) else { continue };
+            if art.url.trim().is_empty() {
+                continue;
+            }
+            let Some(rel) = art.path.clone().or_else(|| pomelo_core::meta::library_path(&lib.name)) else {
+                continue;
+            };
+            pre_items.push(DownloadItem {
+                url: art.url,
+                target: store.libraries_dir().join(rel),
+                sha1: art.sha1,
+                size: art.size,
+            });
+        }
+    }
+    if !pre_items.is_empty() {
+        let pre_total = pre_items.len();
+        let app_pre = app.clone();
+        let tid_pre = tid.clone();
+        let loader_label = inst.loader.clone();
+        let _ = app.emit("install-progress", InstallProgress {
+            task_id: tid.clone(),
+            phase: "download".into(),
+            current: 0,
+            total: pre_total,
+            bytes: 0,
+            message: format!("预下载 {} 依赖库 (0/{})", loader_label, pre_total),
+        });
+        match Downloader::new(mirror, concurrency)
+            .download_all_controlled_with_progress(pre_items, ctrl, move |done, total, bytes| {
+                let _ = app_pre.emit("install-progress", InstallProgress {
+                    task_id: tid_pre.clone(),
+                    phase: "download".into(),
+                    current: done,
+                    total: total.max(1),
+                    bytes,
+                    message: format!("预下载 {} 依赖库 ({}/{})", loader_label, done, total),
+                });
+            })
+            .await
+        {
+            Err(DlError::Cancelled) => {
+                cleanup_temp(None);
+                return Err(DlError::Cancelled.to_string());
+            }
+            _ => {}
+        }
+    }
+    if ctrl.is_cancelled() {
+        cleanup_temp(None);
+        return Err(DlError::Cancelled.to_string());
+    }
+    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
+
     let runtimes = scan_java_with_root(launcher_root);
     let required = pomelo_core::java::required_java_major(&inst.mc_version);
     let java_path = match pomelo_core::java::select_java_major(&runtimes, required)
@@ -1420,9 +1646,13 @@ async fn run_official_installer(
         Ok(j) => j.path.clone(),
         Err(_) => {
             let comp = pomelo_core::runtime::component_for(required);
-            pomelo_core::runtime::ensure_runtime(launcher_root, comp, required)
-                .await
-                .map_err(|e| e.to_string())?
+            match pomelo_core::runtime::ensure_runtime(launcher_root, comp, required).await {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup_temp(None);
+                    return Err(e.to_string());
+                }
+            }
         }
     };
     let game_dir = store.shared_dir();
@@ -1431,29 +1661,29 @@ async fn run_official_installer(
     if !profiles_file.is_file() {
         let _ = std::fs::write(&profiles_file, r#"{"profiles":{}}"#);
     }
-    let existing_versions: std::collections::HashSet<String> = std::fs::read_dir(store.versions_dir())
-        .ok()
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .collect();
 
     let _ = app.emit("install-progress", InstallProgress {
-        task_id: tid,
+        task_id: tid.clone(),
         phase: "resolve".into(), current: 0, total: 1, bytes: 0,
         message: format!("运行 {} 官方安装器", inst.loader),
     });
     let jar_path2 = jar_path.clone();
     let game_dir2 = game_dir.clone();
     let ctrl_child = ctrl.clone();
-    let output = tauri::async_runtime::spawn_blocking(move || -> std::result::Result<std::process::Output, String> {
+    let use_forge_mirror = mirror && inst.loader == "forge";
+    let app_run = app.clone();
+    let tid_run = tid.clone();
+    let loader_run = inst.loader.clone();
+    let run_res = tauri::async_runtime::spawn_blocking(move || -> std::result::Result<(bool, String), String> {
         let mut cmd = std::process::Command::new(&java_path);
         cmd.arg("-jar")
             .arg(&jar_path2)
             .arg("--installClient")
-            .arg(&game_dir2)
-            .current_dir(&game_dir2)
+            .arg(&game_dir2);
+        if use_forge_mirror {
+            cmd.arg("--mirror").arg("https://bmclapi2.bangbang93.com/maven/");
+        }
+        cmd.current_dir(&game_dir2)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         #[cfg(windows)]
@@ -1462,31 +1692,132 @@ async fn run_official_installer(
             cmd.creation_flags(0x0800_0000);
         }
         let mut child = cmd.spawn().map_err(|e| format!("无法启动安装器：{e}"))?;
-        loop {
+        let lines_buf: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let push_line = |buf: &Arc<Mutex<Vec<String>>>, line: String| {
+            if let Ok(mut g) = buf.lock() {
+                if g.len() >= 60 {
+                    g.remove(0);
+                }
+                g.push(line);
+            }
+        };
+
+        let out_handle = child.stdout.take().map(|stdout| {
+            let buf = lines_buf.clone();
+            let app_t = app_run.clone();
+            let tid_t = tid_run.clone();
+            let ldr_t = loader_run.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut raw = Vec::new();
+                let mut last_emit = Instant::now() - Duration::from_millis(250);
+                loop {
+                    raw.clear();
+                    match reader.read_until(b'\n', &mut raw) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&raw).trim().to_string();
+                            if line.is_empty() {
+                                continue;
+                            }
+                            if let Ok(mut g) = buf.lock() {
+                                if g.len() >= 60 {
+                                    g.remove(0);
+                                }
+                                g.push(line.clone());
+                            }
+                            if last_emit.elapsed() >= Duration::from_millis(200) {
+                                last_emit = Instant::now();
+                                let short: String = line.chars().take(64).collect();
+                                let _ = app_t.emit("install-progress", InstallProgress {
+                                    task_id: tid_t.clone(),
+                                    phase: "resolve".into(),
+                                    current: 0,
+                                    total: 1,
+                                    bytes: 0,
+                                    message: format!("运行 {} 安装器：{short}", ldr_t),
+                                });
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        let err_handle = child.stderr.take().map(|stderr| {
+            let buf = lines_buf.clone();
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut raw = Vec::new();
+                loop {
+                    raw.clear();
+                    match reader.read_until(b'\n', &mut raw) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            let line = String::from_utf8_lossy(&raw).trim().to_string();
+                            if !line.is_empty() {
+                                push_line(&buf, line);
+                            }
+                        }
+                    }
+                }
+            })
+        });
+
+        let status = loop {
             if ctrl_child.is_cancelled() {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = out_handle {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_handle {
+                    let _ = h.join();
+                }
                 return Err(DlError::Cancelled.to_string());
             }
             match child.try_wait() {
-                Ok(Some(_)) => return child.wait_with_output().map_err(|e| format!("无法读取安装器输出：{e}")),
+                Ok(Some(st)) => break st,
                 Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-                Err(e) => return Err(format!("安装器进程等待失败：{e}")),
+                Err(e) => {
+                    if let Some(h) = out_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = err_handle {
+                        let _ = h.join();
+                    }
+                    return Err(format!("安装器进程等待失败：{e}"));
+                }
             }
+        };
+        if let Some(h) = out_handle {
+            let _ = h.join();
         }
+        if let Some(h) = err_handle {
+            let _ = h.join();
+        }
+        let tail = lines_buf
+            .lock()
+            .map(|g| g.join("\n"))
+            .unwrap_or_default();
+        let tail: String = tail.chars().rev().take(600).collect::<String>().chars().rev().collect();
+        Ok((status.success(), tail))
     })
     .await
-    .map_err(|e| e.to_string())??;
-    let _ = std::fs::remove_file(&jar_path);
-    let _ = std::fs::remove_file(game_dir.join(format!("{}-{}-installer.jar.log", inst.loader, loader_version)));
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        let out = String::from_utf8_lossy(&output.stdout);
-        let tail = if err.trim().is_empty() { out } else { err };
-        let tail: String = tail.chars().rev().take(600).collect::<String>().chars().rev().collect();
+    .map_err(|e| e.to_string())?;
+
+    let (success, tail) = match run_res {
+        Ok(pair) => pair,
+        Err(e) => {
+            cleanup_temp(None);
+            return Err(e);
+        }
+    };
+    if !success {
+        cleanup_temp(None);
         return Err(format!("官方安装器退出失败：{tail}"));
     }
-    let versions = store.versions_dir();
+
     let mut found = pomelo_core::loaders::installed_version_ids(&inst.loader, &inst.mc_version, &loader_version)
         .into_iter()
         .find(|id| versions.join(id).join(format!("{id}.json")).is_file());
@@ -1502,21 +1833,39 @@ async fn run_official_installer(
             }
         }
     }
-    let version_id = found.ok_or_else(|| "安装器已结束，但没有找到版本 JSON".to_string())?;
+    let version_id = match found {
+        Some(v) => v,
+        None => {
+            cleanup_temp(None);
+            return Err("安装器已结束，但没有找到版本 JSON".to_string());
+        }
+    };
     let forge_json_path = versions.join(&version_id).join(format!("{version_id}.json"));
-    let forge_json: pomelo_core::meta::VersionJson = serde_json::from_str(
-        &std::fs::read_to_string(&forge_json_path).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    let vanilla_json = load_vanilla_json_for(store, &inst.mc_version, mirror).await?;
-    let standalone = pomelo_core::meta::merge_chain_to_standalone(
+    let forge_json: pomelo_core::meta::VersionJson = match std::fs::read_to_string(&forge_json_path)
+        .map_err(|e| e.to_string())
+        .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            cleanup_temp(Some(&version_id));
+            return Err(e);
+        }
+    };
+    let standalone = match pomelo_core::meta::merge_chain_to_standalone(
         &inst.id,
         &inst.mc_version,
         &inst.loader,
         Some(&loader_version),
         &[forge_json, vanilla_json],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| e.to_string())
+    {
+        Ok(v) => v,
+        Err(e) => {
+            cleanup_temp(Some(&version_id));
+            return Err(e);
+        }
+    };
     let inst_ver_dir = versions.join(&inst.id);
     std::fs::create_dir_all(&inst_ver_dir).map_err(|e| e.to_string())?;
     std::fs::write(
@@ -1530,21 +1879,8 @@ async fn run_official_installer(
         if src_jar.is_file() && !dst_jar.is_file() {
             let _ = std::fs::copy(&src_jar, &dst_jar);
         }
-        let used_by_other = store.list().iter().any(|o| {
-            o.id != inst.id && pomelo_core::instance::launch_id(o) == version_id
-        });
-        if !used_by_other {
-            let _ = std::fs::remove_dir_all(versions.join(&version_id));
-        }
     }
-    if !existing_versions.contains(&inst.mc_version) && inst.mc_version != inst.id {
-        let used_by_other = store.list().iter().any(|o| {
-            o.id != inst.id && pomelo_core::instance::launch_id(o) == inst.mc_version
-        });
-        if !used_by_other {
-            let _ = std::fs::remove_dir_all(versions.join(&inst.mc_version));
-        }
-    }
+    cleanup_temp(Some(&version_id));
     let mut saved = store.load(&inst.id).map_err(|e| e.to_string())?;
     saved.launch_version = Some(inst.id.clone());
     saved.loader_version = Some(loader_version);
@@ -2274,17 +2610,16 @@ async fn import_modrinth_pack(
     let mut inst = store
         .create(pack_title, &index.minecraft, &index.loader, "full")
         .map_err(|e| e.to_string())?;
+    let _inst_guard = register_installing(state, &inst.id);
     inst.loader_version = index.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
     let res = if index.loader == "vanilla" {
         install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
+        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
     };
     if let Err(e) = res {
-        if ctrl.is_cancelled() {
-            let _ = store.delete_version(&inst.id);
-        }
+        let _ = store.delete_version(&inst.id);
         return Err(e);
     }
     let game = store.game_dir(&inst.id);
@@ -2353,17 +2688,16 @@ async fn import_curse_pack(
     let mut inst = store
         .create(pack_title, &pack.minecraft, &pack.loader, "full")
         .map_err(|e| e.to_string())?;
+    let _inst_guard = register_installing(state, &inst.id);
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
     let res = if pack.loader == "vanilla" {
         install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
+        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
     };
     if let Err(e) = res {
-        if ctrl.is_cancelled() {
-            let _ = store.delete_version(&inst.id);
-        }
+        let _ = store.delete_version(&inst.id);
         return Err(e);
     }
     let game = store.game_dir(&inst.id);
@@ -2469,17 +2803,16 @@ async fn import_multi_pack(
     let mut inst = store
         .create(&pack.name, &pack.minecraft, &pack.loader, "full")
         .map_err(|e| e.to_string())?;
+    let _inst_guard = register_installing(state, &inst.id);
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
     let res = if pack.loader == "vanilla" {
         install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
+        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
     };
     if let Err(e) = res {
-        if ctrl.is_cancelled() {
-            let _ = store.delete_version(&inst.id);
-        }
+        let _ = store.delete_version(&inst.id);
         return Err(e);
     }
     let game = store.game_dir(&inst.id);
@@ -3768,6 +4101,8 @@ fn main() {
             game: Arc::new(Mutex::new(None)),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             launch_cancel: Arc::new(AtomicBool::new(false)),
+            installing_instances: Arc::new(Mutex::new(HashSet::new())),
+            installer_active: Arc::new(AtomicUsize::new(0)),
         })
         .setup(move |app| {
             if let Some(target_id) = quick_launch_id {
