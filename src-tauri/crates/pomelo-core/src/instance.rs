@@ -1376,12 +1376,17 @@ mod tests {
         assert!(dst.game_dir(&migrated.id).join("mods").join("sodium.jar").is_file());
         assert!(src.load(&fab.id).is_ok());
 
-        let moved = migrate_instance(&src, &dst, &fab.id, true).unwrap();
-        assert!(dst.game_dir(&moved.id).join("mods").join("sodium.jar").is_file());
+        // 目标目录已存在同名实例时禁止重复迁移
+        assert!(migrate_instance(&src, &dst, &fab.id, true).is_err());
+
+        let (dst2, root_dst2) = temp_store("mig-dst2");
+        let moved = migrate_instance(&src, &dst2, &fab.id, true).unwrap();
+        assert!(dst2.game_dir(&moved.id).join("mods").join("sodium.jar").is_file());
         assert!(src.load(&fab.id).is_err());
 
         let _ = std::fs::remove_dir_all(&root_src);
         let _ = std::fs::remove_dir_all(&root_dst);
+        let _ = std::fs::remove_dir_all(&root_dst2);
     }
 
     #[test]
