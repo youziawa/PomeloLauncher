@@ -88,12 +88,12 @@ function DeleteVersionButton({ inst, block }: { inst: Instance; block?: boolean 
         >
           <p className="confirm-lead">{t('inst.deleteConfirm', { name: inst.name })}</p>
           <div className="confirm-target">
-            <InstanceIcon kind={inst.icon} mcVersion={inst.mcVersion} instanceId={inst.id} customIcon={inst.customIcon} size={38} />
+            <InstanceIcon kind={inst.icon} version={inst.mcVersion} size="sm" instanceId={inst.id} hasCustomIcon={inst.hasCustomIcon} />
             <div className="confirm-target-meta">
               <div className="confirm-target-name">{inst.name}</div>
               <div className="confirm-target-chips">
                 {inst.name !== inst.mcVersion && <span className="chip num">{inst.mcVersion}</span>}
-                <LoaderBadge loader={inst.loader} version={inst.loaderVersion} />
+                <LoaderChip loader={inst.loader} version={inst.loaderVersion} />
                 {inst.modsCount > 0 && <span className="chip num">{t('inst.modsShort', { count: inst.modsCount })}</span>}
               </div>
             </div>
