@@ -284,7 +284,8 @@ impl Downloader {
         let client = configure_client(
             reqwest::Client::builder()
                 .user_agent("PomeloLauncher/0.1")
-                .timeout(std::time::Duration::from_secs(120)),
+                .connect_timeout(std::time::Duration::from_secs(20))
+                .read_timeout(std::time::Duration::from_secs(60)),
         )
         .build()
         .expect("http client");
@@ -584,8 +585,9 @@ impl Downloader {
 
         let mut merged = std::fs::File::create(part)?;
         for (_, _, _, seg) in &ranges {
-            let data = std::fs::read(seg)?;
-            merged.write_all(&data)?;
+            let mut seg_file = std::fs::File::open(seg)?;
+            std::io::copy(&mut seg_file, &mut merged)?;
+            drop(seg_file);
             let _ = std::fs::remove_file(seg);
         }
         Ok(())

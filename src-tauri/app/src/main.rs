@@ -463,28 +463,53 @@ async fn install_zulu_java(
             message: format!("获取 Zulu Java {major} ({}) 校验信息…", pkg_norm.to_uppercase()),
         },
     );
-    let (sha256, size) = pomelo_core::runtime::fetch_zulu_package_detail(&package_uuid)
+    let (sha256, approx_size) = pomelo_core::runtime::fetch_zulu_package_detail(&package_uuid)
         .await
         .unwrap_or((None, None));
 
+    // 注意：Azul Metadata API 返回的 size 是取整到千位的近似值（如 211168000 vs CDN 实际 211168365），
+    // 不能传给 DownloadItem.size 做精确字节比对，否则 finish_part 会必败删包；
+    // 完整度由 HTTP Content-Length + 下方 SHA-256 + ZIP 中央目录三重校验保障，approx_size 仅用于进度估算。
     let item = DownloadItem {
         url: download_url,
         target: zip_path.clone(),
         sha1: None,
-        size,
+        size: None,
     };
     let app_dl = app.clone();
     let tid_dl = tid.clone();
     let pkg_upper = pkg_norm.to_uppercase();
+    let last_emit = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let dl_res = Downloader::new(false, 1)
-        .download_all_controlled_with_progress(vec![item], &ctrl, move |done, total, bytes| {
+        .download_controlled_with_progress(&item, &ctrl, move |bytes, _| {
+            let prev = last_emit.load(std::sync::atomic::Ordering::Relaxed);
+            if bytes.saturating_sub(prev) < 262_144 {
+                return;
+            }
+            if last_emit
+                .compare_exchange(
+                    prev,
+                    bytes,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_err()
+            {
+                return;
+            }
+            let pct = match approx_size {
+                Some(total_bytes) if total_bytes > 0 => {
+                    ((bytes.saturating_mul(95)) / total_bytes).clamp(1, 95) as usize
+                }
+                _ => 50,
+            };
             let _ = app_dl.emit(
                 "install-progress",
                 InstallProgress {
                     task_id: tid_dl.clone(),
                     phase: "download".into(),
-                    current: done,
-                    total: total.max(1),
+                    current: pct,
+                    total: 100,
                     bytes,
                     message: format!("下载 Zulu Java {major} ({pkg_upper})"),
                 },
@@ -493,19 +518,21 @@ async fn install_zulu_java(
         .await;
 
     match dl_res {
-        Ok(sum) if sum.failed == 0 => {}
-        Ok(_) => {
+        Ok(_) => {}
+        Err(DlError::Cancelled) => {
             let _ = std::fs::remove_file(&zip_path);
-            return Err("Zulu 压缩包下载失败".into());
+            let _ = std::fs::remove_file(pomelo_downloader::part_path(&zip_path));
+            return Err(DlError::Cancelled.to_string());
         }
         Err(e) => {
             let _ = std::fs::remove_file(&zip_path);
-            return Err(e.to_string());
+            return Err(format!("下载 Zulu 压缩包失败：{e}"));
         }
     }
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
     if ctrl.is_cancelled() {
         let _ = std::fs::remove_file(&zip_path);
+        let _ = std::fs::remove_file(pomelo_downloader::part_path(&zip_path));
         return Err(DlError::Cancelled.to_string());
     }
 
@@ -515,8 +542,8 @@ async fn install_zulu_java(
             InstallProgress {
                 task_id: tid.clone(),
                 phase: "resolve".into(),
-                current: 1,
-                total: 1,
+                current: 96,
+                total: 100,
                 bytes: 0,
                 message: format!("校验 Zulu Java {major} SHA-256…"),
             },
@@ -538,8 +565,8 @@ async fn install_zulu_java(
         InstallProgress {
             task_id: tid.clone(),
             phase: "resolve".into(),
-            current: 1,
-            total: 1,
+            current: 98,
+            total: 100,
             bytes: 0,
             message: format!("正在解压 Zulu Java {major}…"),
         },
