@@ -119,7 +119,11 @@ export default function Home() {
                       ? t('mem.chipAuto', { val: (eff.memoryMB / 1024).toFixed(1) })
                       : t('mem.chipFixed', { val: (eff.memoryMB / 1024).toFixed(1) })}
                   </span>
-                  <span className="chip outline">{eff.usesGlobal ? t('home.globalBadge') : isolationLabel(inst.isolation)}</span>
+                  <span className="chip outline">
+                    {eff.usesGlobal
+                      ? `${t('home.globalBadge')} · ${isolationLabel(eff.effectiveIsolation)}`
+                      : isolationLabel(eff.effectiveIsolation)}
+                  </span>
                 </div>
               </div>
             </div>

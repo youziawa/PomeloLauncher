@@ -2,11 +2,12 @@
 import { t } from './i18n'
 
 export type LoaderType = 'Vanilla' | 'Fabric' | 'Forge' | 'NeoForge' | 'Quilt'
-export type IsolationMode = 'off' | 'saves' | 'full'
+export type IsolationMode = 'off' | 'saves' | 'full' | 'custom'
 
 export function isolationLabel(mode: IsolationMode) {
   if (mode === 'off') return t('isolation.off')
   if (mode === 'saves') return t('isolation.saves')
+  if (mode === 'custom') return t('isolation.custom')
   return t('isolation.full')
 }
 
@@ -37,7 +38,9 @@ export interface Instance {
   autoMemory?: boolean
   java: string
   javaPath?: string
+  usesGlobal: boolean
   isolation: IsolationMode
+  customGameDir?: string
   installed?: boolean
   favorite: boolean
   tag?: TagColor

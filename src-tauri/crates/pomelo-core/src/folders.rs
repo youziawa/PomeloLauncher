@@ -330,11 +330,41 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if validate_instance_id(&name).is_err() || known.contains(&name) {
+        if validate_instance_id(&name).is_err() {
             continue;
         }
         let ver_dir = entry.path();
-        if ver_dir.join("pomelo.json").is_file() || !ver_dir.join(format!("{name}.json")).is_file() {
+        let ver_json = ver_dir.join(format!("{name}.json"));
+        let pomelo_json = ver_dir.join("pomelo.json");
+        if pomelo_json.is_file() {
+            // 若用户在 HMCL 等其他启动器中修改了 <name>.json（例如安装/更换了加载器），同步刷新元数据
+            if ver_json.is_file() {
+                let json_mtime = std::fs::metadata(&ver_json).and_then(|m| m.modified()).ok();
+                let meta_mtime = std::fs::metadata(&pomelo_json).and_then(|m| m.modified()).ok();
+                if let (Some(jm), Some(mm)) = (json_mtime, meta_mtime) {
+                    if jm > mm {
+                        if let Ok(mut inst) = store.load(&name) {
+                            let (mc_version, loader, loader_version, launch_version) =
+                                inspect_version(&store.versions_dir(), &name);
+                            if inst.mc_version != mc_version
+                                || inst.loader != loader
+                                || inst.loader_version != loader_version
+                                || inst.launch_version != launch_version
+                            {
+                                inst.mc_version = mc_version;
+                                inst.loader = loader;
+                                inst.loader_version = loader_version;
+                                inst.launch_version = launch_version;
+                                inst.installed = is_installed(store, &inst);
+                                let _ = store.save(&inst);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        if known.contains(&name) || !ver_json.is_file() {
             continue;
         }
         candidates.push((name, ver_dir));
@@ -347,35 +377,6 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
         let (mc_version, loader, loader_version, launch_version) = inspect_version(&store.versions_dir(), &name);
         let isolated = ver_dir.join("mods").is_dir() || ver_dir.join("saves").is_dir() || ver_dir.join("config").is_dir();
 
-        // 兼容 HMCL hmclversion.cfg 配置迁移
-        #[derive(Deserialize, Default)]
-        #[serde(rename_all = "camelCase")]
-        struct HmclCfg {
-            #[serde(default)]
-            uses_global: Option<bool>,
-            #[serde(default)]
-            game_dir_type: Option<u8>,
-            #[serde(default)]
-            max_memory: Option<u32>,
-            #[serde(default)]
-            java_dir: Option<String>,
-            #[serde(default)]
-            fullscreen: Option<bool>,
-            #[serde(default)]
-            width: Option<u32>,
-            #[serde(default)]
-            height: Option<u32>,
-            #[serde(default)]
-            server_ip: Option<String>,
-        }
-        let hmcl_cfg = std::fs::read_to_string(ver_dir.join("hmclversion.cfg"))
-            .ok()
-            .and_then(|s| serde_json::from_str::<HmclCfg>(&s).ok());
-        let isolation = match hmcl_cfg.as_ref().and_then(|c| c.game_dir_type) {
-            Some(0) => "off".into(),
-            Some(1) => "full".into(),
-            _ => if isolated { "full".into() } else { "off".into() },
-        };
         let mut inst = Instance {
             id: name.clone(),
             name: name.clone(),
@@ -383,32 +384,29 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             loader,
             loader_version,
             created_at: "1970-01-01 00:00".into(),
-            memory_mb: hmcl_cfg
-                .as_ref()
-                .and_then(|c| if c.uses_global == Some(false) { c.max_memory } else { None })
-                .unwrap_or(4096)
-                .clamp(512, 32768),
-            java_path: hmcl_cfg
-                .as_ref()
-                .and_then(|c| if c.uses_global == Some(false) { c.java_dir.clone() } else { None })
-                .filter(|s| !s.trim().is_empty()),
+            memory_mb: 4096,
+            java_path: None,
             installed: false,
             last_played: None,
             launch_version,
-            isolation,
+            uses_global: true,
+            isolation: if isolated { "full".into() } else { "off".into() },
+            custom_game_dir: None,
             favorite: false,
             tag: None,
             play_time_secs: 0,
             gc: None,
             jvm_args: None,
-            window_width: hmcl_cfg.as_ref().and_then(|c| c.width).filter(|w| *w >= 320),
-            window_height: hmcl_cfg.as_ref().and_then(|c| c.height).filter(|h| *h >= 240),
-            fullscreen: hmcl_cfg.as_ref().and_then(|c| c.fullscreen).unwrap_or(false),
-            auto_server: hmcl_cfg.as_ref().and_then(|c| c.server_ip.clone()).filter(|s| !s.trim().is_empty()),
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
+            auto_server: None,
             auto_memory: None,
             version_isolated_layout: true,
             last_account_id: None,
         };
+        // 完整同步 HMCL hmclversion.cfg（若存在）
+        crate::instance::sync_from_hmcl_cfg(&ver_dir, &mut inst, true);
         inst.installed = is_installed(store, &inst);
         usize::from(store.save(&inst).is_ok())
     };
@@ -503,7 +501,7 @@ fn recognize(launcher_root: &Path, folder: &GameFolder) -> GameFolder {
         let parked = launcher_root.join("game-folders");
         if Path::new(&root).starts_with(&parked) || same_dir(Path::new(&root), Path::new(&shared)) {
             folder.root = shared.clone();
-            folder.instances = Some(pretty_path(&PathBuf::from(&shared).join("pomelo-instances")));
+            folder.instances = None;
         } else {
             folder.root = root;
         }
@@ -516,13 +514,26 @@ fn recognize(launcher_root: &Path, folder: &GameFolder) -> GameFolder {
     folder
 }
 
+fn looks_like_minecraft_dir(path: &Path) -> bool {
+    let name_match = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(".minecraft") || n.eq_ignore_ascii_case("minecraft"));
+    name_match
+        || has_version_json(&path.join("versions"))
+        || path.join("versions").is_dir()
+        || path.join("libraries").is_dir()
+        || path.join("assets").is_dir()
+        || path.join("launcher_profiles.json").is_file()
+}
+
 fn minecraft_dir(path: &Path) -> Option<PathBuf> {
-    if has_version_json(&path.join("versions")) {
+    if looks_like_minecraft_dir(path) {
         return Some(path.to_path_buf());
     }
     for name in [".minecraft", "minecraft"] {
         let nested = path.join(name);
-        if has_version_json(&nested.join("versions")) {
+        if nested.is_dir() && looks_like_minecraft_dir(&nested) {
             return Some(nested);
         }
     }
@@ -721,6 +732,17 @@ mod tests {
         };
         assert_eq!(folder_instance_count(&folder), 50);
         assert!(t0.elapsed().as_millis() < 2000);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adding_empty_dot_minecraft_uses_in_place_without_nesting() {
+        let root = temp("empty-mc");
+        let empty_mc = root.join("hmcl-profile").join(".minecraft");
+        std::fs::create_dir_all(&empty_mc).unwrap();
+        add(&root, &empty_mc, "HMCL 空目录").unwrap();
+        let store = active_store(&root);
+        assert!(same_dir(store.shared_dir(), &empty_mc));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

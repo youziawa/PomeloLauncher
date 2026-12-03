@@ -171,7 +171,7 @@ fn launch_arguments_substitution() {
         id: "i1".into(), name: "测试".into(), mc_version: "1.21.4".into(), loader: "vanilla".into(),
         loader_version: None, created_at: "2026-01-01T00:00:00Z".into(), memory_mb: 2048,
         java_path: None, installed: true, last_played: None, launch_version: None,
-        isolation: "full".into(),
+        uses_global: false, isolation: "full".into(), custom_game_dir: None,
         favorite: false, tag: None, play_time_secs: 0, gc: Some("g1".into()),
         jvm_args: Some("-Ddemo=1".into()), window_width: Some(1280), window_height: Some(720),
         fullscreen: false, auto_server: Some("mc.example:25565".into()), auto_memory: None, version_isolated_layout: true,

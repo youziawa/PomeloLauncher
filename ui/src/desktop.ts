@@ -22,7 +22,8 @@ export interface AppConfig {
   memory: number
   auto_memory: boolean
   preflight: boolean
-  isolation: 'off' | 'saves' | 'full'
+  isolation: 'off' | 'saves' | 'full' | 'custom'
+  custom_game_dir: string
   default_gc: string
   java_path: string
   jvm_args: string
@@ -73,7 +74,9 @@ export interface DesktopInstance {
   java_path?: string
   installed: boolean
   last_played?: string
+  uses_global?: boolean
   isolation?: string
+  custom_game_dir?: string
   favorite?: boolean
   tag?: string
   play_time_secs?: number
@@ -246,10 +249,12 @@ export const createDesktopShortcut = (id: string) => invoke<string>('create_desk
 export const updateInstance = (
   id: string,
   patch: {
+    usesGlobal?: boolean
     memoryMb?: number
     autoMemory?: boolean
     javaPath?: string
     isolation?: string
+    customGameDir?: string
     favorite?: boolean
     tag?: string
     gc?: string

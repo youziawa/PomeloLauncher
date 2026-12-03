@@ -3,11 +3,11 @@ import React, { useEffect, useState } from 'react'
 import { useApp, fromAppConfig, WallpaperMode } from '../store'
 import builtinWallpaper from '../assets/pomelo-garden.jpg'
 import { Icon, Toggle, Select, MemoryAllocator } from '../ui'
-import { ACCENTS, accentLabel } from '../types'
+import { ACCENTS, accentLabel, IsolationMode } from '../types'
 import { LocaleSetting } from '../i18n'
 import {
   getSystemInfo, listJava, rescanJava, openDataDir,
-  getCacheStats, clearCache, exportConfig, importConfig,
+  getCacheStats, clearCache, exportConfig, importConfig, pickGameFolder,
   SystemInfo, JavaInfo, CacheStats,
 } from '../desktop'
 
@@ -50,8 +50,8 @@ export default function Settings() {
 
   const CATS: { id: CatId; label: string; icon: string; blurb: string; index: string }[] = [
     { id: 'look', label: t('set.catLook'), icon: 'palette', blurb: t('set.catLookBlurb'), index: 'language 主题模式 主题色 壁纸 模糊 透明度 界面动效 字号缩放 浅色 深色 系统 wallpaper blur opacity theme accent' },
-    { id: 'game', label: t('set.catGame'), icon: 'gamepad', blurb: t('set.catGameBlurb'), index: '全局游戏设置 内存 自动分配 java 运行时 jvm 参数 分辨率 全屏 直连服务器 gc global game memory resolution server' },
-    { id: 'launch', label: t('set.catLaunch'), icon: 'play', blurb: t('set.catLaunchBlurb'), index: '启动器可见性 托盘 启动前检查 preflight 版本隔离 visibility isolation' },
+    { id: 'game', label: t('set.catGame'), icon: 'gamepad', blurb: t('set.catGameBlurb'), index: '全局游戏设置 版本隔离 游戏目录 自定义目录 内存 自动分配 java 运行时 jvm 参数 分辨率 全屏 直连服务器 gc global game isolation directory memory resolution server' },
+    { id: 'launch', label: t('set.catLaunch'), icon: 'play', blurb: t('set.catLaunchBlurb'), index: '启动器可见性 托盘 启动前检查 preflight visibility' },
     { id: 'env', label: t('set.catEnv'), icon: 'cpu', blurb: t('set.catEnvBlurb'), index: 'java 运行时 数据目录 扫描 缓存 清理 导出 导入 配置 cache backup' },
     { id: 'download', label: t('set.catDownload'), icon: 'download', blurb: t('set.catDownloadBlurb'), index: '下载源 bmclapi mojang 自定义镜像 并发 curseforge api key 代理 socks5 http proxy mirror' },
     { id: 'privacy', label: t('set.catPrivacy'), icon: 'shield', blurb: t('set.catPrivacyBlurb'), index: '使用情况统计 崩溃报告 脱敏 联网域名 透明 privacy telemetry redact' },
@@ -78,13 +78,15 @@ export default function Settings() {
   const [gWinW, setGWinW] = useState(String(s.windowWidth || 854))
   const [gWinH, setGWinH] = useState(String(s.windowHeight || 480))
   const [gAutoServer, setGAutoServer] = useState(s.autoServer)
+  const [gCustomDir, setGCustomDir] = useState(s.customGameDir)
 
   useEffect(() => {
     setGJvmArgs(s.jvmArgs)
     setGWinW(String(s.windowWidth || 854))
     setGWinH(String(s.windowHeight || 480))
     setGAutoServer(s.autoServer)
-  }, [s.jvmArgs, s.windowWidth, s.windowHeight, s.autoServer])
+    setGCustomDir(s.customGameDir)
+  }, [s.jvmArgs, s.windowWidth, s.windowHeight, s.autoServer, s.customGameDir])
 
   useEffect(() => {
     if (app.settingsCatRequest) {
@@ -149,6 +151,22 @@ export default function Settings() {
     if (showToast) app.toast(t('set.globalServerSaved'), 'success')
   }
 
+  const commitGlobalCustomDir = (showToast = false) => {
+    const trimmed = gCustomDir.trim()
+    if (trimmed !== s.customGameDir) app.setSettings({ customGameDir: trimmed })
+    if (showToast) app.toast(t('set.customGameDirSaved'), 'success')
+  }
+
+  const pickGlobalCustomDir = () => {
+    pickGameFolder()
+      .then(path => {
+        setGCustomDir(path)
+        app.setSettings({ customGameDir: path })
+        app.toast(t('set.customGameDirSaved'), 'success')
+      })
+      .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+  }
+
   const visible = CATS.filter(c => matchQ(q, `${c.label} ${c.blurb} ${c.index}`))
   const visibleIds = visible.map(c => c.id).join(',')
   useEffect(() => {
@@ -158,7 +176,7 @@ export default function Settings() {
 
   const current = CATS.find(c => c.id === cat) ?? CATS[0]
   const showJava = matchQ(q, t('set.javaTitle'), 'java runtime rescan')
-  const unisolatedCount = app.instances.filter(i => i.isolation === 'off').length
+  const globalInstCount = app.instances.filter(i => i.usesGlobal !== false).length
 
   return (
     <div className="set-page">
@@ -327,10 +345,66 @@ export default function Settings() {
                       <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
                         <Icon name="gamepad" size={16} />{t('set.gameScopeTitle')}
                       </div>
-                      <span className="chip primary num">{t('set.gameUnisolatedCount', { count: unisolatedCount })}</span>
+                      <span className="chip primary num">{t('set.gameUnisolatedCount', { count: globalInstCount })}</span>
                     </div>
                     <p className="muted small" style={{ marginTop: 4 }}>{t('set.gameScopeDesc')}</p>
                   </div>
+
+                  <Group title={t('set.grpGameIsolation')}>
+                    <Row
+                      q={q}
+                      t={t('set.globalIso')}
+                      hint={
+                        s.isolation === 'off'
+                          ? t('iset.isoOffHint')
+                          : s.isolation === 'saves'
+                            ? t('iset.isoSavesHint')
+                            : s.isolation === 'custom'
+                              ? t('iset.isoCustomHint')
+                              : t('iset.isoFullHint')
+                      }
+                      ctl={
+                        <Select
+                          ariaLabel={t('set.globalIso')}
+                          width={260}
+                          value={s.isolation}
+                          onChange={v => app.setSettings({ isolation: v as IsolationMode })}
+                          options={[
+                            { value: 'full', label: t('iset.isoFull') },
+                            { value: 'off', label: t('iset.isoOff') },
+                            { value: 'saves', label: t('iset.isoSaves') },
+                            { value: 'custom', label: t('iset.isoCustom') },
+                          ]}
+                        />
+                      }
+                    />
+                    {s.isolation === 'custom' && (
+                      <Row
+                        q={q}
+                        t={t('set.customGameDir')}
+                        hint={t('set.customGameDirHint')}
+                        ctl={
+                          <div style={{ display: 'flex', gap: 6, width: 360 }}>
+                            <input
+                              className="input mono"
+                              style={{ flex: 1 }}
+                              placeholder={t('set.customGameDirPlaceholder')}
+                              value={gCustomDir}
+                              onChange={e => setGCustomDir(e.target.value)}
+                              onBlur={() => commitGlobalCustomDir(false)}
+                              onKeyDown={e => { if (e.key === 'Enter') commitGlobalCustomDir(true) }}
+                            />
+                            <button type="button" className="btn soft sm" onClick={pickGlobalCustomDir}>
+                              <Icon name="folder" size={13} />{t('set.customGameDirPick')}
+                            </button>
+                            <button type="button" className="btn ghost sm" onClick={() => commitGlobalCustomDir(true)}>
+                              {t('common.save')}
+                            </button>
+                          </div>
+                        }
+                      />
+                    )}
+                  </Group>
 
                   <Group title={t('set.grpGameRuntime')}>
                     {matchQ(q, t('set.globalMem'), 'memory auto') && (
@@ -425,17 +499,10 @@ export default function Settings() {
                     ]} />
                   } />
                   <Row q={q} t={t('set.preflight')} hint={t('set.preflightHint')} ctl={<Toggle checked={s.preflight} onChange={v => app.setSettings({ preflight: v })} label={t('set.preflight')} />} />
-                  <Row q={q} t={t('set.defaultIso')} hint={t('set.defaultIsoHint')} ctl={
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <Select ariaLabel={t('set.defaultIso')} width={220} value={s.isolation} onChange={v => app.setSettings({ isolation: v as 'off' | 'saves' | 'full' })} options={[
-                        { value: 'full', label: t('iset.isoFull') },
-                        { value: 'saves', label: t('iset.isoSaves') },
-                        { value: 'off', label: t('iset.isoOff') },
-                      ]} />
-                      <button type="button" className="btn soft sm" onClick={() => chooseCat('game')}>
-                        <Icon name="gamepad" size={13} />{t('set.goGlobalGame')}
-                      </button>
-                    </div>
+                  <Row q={q} t={t('set.globalIso')} hint={t('set.globalIsoHint')} ctl={
+                    <button type="button" className="btn soft sm" onClick={() => chooseCat('game')}>
+                      <Icon name="gamepad" size={13} />{t('set.goGlobalGame')}
+                    </button>
                   } />
                 </Group>
               )}

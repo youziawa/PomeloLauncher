@@ -12,7 +12,7 @@ import {
   setResourcepacks, setActiveShader, readScreenshot, deleteScreenshot,
   InstanceContent, DesktopModFile, DesktopResourcePack, GameFolderInfo, JavaInfo, LoaderBuild, ModUpdateInfo, VerifyReport,
 } from '../desktop'
-import { Instance, LoaderType, TagColor, TAG_COLORS, tagColorLabel, formatPlayTime, isolationLabel } from '../types'
+import { Instance, LoaderType, TagColor, IsolationMode, TAG_COLORS, tagColorLabel, formatPlayTime, isolationLabel } from '../types'
 import { t as translate } from '../i18n'
 
 export default function Instances() {
@@ -60,12 +60,15 @@ function DeleteVersionButton({ inst, block }: { inst: Instance; block?: boolean 
         app.toast(String(e), 'danger')
       })
   }
-  const isoMode = inst.isolation || 'full'
+  const eff = app.resolveInstanceDisplay(inst)
+  const isoMode = eff.effectiveIsolation
   const hintText = isoMode === 'off'
     ? t('inst.deleteHintOff')
     : isoMode === 'saves'
       ? t('inst.deleteHintSaves')
-      : t('inst.deleteHintFull')
+      : isoMode === 'custom'
+        ? t('inst.deleteHintCustom')
+        : t('inst.deleteHintFull')
   return (
     <>
       {block
@@ -438,7 +441,9 @@ function Detail({ id }: { id: string }) {
             <span className="chip outline num">{inst.mcVersion}</span>
             <LoaderChip loader={inst.loader} version={inst.loaderVersion} />
             <span className={`chip ${eff.usesGlobal ? 'primary' : 'outline'}`}>
-              {eff.usesGlobal ? t('detail.unisolatedBadge') : isolationLabel(inst.isolation)}
+              {eff.usesGlobal
+                ? `${t('home.globalBadge')} · ${isolationLabel(eff.effectiveIsolation)}`
+                : isolationLabel(eff.effectiveIsolation)}
             </span>
             <span className="chip">{eff.javaLabel}</span>
             <span className="chip outline num">{t('mem.chipFixed', { val: (eff.memoryMB / 1024).toFixed(1) })}</span>
@@ -1035,6 +1040,7 @@ function InstSettings({ id }: { id: string }) {
   const [winW, setWinW] = useState(inst.windowWidth ? String(inst.windowWidth) : '')
   const [winH, setWinH] = useState(inst.windowHeight ? String(inst.windowHeight) : '')
   const [autoServer, setAutoServer] = useState(inst.autoServer ?? '')
+  const [customDir, setCustomDir] = useState(inst.customGameDir ?? '')
   const [javas, setJavas] = useState<JavaInfo[]>([])
   const [verifyRes, setVerifyRes] = useState<VerifyReport | null>(null)
   const [checking, setChecking] = useState(false)
@@ -1059,6 +1065,7 @@ function InstSettings({ id }: { id: string }) {
     setWinW(inst.windowWidth ? String(inst.windowWidth) : '')
     setWinH(inst.windowHeight ? String(inst.windowHeight) : '')
     setAutoServer(inst.autoServer ?? '')
+    setCustomDir(inst.customGameDir ?? '')
     setNextLoader(inst.loader)
     setNextLoaderVer(inst.loaderVersion ?? '')
   }, [inst.id, inst.loader, inst.loaderVersion])
@@ -1198,24 +1205,20 @@ function InstSettings({ id }: { id: string }) {
 
         <div className="field">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-            <label>{t('iset.isolationLabel')}</label>
-            <span className={`chip ${inst.isolation === 'off' ? 'primary' : 'outline'}`}>
-              {inst.isolation === 'off' ? t('iset.scopeGlobal') : t('iset.scopeIsolated')}
-            </span>
+            <label>{t('iset.scopeLabel')}</label>
+            <div className="segmented">
+              <button type="button" className={inst.usesGlobal ? 'active' : ''} onClick={() => app.updateInstance(id, { usesGlobal: true })}>
+                {t('iset.useGlobal')}
+              </button>
+              <button type="button" className={!inst.usesGlobal ? 'active' : ''} onClick={() => app.updateInstance(id, { usesGlobal: false })}>
+                {t('iset.useSpecific')}
+              </button>
+            </div>
           </div>
-          <Select ariaLabel={t('iset.isolationLabel')} width={260} value={inst.isolation} onChange={v => app.updateInstance(id, { isolation: v as 'off' | 'saves' | 'full' })} options={[
-            { value: 'full', label: t('iset.isoFull') },
-            { value: 'saves', label: t('iset.isoSaves') },
-            { value: 'off', label: t('iset.isoOff') },
-          ]} />
-          <span className="hint">
-            {inst.isolation === 'off' && t('iset.isoOffHint')}
-            {inst.isolation === 'saves' && t('iset.isoSavesHint')}
-            {inst.isolation === 'full' && t('iset.isoFullHint')}
-          </span>
+          <span className="hint">{inst.usesGlobal ? t('iset.useGlobalHint') : t('iset.useSpecificHint')}</span>
         </div>
 
-        {inst.isolation === 'off' ? (() => {
+        {inst.usesGlobal ? (() => {
           const eff = app.resolveInstanceDisplay(inst)
           return (
             <div className="global-banner">
@@ -1225,10 +1228,11 @@ function InstSettings({ id }: { id: string }) {
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button type="button" className="btn primary sm" onClick={app.openGlobalLaunchSettings}>{t('iset.editGlobal')}</button>
-                  <button type="button" className="btn soft sm" onClick={() => app.updateInstance(id, { isolation: 'full' })}>{t('iset.enableIsolation')}</button>
+                  <button type="button" className="btn soft sm" onClick={() => app.updateInstance(id, { usesGlobal: false })}>{t('iset.enableSpecific')}</button>
                 </div>
               </div>
               <div className="chips">
+                <span className="chip primary">{isolationLabel(eff.effectiveIsolation)}</span>
                 <span className="chip outline">{eff.javaLabel}</span>
                 <span className="chip outline num">
                   {t('iset.globalMemChip', {
@@ -1248,6 +1252,50 @@ function InstSettings({ id }: { id: string }) {
           )
         })() : (
           <>
+            <div className="field">
+              <label>{t('iset.isolationLabel')}</label>
+              <Select ariaLabel={t('iset.isolationLabel')} width={280} value={inst.isolation} onChange={v => app.updateInstance(id, { isolation: v as IsolationMode })} options={[
+                { value: 'full', label: t('iset.isoFull') },
+                { value: 'off', label: t('iset.isoOff') },
+                { value: 'saves', label: t('iset.isoSaves') },
+                { value: 'custom', label: t('iset.isoCustom') },
+              ]} />
+              <span className="hint">
+                {inst.isolation === 'off' && t('iset.isoOffHint')}
+                {inst.isolation === 'saves' && t('iset.isoSavesHint')}
+                {inst.isolation === 'custom' && t('iset.isoCustomHint')}
+                {inst.isolation === 'full' && t('iset.isoFullHint')}
+              </span>
+              {inst.isolation === 'custom' && (
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <input
+                    className="input mono"
+                    style={{ flex: 1 }}
+                    placeholder={t('set.customGameDirPlaceholder')}
+                    value={customDir}
+                    onChange={e => setCustomDir(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn soft sm"
+                    onClick={() => {
+                      pickGameFolder()
+                        .then(p => { setCustomDir(p); app.updateInstance(id, { customGameDir: p }); app.toast(t('set.customGameDirSaved'), 'success') })
+                        .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+                    }}
+                  >
+                    <Icon name="folder" size={13} />{t('set.customGameDirPick')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => { app.updateInstance(id, { customGameDir: customDir.trim() }); app.toast(t('set.customGameDirSaved'), 'success') }}
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
+              )}
+            </div>
             <div className="field">
               <label>{t('iset.memTitle')}</label>
               <MemoryAllocator

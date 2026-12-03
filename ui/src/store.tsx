@@ -2,7 +2,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react'
 import {
   Instance, Account, ResourceItem, DownloadTask, IconKind,
-  uid, LoaderType, TagColor, recommendMemoryMB,
+  uid, LoaderType, TagColor, IsolationMode, recommendMemoryMB,
 } from './types'
 import {
   listInstances as listDesktopInstances, listAccounts as listDesktopAccounts,
@@ -58,7 +58,8 @@ export interface Settings {
   telemetry: boolean
   redact: boolean
   curseforgeKey: string
-  isolation: 'off' | 'saves' | 'full'
+  isolation: IsolationMode
+  customGameDir: string
   defaultGc: string
   javaPath: string
   jvmArgs: string
@@ -74,7 +75,7 @@ const defaultSettings: Settings = {
   motion: true, fontScale: 100,
   visibility: 'hide', memory: 4096, autoMemory: true, preflight: true,
   source: 'bmclapi', customMirror: '', concurrency: 8, proxy: 'system', proxyUrl: '',
-  telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', defaultGc: 'g1',
+  telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', customGameDir: '', defaultGc: 'g1',
   javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
 }
 
@@ -110,7 +111,8 @@ export function fromAppConfig(c: AppConfig): Settings {
     telemetry: !!c.telemetry,
     redact: c.redact !== false,
     curseforgeKey: c.curseforge_key || '',
-    isolation: c.isolation === 'off' || c.isolation === 'saves' ? c.isolation : 'full',
+    isolation: c.isolation === 'off' || c.isolation === 'saves' || c.isolation === 'custom' ? c.isolation : 'full',
+    customGameDir: c.custom_game_dir || '',
     defaultGc: c.default_gc || 'g1',
     javaPath: c.java_path || '',
     jvmArgs: c.jvm_args || '',
@@ -138,6 +140,7 @@ function toAppConfig(s: Settings): AppConfig {
     auto_memory: s.autoMemory,
     preflight: s.preflight,
     isolation: s.isolation,
+    custom_game_dir: s.customGameDir,
     default_gc: s.defaultGc,
     java_path: s.javaPath,
     jvm_args: s.jvmArgs,
@@ -225,7 +228,15 @@ interface Ctx {
   dropInstance: (id: string) => void
   settings: Settings; setSettings: (patch: Partial<Settings>) => void; replaceSettings: (s: Settings) => void
   sysMemory: SystemMemoryStats | null; refreshSysMemory: () => void
-  resolveInstanceDisplay: (inst: Instance) => { usesGlobal: boolean; autoMemory: boolean; memoryMB: number; javaLabel: string; gc: string }
+  resolveInstanceDisplay: (inst: Instance) => {
+    usesGlobal: boolean
+    effectiveIsolation: IsolationMode
+    effectiveCustomDir: string
+    autoMemory: boolean
+    memoryMB: number
+    javaLabel: string
+    gc: string
+  }
   settingsCatRequest: string | null; clearSettingsCatRequest: () => void
   openGlobalLaunchSettings: () => void
   pendingResCat: string | null; consumePendingResCat: () => string | null
@@ -288,7 +299,9 @@ function mapDesktopInstance(d: DesktopInstance): Instance {
     autoMemory: d.auto_memory,
     java: d.java_path ? `自定义 (${d.java_path.split(/[\\/]/).pop()})` : 'Java（自动匹配）',
     javaPath: d.java_path,
-    isolation: d.isolation === 'off' || d.isolation === 'saves' ? d.isolation : 'full',
+    usesGlobal: d.uses_global !== false,
+    isolation: d.isolation === 'off' || d.isolation === 'saves' || d.isolation === 'custom' ? d.isolation : 'full',
+    customGameDir: d.custom_game_dir,
     installed: d.installed,
     favorite: !!d.favorite,
     tag,
@@ -366,6 +379,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(t)
   }, [dLaunch.instanceId])
 
+  const prevGlobalIsoRef = useRef<string>('')
   /* 设置应用到文档 + 持久化到 config.json */
   useEffect(() => {
     const root = document.documentElement
@@ -382,8 +396,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     mq.addEventListener('change', apply)
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings))
     if (configLoaded) {
+      const isoSig = `${settings.isolation}|${settings.customGameDir}`
+      const isoChanged = prevGlobalIsoRef.current !== '' && prevGlobalIsoRef.current !== isoSig
+      prevGlobalIsoRef.current = isoSig
       const timer = window.setTimeout(() => {
-        void saveConfig(toAppConfig(settings)).catch(() => {})
+        void saveConfig(toAppConfig(settings))
+          .then(() => {
+            if (isoChanged) {
+              void listDesktopInstances().then(list => setInstances(list.map(mapDesktopInstance))).catch(() => {})
+            }
+          })
+          .catch(() => {})
       }, 250)
       return () => { mq.removeEventListener('change', apply); window.clearTimeout(timer) }
     }
@@ -1184,17 +1207,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     resolveInstanceDisplay: (inst: Instance) => {
       const total = sysMemory?.total_mb ?? 16384
       const avail = sysMemory?.available_mb ?? 8192
-      const usesGlobal = inst.isolation === 'off'
+      const usesGlobal = inst.usesGlobal !== false
       if (usesGlobal) {
         const auto = settings.autoMemory
         const memoryMB = auto ? recommendMemoryMB(avail, total, inst.loader, inst.modsCount) : settings.memory
         const javaLabel = settings.javaPath ? `Java (${settings.javaPath.split(/[\\/]/).pop()})` : translate('set.globalJavaAuto')
-        return { usesGlobal: true, autoMemory: auto, memoryMB, javaLabel, gc: settings.defaultGc || 'g1' }
+        return {
+          usesGlobal: true,
+          effectiveIsolation: settings.isolation,
+          effectiveCustomDir: settings.customGameDir,
+          autoMemory: auto,
+          memoryMB,
+          javaLabel,
+          gc: settings.defaultGc || 'g1',
+        }
       }
       const auto = !!inst.autoMemory
       const memoryMB = auto ? recommendMemoryMB(avail, total, inst.loader, inst.modsCount) : inst.memoryMB
       const javaLabel = inst.javaPath ? `Java (${inst.javaPath.split(/[\\/]/).pop()})` : translate('set.globalJavaAuto')
-      return { usesGlobal: false, autoMemory: auto, memoryMB, javaLabel, gc: inst.gc || 'g1' }
+      return {
+        usesGlobal: false,
+        effectiveIsolation: inst.isolation,
+        effectiveCustomDir: inst.customGameDir || '',
+        autoMemory: auto,
+        memoryMB,
+        javaLabel,
+        gc: inst.gc || 'g1',
+      }
     },
     settingsCatRequest,
     clearSettingsCatRequest: () => setSettingsCatRequest(null),
@@ -1314,10 +1353,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     dLaunch, crashReport, refreshAccounts, reloadInstances, dropInstance, liveLogs,
     updateInstance: (id, patch) => {
       updateDesktopInstance(id, {
+        usesGlobal: patch.usesGlobal,
         memoryMb: patch.memoryMB,
         autoMemory: patch.autoMemory,
         javaPath: patch.javaPath,
         isolation: patch.isolation,
+        customGameDir: patch.customGameDir,
         favorite: patch.favorite,
         tag: patch.tag,
         gc: patch.gc,
@@ -1338,6 +1379,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const d = await renameDesktopInstance(id, name)
       const mapped = mapDesktopInstance(d)
       setInstances(list => list.map(i => i.id === id ? mapped : i))
+      if (currentId === id) setCurrentId(mapped.id)
+      if (detailId === id) setDetailId(mapped.id)
       toast(translate('toast.renamed', { name: mapped.name }), 'success')
     },
     cloneInstance: async (id, name, includeSaves = false) => {

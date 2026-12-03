@@ -27,6 +27,8 @@ pub struct AppConfig {
     pub auto_memory: bool,
     pub preflight: bool,
     pub isolation: String,
+    #[serde(default = "empty_str")]
+    pub custom_game_dir: String,
     pub default_gc: String,
     pub java_path: String,
     pub jvm_args: String,
@@ -62,6 +64,7 @@ impl Default for AppConfig {
             auto_memory: true,
             preflight: true,
             isolation: "full".into(),
+            custom_game_dir: String::new(),
             default_gc: "g1".into(),
             java_path: String::new(),
             jvm_args: String::new(),
@@ -102,6 +105,8 @@ impl AppConfig {
         self.concurrency = self.concurrency.clamp(1, 64);
         self.font_scale = self.font_scale.clamp(85, 115);
         self.memory = self.memory.clamp(512, 65536);
+        self.isolation = crate::instance::normalize_isolation(&self.isolation);
+        self.custom_game_dir = self.custom_game_dir.trim().to_string();
         self
     }
 }
@@ -433,9 +438,33 @@ pub fn recommend_memory_mb(available_mb: u64, total_mb: u64, loader: &str, mods_
     ((clamped + 128) / 256) * 256
 }
 
+/// 计算实例生效的版本隔离模式与自定义游戏目录（完全遵循 HMCL 规则）：
+/// - `inst.uses_global == true` → 使用全局游戏设置的 `isolation` / `custom_game_dir`；
+/// - `inst.uses_global == false` → 使用实例独立的 `isolation` / `custom_game_dir`。
+pub fn effective_isolation(cfg: &AppConfig, inst: &crate::instance::Instance) -> (String, Option<String>) {
+    if inst.uses_global {
+        let iso = crate::instance::normalize_isolation(&cfg.isolation);
+        let custom = if cfg.custom_game_dir.trim().is_empty() {
+            None
+        } else {
+            Some(cfg.custom_game_dir.trim().to_string())
+        };
+        (iso, custom)
+    } else {
+        let iso = crate::instance::normalize_isolation(&inst.isolation);
+        let custom = inst
+            .custom_game_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        (iso, custom)
+    }
+}
+
 /// 按 HMCL 规则合并有效游戏设置：
-/// - `isolation == "off"`（未开启版本隔离）→ 使用全局游戏设置 (`AppConfig`)；
-/// - `isolation == "full" | "saves"`（开启版本隔离）→ 使用实例独立设置 (`Instance`)。
+/// - `inst.uses_global == true`（使用全局设置）→ 沿用全局游戏设置 (`AppConfig`)，含版本隔离、内存、Java、JVM 参数、分辨率、服务器；
+/// - `inst.uses_global == false`（启用版本特定设置）→ 使用实例独立设置 (`Instance`)。
 /// 返回 `(有效 Instance 快照, 有效内存 MiB, 是否使用全局设置)`。
 pub fn resolve_effective_instance(
     cfg: &AppConfig,
@@ -443,8 +472,11 @@ pub fn resolve_effective_instance(
     sys_mem: &SystemMemoryStats,
     mods_count: usize,
 ) -> (crate::instance::Instance, u32, bool) {
-    let uses_global = crate::instance::normalize_isolation(&inst.isolation) == "off";
+    let uses_global = inst.uses_global;
     let mut eff = inst.clone();
+    let (eff_iso, eff_custom) = effective_isolation(cfg, inst);
+    eff.isolation = eff_iso;
+    eff.custom_game_dir = eff_custom;
     if uses_global {
         let mem = if cfg.auto_memory {
             recommend_memory_mb(sys_mem.available_mb, sys_mem.total_mb, &inst.loader, mods_count)
@@ -520,6 +552,7 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.auto_memory = false;
         cfg.memory = 6144;
+        cfg.isolation = "off".into();
         cfg.default_gc = "zgc".into();
         cfg.jvm_args = "-XX:+AlwaysPreTouch".into();
         cfg.window_width = 1280;
@@ -528,8 +561,8 @@ mod tests {
         cfg.auto_server = "play.global.mc".into();
 
         let inst = crate::instance::Instance {
-            id: "off-inst".into(),
-            name: "Off".into(),
+            id: "global-inst".into(),
+            name: "Global".into(),
             mc_version: "1.21.1".into(),
             loader: "fabric".into(),
             loader_version: None,
@@ -540,7 +573,9 @@ mod tests {
             installed: true,
             last_played: None,
             launch_version: Some("fabric-1.21.1".into()),
-            isolation: "off".into(),
+            uses_global: true,
+            isolation: "full".into(),
+            custom_game_dir: None,
             favorite: false,
             tag: None,
             play_time_secs: 0,
@@ -556,16 +591,19 @@ mod tests {
 
         let (eff_global, mem_g, uses_g) = resolve_effective_instance(&cfg, &inst, &sys, 10);
         assert!(uses_g);
+        assert_eq!(eff_global.isolation, "off");
         assert_eq!(mem_g, 6144);
         assert_eq!(eff_global.gc.as_deref(), Some("zgc"));
         assert_eq!(eff_global.jvm_args.as_deref(), Some("-XX:+AlwaysPreTouch"));
         assert!(eff_global.fullscreen);
         assert_eq!(eff_global.auto_server.as_deref(), Some("play.global.mc"));
 
-        let mut isolated = inst;
-        isolated.isolation = "full".into();
-        let (eff_iso, mem_i, uses_i) = resolve_effective_instance(&cfg, &isolated, &sys, 10);
+        let mut specific = inst;
+        specific.uses_global = false;
+        specific.isolation = "full".into();
+        let (eff_iso, mem_i, uses_i) = resolve_effective_instance(&cfg, &specific, &sys, 10);
         assert!(!uses_i);
+        assert_eq!(eff_iso.isolation, "full");
         assert_eq!(mem_i, 2048);
         assert_eq!(eff_iso.gc.as_deref(), Some("g1"));
         assert_eq!(eff_iso.jvm_args.as_deref(), Some("-Dlocal=1"));
