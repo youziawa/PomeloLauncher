@@ -2748,6 +2748,11 @@ async fn install_online_modpack(
     task_id: Option<String>,
 ) -> Result<InstalledPackResult, String> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
+    if let Some(custom) = instance_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        store_of(&state)
+            .ensure_name_available(custom, None, None, None)
+            .map_err(|e| e.to_string())?;
+    }
     let cfg = pomelo_core::config::load_config(&state.store.root);
     let eff_key = if api_key.trim().is_empty() { cfg.curseforge_key.clone() } else { api_key };
     let cache_dir = state.store.root.join("cache").join("packs");

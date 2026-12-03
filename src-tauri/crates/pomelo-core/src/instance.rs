@@ -240,6 +240,39 @@ pub fn sync_from_hmcl_cfg(version_dir: &Path, inst: &mut Instance, force: bool) 
     true
 }
 
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+pub fn validate_instance_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(PomeloError::Verify("实例名称不能为空".into()));
+    }
+    if trimmed.chars().count() > 60 {
+        return Err(PomeloError::Verify("实例名称不能超过 60 个字符".into()));
+    }
+    if trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+        || trimmed.ends_with('.')
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '\0' | '*' | '?' | '"' | '<' | '>' | '|'))
+    {
+        return Err(PomeloError::Verify(
+            "实例名称不能包含 / \\ : * ? \" < > | 或连续点号 (..)，且不能以点号结尾".into(),
+        ));
+    }
+    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
+        return Err(PomeloError::Verify(format!("实例名称不能使用系统保留名称：{trimmed}")));
+    }
+    Ok(())
+}
+
 pub fn validate_instance_id(id: &str) -> Result<()> {
     let trimmed = id.trim();
     if trimmed.is_empty()
@@ -574,30 +607,84 @@ impl InstanceStore {
         out
     }
 
-    fn unique_id(&self, name: &str) -> String {
-        let base = sanitize_id_name(name);
-        let exists = |cand: &str| {
-            self.versions_dir().join(cand).join("pomelo.json").exists()
-                || self.legacy_instance_dir(cand).join("instance.json").exists()
+    /// 校验实例名称合法性并确保不与现有实例或非底座版本目录重名（忽略大小写）。
+    pub fn ensure_name_available(
+        &self,
+        name: &str,
+        exclude_id: Option<&str>,
+        mc_version: Option<&str>,
+        loader: Option<&str>,
+    ) -> Result<String> {
+        let name = name.trim();
+        validate_instance_name(name)?;
+        let id = sanitize_id_name(name);
+        validate_instance_id(&id)?;
+
+        let is_excluded = |cand: &str| {
+            exclude_id.is_some_and(|ex| ex.eq_ignore_ascii_case(cand))
         };
-        if !exists(&base) {
-            return base;
-        }
-        for i in 2..1000 {
-            let cand = format!("{base}-{i}");
-            if !exists(&cand) {
-                return cand;
+
+        // 1. 已有实例（含 pomelo.json 与遗留目录）不允许重名或目录 ID 冲突（忽略大小写）
+        for inst in self.list() {
+            if is_excluded(&inst.id) {
+                continue;
+            }
+            if inst.name.trim().eq_ignore_ascii_case(name)
+                || inst.id.eq_ignore_ascii_case(&id)
+                || sanitize_id_name(&inst.name).eq_ignore_ascii_case(&id)
+            {
+                return Err(PomeloError::Verify(format!(
+                    "实例名称「{name}」已存在，请更换其他名称"
+                )));
             }
         }
-        format!("{base}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+
+        // 2. 检查 versions/ 下是否存在同名目录（不区分大小写，适配 Windows NTFS）
+        if let Ok(rd) = std::fs::read_dir(self.versions_dir()) {
+            for entry in rd.flatten() {
+                if !entry.path().is_dir() {
+                    continue;
+                }
+                let dir_name = entry.file_name().to_string_lossy().to_string();
+                if is_excluded(&dir_name) {
+                    continue;
+                }
+                if dir_name.eq_ignore_ascii_case(&id) {
+                    let has_meta = entry.path().join("pomelo.json").is_file()
+                        || entry.path().join("hmclversion.cfg").is_file();
+                    if has_meta {
+                        return Err(PomeloError::Verify(format!(
+                            "实例名称「{name}」已存在，请更换其他名称"
+                        )));
+                    }
+                    // 若目录中已有原版底座 JSON，仅允许同名原版实例复用，避免加载器实例覆盖底座 JSON
+                    let has_ver_json = entry.path().join(format!("{dir_name}.json")).is_file();
+                    if has_ver_json {
+                        let allows_base_reuse = mc_version.is_some_and(|v| v.eq_ignore_ascii_case(&dir_name))
+                            && loader.is_some_and(|l| l.eq_ignore_ascii_case("vanilla"));
+                        if !allows_base_reuse {
+                            return Err(PomeloError::Verify(format!(
+                                "目录 versions/{dir_name} 已被其他版本底座占用，请更换其他实例名称"
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. 检查遗留实例记录
+        if !is_excluded(&id) && self.legacy_instance_dir(&id).join("instance.json").is_file() {
+            return Err(PomeloError::Verify(format!(
+                "实例名称「{name}」已存在，请更换其他名称"
+            )));
+        }
+
+        Ok(id)
     }
 
     pub fn create(&self, name: &str, mc_version: &str, loader: &str, isolation: &str) -> Result<Instance> {
         let name = name.trim();
-        if name.is_empty() {
-            return Err(PomeloError::Verify("实例名称不能为空".into()));
-        }
-        let id = self.unique_id(name);
+        let id = self.ensure_name_available(name, None, Some(mc_version), Some(loader))?;
         let inst = Instance {
             id,
             name: name.to_string(),
@@ -634,18 +721,20 @@ impl InstanceStore {
     /// 按 HMCL 规范重命名实例：同步重命名 `versions/<id>/` 目录及内部 `<id>.json` / `<id>.jar`。
     pub fn rename(&self, id: &str, new_name: &str) -> Result<Instance> {
         let new_name = new_name.trim();
-        if new_name.is_empty() {
-            return Err(PomeloError::Verify("实例名称不能为空".into()));
-        }
         let mut inst = self.load(id)?;
-        let new_id = sanitize_id_name(new_name);
-        validate_instance_id(&new_id)?;
+        let new_id = self.ensure_name_available(
+            new_name,
+            Some(id),
+            Some(&inst.mc_version),
+            Some(&inst.loader),
+        )?;
 
         if inst.version_isolated_layout && new_id != id {
             let old_dir = self.versions_dir().join(id);
             let new_dir = self.versions_dir().join(&new_id);
-            if new_dir.exists() {
-                return Err(PomeloError::Verify(format!("目录 versions/{new_id} 已存在")));
+            let case_only = new_id.eq_ignore_ascii_case(id);
+            if !case_only && new_dir.exists() {
+                return Err(PomeloError::Verify(format!("实例名称「{new_name}」已存在，请更换其他名称")));
             }
             self.unlink_shared_links(id);
             if old_dir.is_dir() {
@@ -1001,7 +1090,7 @@ pub fn migrate_instance(
     move_files: bool,
 ) -> Result<Instance> {
     let mut inst = src.load(id)?;
-    let new_id = dst.unique_id(&inst.name);
+    let new_id = dst.ensure_name_available(&inst.name, None, Some(&inst.mc_version), Some(&inst.loader))?;
     inst.id = new_id.clone();
     inst.version_isolated_layout = true;
     dst.save(&inst)?;
@@ -1376,6 +1465,42 @@ mod tests {
         assert_eq!(listed[0].id, "RenamedByHMCL");
         assert_eq!(listed[0].name, "RenamedByHMCL");
         assert!(store.load("RenamedByHMCL").is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn duplicate_and_invalid_instance_names_are_rejected() {
+        let (store, root) = temp_store("name-validation");
+        let a = store.create("MyPack", "1.21.1", "fabric", "full").unwrap();
+        assert_eq!(a.id, "MyPack");
+
+        // 同名与仅大小写不同均拒绝
+        assert!(store.create("MyPack", "1.21.1", "vanilla", "full").is_err());
+        assert!(store.create("mypack", "1.21.1", "fabric", "full").is_err());
+        assert!(store.create("  MyPack  ", "1.21.4", "neoforge", "full").is_err());
+
+        // 空名、非法字符、保留名、超长名均拒绝
+        assert!(store.create("   ", "1.21.1", "vanilla", "full").is_err());
+        assert!(store.create("a/b", "1.21.1", "vanilla", "full").is_err());
+        assert!(store.create("pack:1", "1.21.1", "vanilla", "full").is_err());
+        assert!(store.create("pack..", "1.21.1", "vanilla", "full").is_err());
+        assert!(store.create("CON", "1.21.1", "vanilla", "full").is_err());
+        assert!(store.create(&"a".repeat(61), "1.21.1", "vanilla", "full").is_err());
+
+        // 克隆重名与重命名冲突均拒绝
+        assert!(store.clone_instance(&a.id, "mypack", false).is_err());
+        let b = store.create("OtherPack", "1.21.1", "vanilla", "full").unwrap();
+        assert!(store.rename(&b.id, "MyPack").is_err());
+        assert!(store.rename(&b.id, "mypack").is_err());
+
+        // 存在纯原版底座目录 versions/1.21.1/1.21.1.json 时：
+        // 允许原版 1.21.1 复用，拒绝 Fabric 1.21.1 覆盖底座
+        let base_dir = store.versions_dir().join("1.21.1");
+        std::fs::create_dir_all(&base_dir).unwrap();
+        std::fs::write(base_dir.join("1.21.1.json"), r#"{"id":"1.21.1"}"#).unwrap();
+        assert!(store.create("1.21.1", "1.21.1", "fabric", "full").is_err());
+        assert!(store.create("1.21.1", "1.21.1", "vanilla", "full").is_ok());
 
         let _ = std::fs::remove_dir_all(&root);
     }

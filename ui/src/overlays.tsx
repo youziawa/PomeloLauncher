@@ -5,6 +5,7 @@ import { Icon, Modal, Select } from './ui'
 import { Instance, LoaderType, ResourceDep, ResourceItem } from './types'
 import { listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
 import { blockForVersion } from './mcBlocks'
+import { formatInstanceNameError, validateInstanceName } from './instanceName'
 
 /* ---------------- 崩溃诊断弹窗 ---------------- */
 export function CrashModal() {
@@ -167,7 +168,12 @@ export function NewInstanceModal() {
 
   const loaderMeta = LOADERS.find(l => l.id === loader)!
   const needsBuild = loader !== 'Vanilla'
-  const canCreate = !submitting && name.trim().length > 0 && !!ver && (!needsBuild || !!loaderVer) && buildState !== 'loading' && buildState !== 'error'
+  const nameValidation = useMemo(
+    () => validateInstanceName(name, app.instances, { activeDownloads: app.downloads }),
+    [name, app.instances, app.downloads],
+  )
+  const nameErrorText = name.length > 0 || nameDirty.current ? formatInstanceNameError(nameValidation, t) : null
+  const canCreate = !submitting && !nameValidation && !!ver && (!needsBuild || !!loaderVer) && buildState !== 'loading' && buildState !== 'error'
   const actionLabel = submitting ? t('newInst.submitting') : t('newInst.createInstall')
 
   return (
@@ -217,7 +223,12 @@ export function NewInstanceModal() {
           <div className="field">
             <label htmlFor="inst-name">{t('newInst.nameLabel')}</label>
             <input id="inst-name" className="input" value={name} autoFocus
+              style={nameErrorText ? { borderColor: 'var(--danger)' } : undefined}
+              aria-invalid={!!nameErrorText}
               onChange={e => { nameDirty.current = true; setName(e.target.value) }} placeholder={t('newInst.namePlaceholder')} />
+            {nameErrorText && (
+              <span className="hint" role="alert" style={{ color: 'var(--danger)' }}>{nameErrorText}</span>
+            )}
           </div>
           <div className="dl-tabs" role="tablist">
             {LOADERS.map(l => (
@@ -351,6 +362,11 @@ export function InstallModal({ res }: { res: ResourceItem }) {
   const typeLabel = (tp: string) => tp === 'beta' ? 'Beta' : tp === 'alpha' ? 'Alpha' : t('instModal.typeRelease')
   const missingDeps = liveDeps.filter(d => !d.installed)
   const allDepsInstalled = liveDeps.length > 0 && missingDeps.length === 0
+  const packNameValidation = useMemo(
+    () => (isPack ? validateInstanceName(packName, app.instances, { activeDownloads: app.downloads }) : null),
+    [isPack, packName, app.instances, app.downloads],
+  )
+  const packNameErrorText = formatInstanceNameError(packNameValidation, t)
 
   return (
     <Modal title={t('instModal.title', { name: displayTitle })} onClose={app.closeModal} className="mod-install"
@@ -358,9 +374,10 @@ export function InstallModal({ res }: { res: ResourceItem }) {
         <span className="muted small dl-foot-note">{selected ? `${selected.version_number} · ${selected.filename}` : t('instModal.pickPrompt')}</span>
         <span className="spacer" />
         <button className="btn ghost" onClick={app.closeModal}>{t('common.cancel')}</button>
-        <button className="btn primary" disabled={blocked || ((curse || !!res.slug) && !picked) || (isPack && !packName.trim())}
+        <button className="btn primary" disabled={blocked || ((curse || !!res.slug) && !picked) || (isPack && !!packNameValidation)}
           onClick={() => {
             if (isPack) {
+              if (packNameValidation) return
               app.installOnlineModpack(res, packName.trim() || displayTitle, picked || undefined)
             } else {
               app.installResource(liveDeps.length ? { ...res, deps: liveDeps } : res, withDeps && missingDeps.length > 0, target, picked || undefined)
@@ -376,10 +393,15 @@ export function InstallModal({ res }: { res: ResourceItem }) {
           <input
             id="pack-inst-name"
             className="input"
+            style={packNameErrorText ? { borderColor: 'var(--danger)' } : undefined}
+            aria-invalid={!!packNameErrorText}
             value={packName}
             onChange={e => setPackName(e.target.value)}
             placeholder={t('instModal.packNamePlaceholder')}
           />
+          {packNameErrorText && (
+            <span className="hint" role="alert" style={{ color: 'var(--danger)' }}>{packNameErrorText}</span>
+          )}
         </div>
       ) : (
         <div className="field" style={{ marginBottom: 12 }}>

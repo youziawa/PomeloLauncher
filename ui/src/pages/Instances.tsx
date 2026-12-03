@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, DropdownMenu, Modal, TagDot, PingChip, MemoryAllocator, invalidateInstanceIcon } from '../ui'
+import { formatInstanceNameError, validateInstanceName } from '../instanceName'
 import {
   readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, backupSave,
   addGameServer, removeGameServer, probeGameServer, openInstanceSubdir, deleteInstance,
@@ -1105,9 +1106,20 @@ function InstSettings({ id }: { id: string }) {
     })),
   ], [javas, inst.mcVersion, app.locale])
 
+  const renameValidation = useMemo(
+    () => (nameInput.trim() === inst.name ? null : validateInstanceName(nameInput, app.instances, { excludeId: id, activeDownloads: app.downloads })),
+    [nameInput, inst.name, app.instances, id, app.downloads],
+  )
+  const renameErrorText = nameInput.trim() !== inst.name ? formatInstanceNameError(renameValidation, t) : null
+  const cloneValidation = useMemo(
+    () => validateInstanceName(cloneName, app.instances, { activeDownloads: app.downloads }),
+    [cloneName, app.instances, app.downloads],
+  )
+  const cloneErrorText = formatInstanceNameError(cloneValidation, t)
+
   const saveName = () => {
     const trimmed = nameInput.trim()
-    if (!trimmed || trimmed === inst.name) return
+    if (!trimmed || trimmed === inst.name || renameValidation) return
     app.renameInstance(id, trimmed)
   }
   const checkFiles = () => {
@@ -1119,7 +1131,7 @@ function InstSettings({ id }: { id: string }) {
   }
   const doClone = () => {
     const trimmed = cloneName.trim()
-    if (!trimmed) return
+    if (!trimmed || cloneValidation) return
     setCloneOpen(false)
     app.cloneInstance(id, trimmed, cloneSaves)
   }
@@ -1183,12 +1195,21 @@ function InstSettings({ id }: { id: string }) {
         <div className="field">
           <label>{t('iset.nameAndTag')}</label>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-            <input className="input" style={{ width: 220 }} value={nameInput} onChange={e => setNameInput(e.target.value)} />
-            <button className="btn soft sm" disabled={!nameInput.trim() || nameInput.trim() === inst.name} onClick={saveName}>{t('iset.rename')}</button>
+            <input
+              className="input"
+              style={{ width: 220, ...(renameErrorText ? { borderColor: 'var(--danger)' } : {}) }}
+              aria-invalid={!!renameErrorText}
+              value={nameInput}
+              onChange={e => setNameInput(e.target.value)}
+            />
+            <button className="btn soft sm" disabled={!nameInput.trim() || nameInput.trim() === inst.name || !!renameValidation} onClick={saveName}>{t('iset.rename')}</button>
             <button type="button" className="btn ghost sm" onClick={() => app.updateInstance(id, { favorite: !inst.favorite })}>
               <Icon name="star" size={14} />{inst.favorite ? t('iset.favorited') : t('iset.fav')}
             </button>
           </div>
+          {renameErrorText && (
+            <span className="hint" role="alert" style={{ color: 'var(--danger)' }}>{renameErrorText}</span>
+          )}
           <div className="tag-picker" style={{ marginTop: 6 }}>
             {(Object.keys(TAG_COLORS) as TagColor[]).map(tk => (
               <button key={tk} type="button" className={`tag-opt ${inst.tag === tk ? 'active' : ''}`}
@@ -1449,11 +1470,21 @@ function InstSettings({ id }: { id: string }) {
         <Modal title={t('iset.cloneTitle', { name: inst.name })} onClose={() => setCloneOpen(false)}
           footer={<>
             <button className="btn ghost" onClick={() => setCloneOpen(false)}>{t('common.cancel')}</button>
-            <button className="btn primary" disabled={!cloneName.trim()} onClick={doClone}>{t('iset.cloneSubmit')}</button>
+            <button className="btn primary" disabled={!!cloneValidation} onClick={doClone}>{t('iset.cloneSubmit')}</button>
           </>}>
           <div className="field">
             <label>{t('iset.cloneNewName')}</label>
-            <input className="input" value={cloneName} onChange={e => setCloneName(e.target.value)} autoFocus />
+            <input
+              className="input"
+              style={cloneErrorText ? { borderColor: 'var(--danger)' } : undefined}
+              aria-invalid={!!cloneErrorText}
+              value={cloneName}
+              onChange={e => setCloneName(e.target.value)}
+              autoFocus
+            />
+            {cloneErrorText && (
+              <span className="hint" role="alert" style={{ color: 'var(--danger)' }}>{cloneErrorText}</span>
+            )}
           </div>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 12, cursor: 'pointer' }}>
             <input type="checkbox" checked={cloneSaves} onChange={e => setCloneSaves(e.target.checked)} />
