@@ -94,6 +94,33 @@ export function AddAccountModal() {
     }
   }
 
+  const submitOffline = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (nick.trim().length < 3 || !!nickWarning) return
+    app.addAccount({ id: uid('a'), name: nick.trim(), kind: 'offline', skin: classic })
+    app.closeModal()
+  }
+
+  const submitAuthlib = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (phase === 'waiting' || !api.trim() || !email.trim() || !password) return
+    setMsg('')
+    setPhase('waiting')
+    try {
+      const r = await yggdrasilLogin(api.trim(), email.trim(), password)
+      setPassword('')
+      await saveAccount(r)
+      app.refreshAccounts()
+      app.setCurrentAccId(r.uuid)
+      app.toast(t('acc.authlibSuccess', { name: r.name }), 'success')
+      app.closeModal()
+    } catch (err) {
+      setPassword('')
+      setPhase('error')
+      setMsg(String(err))
+    }
+  }
+
   return (
     <Modal title={t('acc.addBtn')} onClose={app.closeModal}>
       <div className="tabs" style={{ marginBottom: 14 }}>
@@ -114,7 +141,7 @@ export function AddAccountModal() {
         </div>
       )}
       {tab === 'offline' && (
-        <div>
+        <form onSubmit={submitOffline}>
           <div className="field" style={{ marginBottom: 12 }}>
             <label>{t('acc.nickLabel')}</label>
             <input className="input" value={nick} onChange={e => setNick(e.target.value)} maxLength={16} placeholder={t('acc.nickPlaceholder')} />
@@ -130,14 +157,13 @@ export function AddAccountModal() {
               </button>
             ))}
           </div>
-          <button className="btn primary block" disabled={nick.trim().length < 3 || !!nickWarning}
-            onClick={() => { app.addAccount({ id: uid('a'), name: nick.trim(), kind: 'offline', skin: classic }); app.closeModal() }}>
+          <button type="submit" className="btn primary block" disabled={nick.trim().length < 3 || !!nickWarning}>
             {t('acc.createOffline')}
           </button>
-        </div>
+        </form>
       )}
       {tab === 'authlib' && (
-        <div>
+        <form onSubmit={submitAuthlib}>
           <div className="field" style={{ marginBottom: 10 }}>
             <label>{t('acc.yggRoot')}</label>
             {known.length > 0 && (
@@ -160,28 +186,11 @@ export function AddAccountModal() {
             <label>{t('acc.passwordLabel')}</label>
             <input className="input" type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="current-password" />
           </div>
-          <button className="btn primary block" disabled={phase === 'waiting' || !api.trim() || !email.trim() || !password}
-            onClick={async () => {
-              setMsg('')
-              setPhase('waiting')
-              try {
-                const r = await yggdrasilLogin(api.trim(), email.trim(), password)
-                setPassword('')
-                await saveAccount(r)
-                app.refreshAccounts()
-                app.setCurrentAccId(r.uuid)
-                app.toast(t('acc.authlibSuccess', { name: r.name }), 'success')
-                app.closeModal()
-              } catch (e) {
-                setPassword('')
-                setPhase('error')
-                setMsg(String(e))
-              }
-            }}>
+          <button type="submit" className="btn primary block" disabled={phase === 'waiting' || !api.trim() || !email.trim() || !password}>
             {phase === 'waiting' ? <><span className="spinner" />{t('acc.authlibBusy')}</> : t('acc.authlibBtn')}
           </button>
           {phase === 'error' && <p className="small" style={{ color: 'var(--danger)', marginTop: 8 }}>{msg}</p>}
-        </div>
+        </form>
       )}
     </Modal>
   )
