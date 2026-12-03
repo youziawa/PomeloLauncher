@@ -41,7 +41,7 @@ function javaCompatLabel(major: number, mcVersion: string): string {
 }
 
 /* ---------------- 删除实例确认弹窗 ---------------- */
-function DeleteVersionButton({ inst, block }: { inst: { id: string; name: string; mcVersion: string }; block?: boolean }) {
+function DeleteVersionButton({ inst, block }: { inst: Instance; block?: boolean }) {
   const app = useApp()
   const t = app.t
   const [open, setOpen] = useState(false)
@@ -60,19 +60,48 @@ function DeleteVersionButton({ inst, block }: { inst: { id: string; name: string
         app.toast(String(e), 'danger')
       })
   }
+  const isoMode = inst.isolation || 'full'
+  const hintText = isoMode === 'off'
+    ? t('inst.deleteHintOff')
+    : isoMode === 'saves'
+      ? t('inst.deleteHintSaves')
+      : t('inst.deleteHintFull')
   return (
     <>
       {block
-        ? <button type="button" className="btn danger" onClick={ask}><Icon name="trash" size={14} />{t('inst.deleteVersion')}</button>
+        ? <button type="button" className="btn danger sm" onClick={ask}><Icon name="trash" size={14} />{t('inst.deleteVersion')}</button>
         : <button type="button" className="iconbtn danger" aria-label={`${t('inst.deleteVersion')} ${inst.name}`} onClick={ask}><Icon name="trash" size={14} /></button>}
       {open && (
-        <Modal title={t('inst.deleteTitle')} onClose={() => setOpen(false)}
+        <Modal
+          className="confirm-dialog"
+          title={
+            <span className="confirm-title">
+              <span className="confirm-badge danger"><Icon name="trash" size={15} /></span>
+              <span>{t('inst.deleteTitle')}</span>
+            </span>
+          }
+          onClose={() => setOpen(false)}
           footer={<>
             <button type="button" className="btn ghost" onClick={() => setOpen(false)}>{t('common.cancel')}</button>
-            <button type="button" className="btn danger" onClick={confirm}>{t('common.delete')}</button>
-          </>}>
-          <p style={{ marginTop: 0 }}>{t('inst.deleteConfirm', { name: inst.name, ver: inst.mcVersion })}</p>
-          <p className="muted small">{t('inst.deleteHint')}</p>
+            <button type="button" className="btn danger" onClick={confirm}><Icon name="trash" size={14} />{t('inst.deleteVersion')}</button>
+          </>}
+        >
+          <p className="confirm-lead">{t('inst.deleteConfirm', { name: inst.name })}</p>
+          <div className="confirm-target">
+            <InstanceIcon kind={inst.icon} mcVersion={inst.mcVersion} instanceId={inst.id} customIcon={inst.customIcon} size={38} />
+            <div className="confirm-target-meta">
+              <div className="confirm-target-name">{inst.name}</div>
+              <div className="confirm-target-chips">
+                {inst.name !== inst.mcVersion && <span className="chip num">{inst.mcVersion}</span>}
+                <LoaderBadge loader={inst.loader} version={inst.loaderVersion} />
+                {inst.modsCount > 0 && <span className="chip num">{t('inst.modsShort', { count: inst.modsCount })}</span>}
+              </div>
+            </div>
+          </div>
+          <div className="confirm-warn">
+            <Icon name="alert" size={15} />
+            <span>{hintText}</span>
+          </div>
         </Modal>
       )}
     </>

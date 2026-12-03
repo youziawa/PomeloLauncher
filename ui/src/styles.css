@@ -404,6 +404,35 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
   animation: popIn 200ms var(--ease);
 }
 .modal.wide { width: 620px; }
+.modal.confirm-dialog { width: 420px; }
+.confirm-title { display: inline-flex; align-items: center; gap: 9px; }
+.confirm-badge {
+  width: 28px; height: 28px; border-radius: 9px;
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+}
+.confirm-badge.danger { background: var(--danger-soft); color: var(--danger); }
+.confirm-lead { margin: 0 0 12px; font-size: 0.94rem; line-height: 1.5; color: var(--text); }
+.confirm-target {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; margin-bottom: 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.confirm-target-meta { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 5px; }
+.confirm-target-name { font-weight: 650; font-size: 0.94rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.confirm-target-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.confirm-warn {
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--danger-soft) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 22%, transparent);
+  color: var(--text-2);
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+.confirm-warn svg { flex: none; margin-top: 2px; color: var(--danger); }
 .modal.mod-install { width: min(760px, calc(100vw - 48px)); }
 .modal.mod-install .modal-foot .spacer { flex: 1; }
 .mod-ver-list { max-height: 280px; flex: none; }

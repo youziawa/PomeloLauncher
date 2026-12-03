@@ -170,10 +170,13 @@ export const zhHans = {
   'inst.modsShort': '{count} 模组',
   'inst.lastShort': '上次 {date}',
   'inst.neverPlayed': '尚未游玩',
-  'inst.deleteVersion': '删除版本',
-  'inst.deleteTitle': '删除版本',
-  'inst.deleteConfirm': '确定删除「{name}」（{ver}）？',
-  'inst.deleteHint': '若还有其他实例共用同一底座版本，基础 JAR/JSON 会自动保留；仅独立或无其他引用的版本文件会被清理。',
+  'inst.deleteVersion': '删除实例',
+  'inst.deleteTitle': '删除实例',
+  'inst.deleteConfirm': '确定要删除实例「{name}」吗？',
+  'inst.deleteHint': '将删除该实例目录与版本文件，不影响其他实例或公共依赖。此操作不可撤销。',
+  'inst.deleteHintFull': '当前为完全隔离模式：将永久删除该实例目录及其中的独立存档、模组、配置与截图，不影响其他实例或公共依赖。此操作不可撤销。',
+  'inst.deleteHintSaves': '当前为仅隔离存档模式：将一并删除该实例的独立存档与版本文件，公共模组与资源包不受影响。此操作不可撤销。',
+  'inst.deleteHintOff': '当前为不隔离模式：仅删除该实例的配置与版本文件，公共 .minecraft 下的存档、模组与资源包会保留。此操作不可撤销。',
   'inst.deleted': '已删除 {name}',
 
   // Folders

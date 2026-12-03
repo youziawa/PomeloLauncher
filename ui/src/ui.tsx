@@ -65,7 +65,7 @@ const P: Record<string, React.ReactNode> = {
   wifi: <><path d="M2.5 9a14 14 0 0 1 19 0" /><path d="M6 12.5a9 9 0 0 1 12 0" /><path d="M9.5 16a4.5 4.5 0 0 1 5 0" /><path d="M12 19.2v.2" /></>,
   eye: <><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" /></>,
   edit: <><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></>,
-  gamepad: <><path d="M6 9h12a4 4 0 0 1 4 4v1a3 3 0 0 1-5.2 2L15 14H9l-1.8 2A3 3 0 0 1 2 14v-1a4 4 0 0 1 4-4Z" /><path d="M7 11.5v2M6 12.5h2M16 11.5v.2M18 13v.2" /></>,
+  gamepad: <><path d="M6.8 6h10.4a3.8 3.8 0 0 1 3.7 3.1l1 5.6a3.3 3.3 0 0 1-5.8 2.6l-1.5-1.9a1.8 1.8 0 0 0-1.4-.7h-2.4a1.8 1.8 0 0 0-1.4.7l-1.5 1.9a3.3 3.3 0 0 1-5.8-2.6l1-5.6A3.8 3.8 0 0 1 6.8 6Z" /><path d="M8 9.4v3.2M6.4 11h3.2" /><circle cx="15.2" cy="10.2" r="0.95" fill="currentColor" stroke="none" /><circle cx="17.4" cy="11.8" r="0.95" fill="currentColor" stroke="none" /></>,
   heart: <path d="M12 20.5s-7.5-4.7-9.5-9.2C1.1 8 3 4.5 6.6 4.5c2.1 0 3.9 1.1 5.4 3 1.5-1.9 3.3-3 5.4-3C21 4.5 22.9 8 21.5 11.3c-2 4.5-9.5 9.2-9.5 9.2Z" />,
   code: <><path d="m8 7-5 5 5 5" /><path d="m16 7 5 5-5 5" /><path d="m14 4-4 16" /></>,
 }
@@ -109,17 +109,18 @@ export function Modal({ title, onClose, children, footer, wide, className }: {
     window.addEventListener('keydown', h)
     return () => window.removeEventListener('keydown', h)
   }, [onClose])
-  return (
-    <div className="scrim" onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
-      <div className={`modal${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true">
+  return createPortal(
+    <div className="scrim" onClick={e => e.stopPropagation()} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div className={`modal${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
         <div className="modal-head">
           <h3>{title}</h3>
-          <button className="iconbtn" onClick={onClose} aria-label={t('win.close')}><Icon name="x" /></button>
+          <button type="button" className="iconbtn" onClick={onClose} aria-label={t('win.close')}><Icon name="x" /></button>
         </div>
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 
