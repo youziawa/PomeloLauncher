@@ -548,23 +548,30 @@ export function PreflightModal({
   const app = useApp()
   const t = app.t
   const [enabling, setEnabling] = useState(false)
-  const disabledDeps = report.missing_deps.filter(d => !!d.disabled_file)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const disabledFiles = Array.from(
+    new Set(report.missing_deps.map(d => d.disabled_file).filter((f): f is string => !!f)),
+  )
 
   const enableAndLaunch = async () => {
+    if (enabling) return
     setEnabling(true)
     try {
-      for (const dep of disabledDeps) {
-        if (dep.disabled_file) {
-          await setModEnabled(inst.id, dep.disabled_file, true)
-        }
+      for (const file of disabledFiles) {
+        await setModEnabled(inst.id, file, true)
       }
       await app.reloadInstances()
+      if (!mountedRef.current) return
       app.closeModal()
       app.startLaunch(inst.id, serverOverride, true)
     } catch (e) {
-      app.toast(String(e), 'danger')
+      if (mountedRef.current) app.toast(String(e), 'danger')
     } finally {
-      setEnabling(false)
+      if (mountedRef.current) setEnabling(false)
     }
   }
 
@@ -573,14 +580,14 @@ export function PreflightModal({
       title={t('preflight.title')}
       onClose={app.closeModal}
       footer={<>
-        <button className="btn ghost" onClick={() => { app.closeModal(); app.go('resources') }}>
+        <button className="btn ghost" disabled={enabling} onClick={() => { app.closeModal(); app.go('resources') }}>
           <Icon name="package" size={14} />{t('preflight.goResources')}
         </button>
         <span className="spacer" />
-        <button className="btn soft" onClick={() => { app.closeModal(); app.startLaunch(inst.id, serverOverride, true) }}>
+        <button className="btn soft" disabled={enabling} onClick={() => { app.closeModal(); app.startLaunch(inst.id, serverOverride, true) }}>
           {t('preflight.ignoreLaunch')}
         </button>
-        {disabledDeps.length > 0 && (
+        {disabledFiles.length > 0 && (
           <button className="btn primary" disabled={enabling} onClick={enableAndLaunch}>
             <Icon name="play" size={14} />{t('preflight.enableAndLaunch')}
           </button>
@@ -616,7 +623,7 @@ export function PreflightModal({
                   </span>
                 </div>
                 <span className="muted small">
-                  {t('preflight.requiredBy', { mods: dep.required_by.join('、') })}
+                  {t('preflight.requiredBy', { mods: dep.required_by.join(app.locale === 'en' ? ', ' : '、') })}
                 </span>
               </div>
             ))}

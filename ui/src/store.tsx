@@ -9,7 +9,7 @@ import {
   addOfflineAccount, removeAccount as removeDesktopAccount, installInstance as installDesktopInstance,
   installMod as installDesktopMod, installCurseFile, installCurseDep, importMrpack,
   installOnlineModpack as installDesktopOnlineModpack, setNetConfig,
-  loadConfig, saveConfig, getSystemMemory, AppConfig, SystemMemoryStats,
+  loadConfig, saveConfig, getSystemMemory, getSystemInfo, AppConfig, SystemMemoryStats,
   readLog as readDesktopLog, exportHelpPack, diagnoseCrash,
   launchInstance as launchDesktopInstance, stopGame as stopDesktopGame, cancelLaunch as cancelDesktopLaunch,
   onInstallProgress, onLaunchProgress, onGameExit, onGameLog, onQuickLaunch,
@@ -251,6 +251,7 @@ interface Ctx {
   settingsCatRequest: string | null; clearSettingsCatRequest: () => void
   openGlobalLaunchSettings: () => void
   openNetworkSettings: () => void
+  appVersion: string
   appUpdate: AppUpdateInfo | null
   checkingUpdate: boolean
   applyingUpdate: boolean
@@ -374,9 +375,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
   const [settingsCatRequest, setSettingsCatRequest] = useState<string | null>(null)
   const [pendingResCat, setPendingResCat] = useState<string | null>(null)
+  const [appVersion, setAppVersion] = useState('0.1.0')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [applyingUpdate, setApplyingUpdate] = useState(false)
+  const preflightingRef = useRef(false)
   const [, setClockTick] = useState(0)
   const dLaunchRef = useRef(dLaunch)
   dLaunchRef.current = dLaunch
@@ -460,6 +463,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       })
       .catch(() => { if (alive) setConfigLoaded(true) })
     getSystemMemory().then(m => { if (alive) setSysMemory(m) }).catch(() => {})
+    getSystemInfo().then(info => { if (alive && info.app_version) setAppVersion(info.app_version) }).catch(() => {})
     setLoadingInstances(true)
     listDesktopInstances()
       .then(list => {
@@ -736,7 +740,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const startLaunch = useCallback((id?: string, serverOverride?: string, skipPreflight = false) => {
-    if (launchProgressRef.current?.active) {
+    if (launchProgressRef.current?.active || preflightingRef.current) {
       setPage('home')
       setDetailId(null)
       return
@@ -761,6 +765,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     const proceed = () => {
+      if (launchProgressRef.current?.active) return
       if (launchDoneTimerRef.current !== null) {
         window.clearTimeout(launchDoneTimerRef.current)
         launchDoneTimerRef.current = null
@@ -822,15 +827,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
 
     if (settings.preflight && !skipPreflight) {
+      preflightingRef.current = true
+      setLaunchProgress({
+        active: true,
+        instanceId: inst.id,
+        instanceName: inst.name,
+        step: 1,
+        total: 6,
+        percent: 5,
+        phase: 'preflight',
+        message: translate('launch.initMsg'),
+      })
       preflightCheckInstance(inst.id)
         .then(report => {
+          preflightingRef.current = false
           if (!report.ok && (report.missing_deps.length > 0 || report.warnings.length > 0)) {
+            setLaunchProgress(null)
             setModal({ type: 'preflight', inst, report, serverOverride })
           } else {
+            setLaunchProgress(null)
+            launchProgressRef.current = null
             proceed()
           }
         })
-        .catch(() => proceed())
+        .catch(() => {
+          preflightingRef.current = false
+          setLaunchProgress(null)
+          launchProgressRef.current = null
+          proceed()
+        })
       return
     }
     proceed()
@@ -1285,7 +1310,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     settingsCatRequest,
     clearSettingsCatRequest: () => setSettingsCatRequest(null),
     openGlobalLaunchSettings: () => { setSettingsCatRequest('game'); setPage('settings'); setDetailId(null) },
-    openNetworkSettings: () => { setSettingsCatRequest('net'); setPage('settings'); setDetailId(null) },
+    openNetworkSettings: () => { setSettingsCatRequest('download'); setPage('settings'); setDetailId(null) },
+    appVersion,
     appUpdate,
     checkingUpdate,
     applyingUpdate,
@@ -1310,6 +1336,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     },
     applyAppUpdate: async (info: AppUpdateInfo) => {
+      if (applyingUpdate) return
       if (!info.download_url) {
         toast(translate('upd.noAsset'), 'warning')
         return
@@ -1350,6 +1377,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     },
     updateInstanceModpack: (id: string, info: ModpackUpdateInfo) => {
+      if (downloads.some(d => d.id.startsWith(`mp-update-${id}-`) && (d.status === 'downloading' || d.status === 'paused'))) {
+        setPage('downloads')
+        return
+      }
       const inst = instances.find(i => i.id === id)
       const name = inst?.name ?? id
       const taskId = `mp-update-${id}-${Date.now()}`

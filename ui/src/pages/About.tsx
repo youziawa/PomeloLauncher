@@ -128,7 +128,11 @@ export default function About() {
               ariaLabel={t('upd.channel')}
               width={175}
               value={app.settings.updateChannel}
-              onChange={v => app.setSettings({ updateChannel: v === 'beta' ? 'beta' : 'stable' })}
+              onChange={v => {
+                const next = v === 'beta' ? 'beta' : 'stable'
+                app.setSettings({ updateChannel: next })
+                void app.checkForUpdate(true, next)
+              }}
               options={[
                 { value: 'stable', label: t('upd.channelStable') },
                 { value: 'beta', label: t('upd.channelBeta') },
@@ -163,7 +167,7 @@ export default function About() {
                 )}
               </div>
               {app.appUpdate.notes && (
-                <pre className="small muted" style={{ whiteSpace: 'pre-wrap', margin: '6px 0 10px', maxHeight: 160, overflowY: 'auto', fontFamily: 'inherit' }}>
+                <pre className="small muted" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '6px 0 10px', maxHeight: 160, overflowY: 'auto', fontFamily: 'inherit' }}>
                   {app.appUpdate.notes}
                 </pre>
               )}

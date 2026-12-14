@@ -74,8 +74,9 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
   const [assets, setAssets] = useState<MsProfileAssets | null>(null)
   const [variant, setVariant] = useState<'classic' | 'slim'>('classic')
   const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
+  const [busyAction, setBusyAction] = useState<'upload' | 'reset' | 'cape' | null>(null)
   const [err, setErr] = useState('')
+  const busy = busyAction !== null
 
   const syncSkin = (next: MsProfileAssets) => {
     setAssets(next)
@@ -87,10 +88,21 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
     }
   }
 
+  const loadAssets = () => {
+    setLoading(true)
+    setErr('')
+    setAssets(null)
+    getMsProfileAssets(account.id)
+      .then(res => syncSkin(res))
+      .catch(e => setErr(String(e)))
+      .finally(() => setLoading(false))
+  }
+
   useEffect(() => {
     let alive = true
     setLoading(true)
     setErr('')
+    setAssets(null)
     getMsProfileAssets(account.id)
       .then(res => { if (alive) syncSkin(res) })
       .catch(e => { if (alive) setErr(String(e)) })
@@ -99,7 +111,7 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
   }, [account.id])
 
   const doUpload = async () => {
-    setBusy(true)
+    setBusyAction('upload')
     setErr('')
     try {
       const next = await uploadMsSkin(account.id, variant)
@@ -108,12 +120,12 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
     } catch (e) {
       if (!String(e).includes('已取消')) setErr(String(e))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
   const doReset = async () => {
-    setBusy(true)
+    setBusyAction('reset')
     setErr('')
     try {
       const next = await resetMsSkin(account.id)
@@ -122,12 +134,12 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
     } catch (e) {
       setErr(String(e))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
   const doCape = async (capeId?: string) => {
-    setBusy(true)
+    setBusyAction('cape')
     setErr('')
     try {
       const next = await setMsCape(account.id, capeId)
@@ -136,7 +148,7 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
     } catch (e) {
       setErr(String(e))
     } finally {
-      setBusy(false)
+      setBusyAction(null)
     }
   }
 
@@ -166,7 +178,7 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn primary sm" disabled={busy} onClick={doUpload}>
-                  <Icon name="upload" size={14} />{busy ? t('acc.skinUploading') : t('acc.skinUploadBtn')}
+                  <Icon name="upload" size={14} />{busyAction === 'upload' ? t('acc.skinUploading') : t('acc.skinUploadBtn')}
                 </button>
                 <button className="btn soft sm" disabled={busy} onClick={doReset}>
                   {t('acc.skinResetBtn')}
@@ -219,7 +231,14 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
               </div>
             )}
           </div>
-          {err && <p className="small" style={{ color: 'var(--danger)', margin: 0 }}>{err}</p>}
+          {err && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <p className="small" style={{ color: 'var(--danger)', margin: 0, flex: 1 }}>{err}</p>
+              {!assets && (
+                <button className="btn soft sm" onClick={loadAssets}>{t('dl.retry')}</button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </Modal>
@@ -246,8 +265,18 @@ export function AddAccountModal() {
     setDiagBusy(true)
     try {
       setDiagRes(await diagnoseMsaNetwork())
+    } catch (e) {
+      app.toast(String(e), 'danger')
     } finally {
       setDiagBusy(false)
+    }
+  }
+
+  const switchTab = (next: 'ms' | 'offline' | 'authlib') => {
+    setTab(next)
+    if (phase !== 'waiting') {
+      setPhase('idle')
+      setMsg('')
     }
   }
 
@@ -315,9 +344,9 @@ export function AddAccountModal() {
   return (
     <Modal title={t('acc.addBtn')} onClose={app.closeModal}>
       <div className="tabs" style={{ marginBottom: 14 }}>
-        <button className={`tab ${tab === 'ms' ? 'active' : ''}`} onClick={() => setTab('ms')}>{t('acc.msTab')}</button>
-        <button className={`tab ${tab === 'offline' ? 'active' : ''}`} onClick={() => setTab('offline')}>{t('acc.offlineTab')}</button>
-        <button className={`tab ${tab === 'authlib' ? 'active' : ''}`} onClick={() => setTab('authlib')}>{t('acc.authlibTab')}</button>
+        <button className={`tab ${tab === 'ms' ? 'active' : ''}`} onClick={() => switchTab('ms')}>{t('acc.msTab')}</button>
+        <button className={`tab ${tab === 'offline' ? 'active' : ''}`} onClick={() => switchTab('offline')}>{t('acc.offlineTab')}</button>
+        <button className={`tab ${tab === 'authlib' ? 'active' : ''}`} onClick={() => switchTab('authlib')}>{t('acc.authlibTab')}</button>
       </div>
       {tab === 'ms' && (
         <div>
@@ -350,11 +379,17 @@ export function AddAccountModal() {
               <p className="small muted" style={{ margin: '4px 0 8px' }}>{diagRes.suggestion}</p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 {diagRes.probes.map(p => (
-                  <div key={p.host} className="small" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ color: p.ok ? 'var(--primary)' : 'var(--danger)', fontWeight: 700 }}>{p.ok ? '●' : '✕'}</span>
-                    <span className="mono">{p.host}</span>
+                  <div key={p.host} className="small" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <span style={{ color: p.ok ? 'var(--primary)' : 'var(--danger)', fontWeight: 700, flex: 'none' }}>{p.ok ? '●' : '✕'}</span>
+                    <span className="mono" style={{ flex: 'none' }}>{p.host}</span>
                     <span className="spacer" />
-                    <span className="muted num">{p.ok ? `${p.latency_ms ?? 0} ms` : (p.error?.slice(0, 48) || 'FAIL')}</span>
+                    <span
+                      className="muted num"
+                      title={p.error || undefined}
+                      style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 210 }}
+                    >
+                      {p.ok ? `${p.latency_ms ?? 0} ms` : (p.error || 'FAIL')}
+                    </span>
                   </div>
                 ))}
               </div>

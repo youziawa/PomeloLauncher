@@ -1062,16 +1062,31 @@ function InstSettings({ id }: { id: string }) {
   const [migrating, setMigrating] = useState(false)
   const [mpChecking, setMpChecking] = useState(false)
   const [mpUpdate, setMpUpdate] = useState<ModpackUpdateInfo | null>(null)
+  const mpReqIdRef = useRef(id)
+  mpReqIdRef.current = id
+  const mpUpdating = app.downloads.some(
+    d => d.id.startsWith(`mp-update-${id}-`) && (d.status === 'downloading' || d.status === 'paused'),
+  )
+
+  useEffect(() => {
+    setMpUpdate(null)
+  }, [inst.id, inst.modpack?.version_id, inst.modpack?.curse_file_id])
 
   const checkPackUpdate = () => {
+    const reqId = id
     setMpChecking(true)
-    checkModpackUpdate(id)
+    checkModpackUpdate(reqId)
       .then(res => {
+        if (mpReqIdRef.current !== reqId) return
         setMpUpdate(res)
         if (!res.has_update) app.toast(t('mp.upToDate'), 'success')
       })
-      .catch(e => app.toast(String(e), 'danger'))
-      .finally(() => setMpChecking(false))
+      .catch(e => {
+        if (mpReqIdRef.current === reqId) app.toast(String(e), 'danger')
+      })
+      .finally(() => {
+        if (mpReqIdRef.current === reqId) setMpChecking(false)
+      })
   }
 
   useEffect(() => {
@@ -1215,11 +1230,11 @@ function InstSettings({ id }: { id: string }) {
               <div className="muted small" style={{ marginTop: 2 }}>
                 {t('mp.source', {
                   source: inst.modpack.source === 'curseforge' ? 'CurseForge' : 'Modrinth',
-                  ver: inst.modpack.version_number || inst.modpack.version_id || String(inst.modpack.curse_file_id ?? ''),
+                  ver: inst.modpack.version_number || inst.modpack.version_id || (inst.modpack.curse_file_id ? String(inst.modpack.curse_file_id) : '-'),
                 })}
               </div>
             </div>
-            <button className="btn soft sm" disabled={mpChecking} onClick={checkPackUpdate}>
+            <button className="btn soft sm" disabled={mpChecking || mpUpdating} onClick={checkPackUpdate}>
               <Icon name="refresh" size={13} />{mpChecking ? t('mp.checking') : t('mp.checkBtn')}
             </button>
           </div>
@@ -1231,8 +1246,8 @@ function InstSettings({ id }: { id: string }) {
                     {t('mp.found', { ver: mpUpdate.latest_version, date: mpUpdate.published_at || '-' })}
                   </span>
                   <span className="spacer" />
-                  <button className="btn primary sm" onClick={() => app.updateInstanceModpack(id, mpUpdate)}>
-                    <Icon name="download" size={13} />{t('mp.updateBtn')}
+                  <button className="btn primary sm" disabled={mpUpdating} onClick={() => app.updateInstanceModpack(id, mpUpdate)}>
+                    <Icon name="download" size={13} />{mpUpdating ? t('mp.updating') : t('mp.updateBtn')}
                   </button>
                 </>
               ) : (

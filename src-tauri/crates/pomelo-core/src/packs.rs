@@ -229,27 +229,50 @@ pub fn parse_multi(json: &str) -> Result<MultiPack> {
 
 /// 把指定前缀下的文件解进游戏目录，返回提取文件数。
 pub fn extract_prefixes(pack: &Path, game_dir: &Path, prefixes: &[&str]) -> Result<usize> {
-    Ok(extract_prefixes_tracked(pack, game_dir, prefixes)?.len())
+    Ok(extract_prefixes_tracked(pack, game_dir, prefixes, false)?.len())
 }
 
-/// 把指定前缀下的文件解进游戏目录，并返回全部相对路径列表。
-pub fn extract_prefixes_tracked(pack: &Path, game_dir: &Path, prefixes: &[&str]) -> Result<Vec<String>> {
+/// 把指定前缀下的文件解进游戏目录，并返回全部相对路径列表（兼容带顶层包裹目录的压缩包）。
+pub fn extract_prefixes_tracked(
+    pack: &Path,
+    game_dir: &Path,
+    prefixes: &[&str],
+    preserve_existing_protected: bool,
+) -> Result<Vec<String>> {
     let file = File::open(pack)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| PomeloError::Verify(e.to_string()))?;
     let mut extracted = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| PomeloError::Verify(e.to_string()))?;
         let name = entry.name().replace('\\', "/");
+        let stripped = name.trim_start_matches('/');
         let rel = prefixes.iter().find_map(|prefix| {
-            let prefix = if prefix.ends_with('/') { (*prefix).to_string() } else { format!("{prefix}/") };
-            name.strip_prefix(&prefix).map(|s| s.to_string())
+            let clean = prefix.trim_matches('/');
+            if clean.is_empty() {
+                return None;
+            }
+            let direct = format!("{clean}/");
+            if let Some(s) = stripped.strip_prefix(&direct) {
+                return Some(s.to_string());
+            }
+            // 兼容带一层顶层包裹目录（如 `MyPack/overrides/...`）
+            if let Some((_top, rest)) = stripped.split_once('/') {
+                if let Some(s) = rest.strip_prefix(&direct) {
+                    return Some(s.to_string());
+                }
+            }
+            None
         });
         let Some(rel) = rel else { continue };
         if rel.is_empty() || rel.ends_with('/') {
             continue;
         }
         let Ok(safe) = crate::mrpack::safe_rel(&rel) else { continue };
-        let dest = game_dir.join(safe);
+        let norm_rel = safe.to_string_lossy().replace('\\', "/");
+        let dest = game_dir.join(&safe);
+        if preserve_existing_protected && crate::instance::is_protected_user_path(&norm_rel) && dest.exists() {
+            continue;
+        }
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -257,7 +280,7 @@ pub fn extract_prefixes_tracked(pack: &Path, game_dir: &Path, prefixes: &[&str])
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
         out.write_all(&buf)?;
-        extracted.push(rel.trim_start_matches('/').to_string());
+        extracted.push(norm_rel);
     }
     Ok(extracted)
 }

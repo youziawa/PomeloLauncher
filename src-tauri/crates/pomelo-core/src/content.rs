@@ -184,6 +184,7 @@ pub struct JarModMeta {
     pub mod_id: Option<String>,
     pub provides: Vec<String>,
     pub depends: Vec<String>,
+    pub depends_by_loader: Vec<(String, String)>,
     pub display_name: Option<String>,
     pub version: Option<String>,
     pub description: Option<String>,
@@ -383,14 +384,18 @@ fn parse_mods_toml(text: &str, default_loader: &str, out: &mut JarModMeta) {
                                     .and_then(|v| v.as_str())
                                     .map(|s| s.eq_ignore_ascii_case("required"))
                             })
-                            .unwrap_or(false);
+                            .unwrap_or(default_loader == "neoforge");
                         let side = dep.get("side").and_then(|v| v.as_str()).unwrap_or("BOTH");
                         if !mandatory || side.eq_ignore_ascii_case("SERVER") {
                             continue;
                         }
                         if let Some(dep_id) = clean_opt(dep.get("modId").and_then(|v| v.as_str())) {
                             if !out.depends.contains(&dep_id) {
-                                out.depends.push(dep_id);
+                                out.depends.push(dep_id.clone());
+                            }
+                            let pair = (default_loader.to_string(), dep_id);
+                            if !out.depends_by_loader.contains(&pair) {
+                                out.depends_by_loader.push(pair);
                             }
                         }
                     }
@@ -438,7 +443,11 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
                 for (dep_id, _) in deps {
                     if let Some(clean) = clean_opt(Some(dep_id.as_str())) {
                         if !out.depends.contains(&clean) {
-                            out.depends.push(clean);
+                            out.depends.push(clean.clone());
+                        }
+                        let pair = ("fabric".to_string(), clean);
+                        if !out.depends_by_loader.contains(&pair) {
+                            out.depends_by_loader.push(pair);
                         }
                     }
                 }
@@ -477,7 +486,11 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
                     let id = d.as_str().or_else(|| d.get("id").and_then(|x| x.as_str()));
                     if let Some(clean) = clean_opt(id) {
                         if !out.depends.contains(&clean) {
-                            out.depends.push(clean);
+                            out.depends.push(clean.clone());
+                        }
+                        let pair = ("quilt".to_string(), clean);
+                        if !out.depends_by_loader.contains(&pair) {
+                            out.depends_by_loader.push(pair);
                         }
                     }
                 }
@@ -523,7 +536,9 @@ fn collect_nested_jar_provides(archive: &mut zip::ZipArchive<fs::File>, provides
         .filter_map(|i| {
             let name = archive.by_index(i).ok()?.name().to_string();
             let norm = name.replace('\\', "/");
-            if norm.starts_with("META-INF/jars/") && norm.ends_with(".jar") {
+            if (norm.starts_with("META-INF/jars/") || norm.starts_with("META-INF/jarjar/"))
+                && norm.ends_with(".jar")
+            {
                 Some(name)
             } else {
                 None
@@ -565,6 +580,29 @@ fn collect_nested_jar_provides(archive: &mut zip::ZipArchive<fs::File>, provides
                 }
             }
         }
+        if let Ok(mut f) = inner.by_name("quilt.mod.json") {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    let ql = v.get("quilt_loader");
+                    if let Some(id) = clean_opt(ql.and_then(|q| q.get("id")).and_then(|x| x.as_str())) {
+                        if !provides.contains(&id) {
+                            provides.push(id);
+                        }
+                    }
+                    if let Some(arr) = ql.and_then(|q| q.get("provides")).and_then(|x| x.as_array()) {
+                        for p in arr {
+                            let id = p.as_str().or_else(|| p.get("id").and_then(|x| x.as_str()));
+                            if let Some(clean) = clean_opt(id) {
+                                if !provides.contains(&clean) {
+                                    provides.push(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         for toml_path in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
             if let Ok(mut f) = inner.by_name(toml_path) {
                 let mut s = String::new();
@@ -590,11 +628,16 @@ fn is_builtin_mod_dep(dep_id: &str) -> bool {
     let norm = dep_id.trim().to_ascii_lowercase();
     matches!(
         norm.as_str(),
-        "minecraft"
+        "*"
+            | "minecraft"
             | "java"
             | "forge"
             | "neoforge"
             | "fml"
+            | "fmlcore"
+            | "javafmllanguage"
+            | "lowcodelanguage"
+            | "mclanguage"
             | "fabricloader"
             | "fabric-loader"
             | "quilt_loader"
@@ -605,8 +648,20 @@ fn is_builtin_mod_dep(dep_id: &str) -> bool {
     )
 }
 
-/// 启动前检测实例 `mods/` 中所有已启用模组的必需前置依赖，返回缺失列表（标注已禁用可恢复的文件名）。
-pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
+fn dep_matches_loader(dep_loader: &str, instance_loader: &str) -> bool {
+    let il = instance_loader.trim().to_ascii_lowercase();
+    if il.is_empty() || il == "vanilla" {
+        return true;
+    }
+    match il.as_str() {
+        "quilt" => dep_loader == "quilt" || dep_loader == "fabric",
+        "neoforge" => dep_loader == "neoforge" || dep_loader == "forge",
+        other => dep_loader == other,
+    }
+}
+
+/// 启动前检测实例 `mods/` 中所有已启用模组的必需前置依赖（按实例加载器过滤，并兼容 Jar-in-Jar 与常见别名）。
+pub fn check_missing_mod_deps(game_dir: &Path, instance_loader: &str) -> Vec<MissingModDep> {
     let dir = game_dir.join("mods");
     let Ok(rd) = fs::read_dir(&dir) else {
         return Vec::new();
@@ -631,10 +686,16 @@ pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
         if let Some(ref mid) = meta.mod_id {
             tokens.push(mid.to_ascii_lowercase());
             tokens.push(norm_mod_token(mid));
+            for alias in expand_mod_aliases(mid) {
+                tokens.push(alias);
+            }
         }
         for p in &meta.provides {
             tokens.push(p.to_ascii_lowercase());
             tokens.push(norm_mod_token(p));
+            for alias in expand_mod_aliases(p) {
+                tokens.push(alias);
+            }
         }
         if enabled {
             for t in tokens {
@@ -642,13 +703,22 @@ pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
                     enabled_ids.insert(t);
                 }
             }
-            if !meta.depends.is_empty() {
+            let filtered_deps: Vec<String> = if !meta.depends_by_loader.is_empty() {
+                meta.depends_by_loader
+                    .iter()
+                    .filter(|(dl, _)| dep_matches_loader(dl, instance_loader))
+                    .map(|(_, dep)| dep.clone())
+                    .collect()
+            } else {
+                meta.depends.clone()
+            };
+            if !filtered_deps.is_empty() {
                 let owner = meta
                     .display_name
                     .clone()
                     .or(meta.mod_id.clone())
                     .unwrap_or(name);
-                requirements.push((owner, meta.depends));
+                requirements.push((owner, filtered_deps));
             }
         } else {
             for t in tokens {
@@ -667,7 +737,11 @@ pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
             }
             let lower = dep.to_ascii_lowercase();
             let norm = norm_mod_token(&dep);
-            if enabled_ids.contains(&lower) || enabled_ids.contains(&norm) {
+            let aliases = expand_mod_aliases(&dep);
+            if enabled_ids.contains(&lower)
+                || enabled_ids.contains(&norm)
+                || aliases.iter().any(|a| enabled_ids.contains(a))
+            {
                 continue;
             }
             if (lower == "fabric" || lower.starts_with("fabric-"))
@@ -678,6 +752,7 @@ pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
             let disabled_file = disabled_map
                 .get(&lower)
                 .or_else(|| disabled_map.get(&norm))
+                .or_else(|| aliases.iter().find_map(|a| disabled_map.get(a)))
                 .cloned();
             let entry = missing_by_key.entry(lower).or_insert_with(|| MissingModDep {
                 dep_id: dep.clone(),
@@ -695,8 +770,8 @@ pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
 
 pub fn set_mod_enabled(game_dir: &Path, name: &str, enabled: bool) -> std::io::Result<()> {
     let file = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法文件名"))?;
-    let jar = if let Some(base) = file.strip_suffix(".disabled") {
-        base.to_string()
+    let jar = if let Some(base) = file.strip_suffix(".jar.disabled") {
+        format!("{base}.jar")
     } else if file.ends_with(".jar") {
         file.to_string()
     } else {
@@ -717,8 +792,8 @@ pub fn set_mod_enabled(game_dir: &Path, name: &str, enabled: bool) -> std::io::R
 
 pub fn delete_mod(game_dir: &Path, name: &str) -> std::io::Result<()> {
     let file = safe_file_name(name).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "非法文件名"))?;
-    let jar = if let Some(base) = file.strip_suffix(".disabled") {
-        base.to_string()
+    let jar = if let Some(base) = file.strip_suffix(".jar.disabled") {
+        format!("{base}.jar")
     } else if file.ends_with(".jar") {
         file.to_string()
     } else {
@@ -1480,7 +1555,7 @@ mod tests {
             &[("fabric.mod.json", br#"{"id":"cloth-config","version":"15.0"}"#)],
         );
 
-        let missing = check_missing_mod_deps(&root);
+        let missing = check_missing_mod_deps(&root, "fabric");
         assert_eq!(missing.len(), 2);
         let arch = missing.iter().find(|m| m.dep_id == "architectury").unwrap();
         assert_eq!(arch.disabled_file, None);

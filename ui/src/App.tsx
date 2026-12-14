@@ -167,7 +167,7 @@ function Shell() {
               onClick={() => app.setSettings({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' })}>
               <Icon name={document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'} />
             </button>
-            <span className="ver num">v0.1.0</span>
+            <span className="ver num">v{app.appVersion}</span>
           </nav>
 
           {/* 内容区 */}

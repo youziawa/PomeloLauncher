@@ -111,8 +111,10 @@ pub fn parse_sha256sums(text: &str, asset_name: &str) -> Option<String> {
             continue;
         }
         let mut parts = trimmed.split_whitespace();
-        let hash = parts.next()?;
-        let file = parts.next()?.trim_start_matches('*');
+        let (Some(hash), Some(raw_file)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let file = raw_file.trim_start_matches('*');
         let base = file.rsplit(['/', '\\']).next().unwrap_or(file).to_ascii_lowercase();
         if base == target && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
             return Some(hash.to_ascii_lowercase());
@@ -304,7 +306,13 @@ pub fn verify_update_binary(path: &Path, expected_sha256: Option<&str>) -> Resul
     Ok(())
 }
 
-/// 生成 Windows 便携单文件原子替换与自动重启脚本（在当前进程退出后执行）。
+fn escape_cmd_path(p: &Path) -> String {
+    let raw = p.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped.replace('"', "").replace('%', "%%")
+}
+
+/// 生成 Windows 便携单文件原子替换与自动重启脚本（在当前进程退出后执行，含杀软文件锁重试与失败回滚重启）。
 pub fn write_windows_replace_script(
     script_dir: &Path,
     new_exe: &Path,
@@ -313,8 +321,8 @@ pub fn write_windows_replace_script(
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(script_dir)?;
     let script_path = script_dir.join(format!("pomelo-update-{pid}.cmd"));
-    let src = new_exe.to_string_lossy().replace('"', "");
-    let dst = target_exe.to_string_lossy().replace('"', "");
+    let src = escape_cmd_path(new_exe);
+    let dst = escape_cmd_path(target_exe);
     let bak = format!("{dst}.old");
     let content = format!(
         "@echo off\r\n\
@@ -329,16 +337,25 @@ for /L %%i in (1,1,60) do (\r\n\
   ping -n 2 127.0.0.1 >nul\r\n\
 )\r\n\
 :replace\r\n\
-if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
-if exist \"%DST%\" move /Y \"%DST%\" \"%BAK%\" >nul 2>&1\r\n\
-move /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n\
-if errorlevel 1 (\r\n\
-  if exist \"%BAK%\" move /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n\
-  exit /b 1\r\n\
+set \"OK=0\"\r\n\
+for /L %%r in (1,1,10) do (\r\n\
+  if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
+  if exist \"%DST%\" move /Y \"%DST%\" \"%BAK%\" >nul 2>&1\r\n\
+  move /Y \"%SRC%\" \"%DST%\" >nul 2>&1\r\n\
+  if not errorlevel 1 (\r\n\
+    set \"OK=1\"\r\n\
+    goto done\r\n\
+  )\r\n\
+  if exist \"%BAK%\" if not exist \"%DST%\" move /Y \"%BAK%\" \"%DST%\" >nul 2>&1\r\n\
+  ping -n 2 127.0.0.1 >nul\r\n\
 )\r\n\
-if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
-start \"\" \"%DST%\"\r\n\
-del /F /Q \"%~f0\" >nul 2>&1\r\n"
+:done\r\n\
+if \"%OK%\"==\"1\" (\r\n\
+  if exist \"%BAK%\" del /F /Q \"%BAK%\" >nul 2>&1\r\n\
+)\r\n\
+if exist \"%DST%\" start \"\" \"%DST%\"\r\n\
+start \"\" /b cmd /c del /F /Q \"%~f0\" >nul 2>&1\r\n\
+exit /b 0\r\n"
     );
     std::fs::write(&script_path, content)?;
     Ok(script_path)

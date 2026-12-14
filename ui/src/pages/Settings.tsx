@@ -90,7 +90,10 @@ export default function Settings() {
 
   useEffect(() => {
     if (app.settingsCatRequest) {
-      setCat(app.settingsCatRequest as CatId)
+      const valid: CatId[] = ['look', 'game', 'launch', 'env', 'download', 'privacy']
+      if (valid.includes(app.settingsCatRequest as CatId)) {
+        setCat(app.settingsCatRequest as CatId)
+      }
       app.clearSettingsCatRequest()
     }
   }, [app.settingsCatRequest])

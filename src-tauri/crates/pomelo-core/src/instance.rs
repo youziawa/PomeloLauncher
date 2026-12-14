@@ -48,10 +48,23 @@ pub struct ModpackMeta {
     pub managed_files: Vec<String>,
 }
 
+fn normalize_managed_rel(raw: &str) -> String {
+    let mut s = raw.replace('\\', "/");
+    loop {
+        if let Some(rest) = s.strip_prefix('/') {
+            s = rest.to_string();
+        } else if let Some(rest) = s.strip_prefix("./") {
+            s = rest.to_string();
+        } else {
+            break;
+        }
+    }
+    s
+}
+
 /// 保护用户个人数据路径：整合包差量更新绝不删除存档、截图、日志、游戏选项与服务器列表。
 pub fn is_protected_user_path(rel: &str) -> bool {
-    let norm = rel.replace('\\', "/");
-    let lower = norm.trim_start_matches('/').to_ascii_lowercase();
+    let lower = normalize_managed_rel(rel).to_ascii_lowercase();
     lower.starts_with("saves/")
         || lower == "saves"
         || lower.starts_with("screenshots/")
@@ -69,12 +82,12 @@ pub fn is_protected_user_path(rel: &str) -> bool {
 pub fn compute_modpack_removed_files(old_managed: &[String], new_managed: &[String]) -> Vec<String> {
     let new_set: HashSet<String> = new_managed
         .iter()
-        .map(|s| s.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase())
+        .map(|s| normalize_managed_rel(s).to_ascii_lowercase())
         .collect();
     let mut removed = Vec::new();
     let mut seen = HashSet::new();
     for raw in old_managed {
-        let norm = raw.replace('\\', "/").trim_start_matches('/').to_string();
+        let norm = normalize_managed_rel(raw);
         if norm.is_empty() || is_protected_user_path(&norm) {
             continue;
         }
