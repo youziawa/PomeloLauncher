@@ -24,6 +24,7 @@ pub mod modrinth;
 pub mod mrpack;
 pub mod packs;
 pub mod runtime;
+pub mod updater;
 pub mod yggdrasil;
 
 use std::sync::{OnceLock, RwLock};

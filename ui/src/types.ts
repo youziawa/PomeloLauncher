@@ -23,6 +23,18 @@ export const TAG_COLORS: Record<TagColor, { label: string; hex: string }> = {
   teal: { label: '青碧', hex: '#3FA69B' },
 }
 
+export interface ModpackMeta {
+  source: 'modrinth' | 'curseforge' | string
+  project_id?: string
+  slug?: string
+  curse_mod_id?: number
+  version_id?: string
+  version_number?: string
+  curse_file_id?: number
+  pack_name: string
+  managed_files?: string[]
+}
+
 export interface Instance {
   id: string
   name: string
@@ -51,6 +63,7 @@ export interface Instance {
   fullscreen?: boolean
   autoServer?: string
   lastAccountId?: string
+  modpack?: ModpackMeta
 }
 
 export function recommendMemoryMB(availableMB: number, totalMB: number, loader: LoaderType, modsCount: number): number {
@@ -141,7 +154,7 @@ export interface DownloadTask {
   progress: number
   speedMBs: number
   status: DlStatus
-  source: 'BMCLAPI' | 'Mojang' | 'Modrinth' | 'CurseForge' | 'Azul Zulu'
+  source: 'BMCLAPI' | 'Mojang' | 'Modrinth' | 'CurseForge' | 'Azul Zulu' | 'GitHub'
   error?: string
   instanceName?: string
   receivedMB?: number

@@ -533,6 +533,7 @@ mod tests {
             auto_memory: None,
             version_isolated_layout: true,
             last_account_id: None,
+            modpack: None,
         };
         let paths = LaunchPaths {
             game_dir: PathBuf::from("/tmp/game"),
@@ -606,6 +607,7 @@ mod tests {
             auto_memory: None,
             version_isolated_layout: true,
             last_account_id: None,
+            modpack: None,
         };
         let paths = LaunchPaths {
             game_dir: PathBuf::from("/tmp/1.12.2"),

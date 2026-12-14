@@ -44,6 +44,18 @@ pub struct AppConfig {
     pub telemetry: bool,
     pub redact: bool,
     pub curseforge_key: String,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default = "default_true_cfg")]
+    pub auto_check_update: bool,
+}
+
+fn default_update_channel() -> String {
+    "stable".into()
+}
+
+fn default_true_cfg() -> bool {
+    true
 }
 
 impl Default for AppConfig {
@@ -80,6 +92,8 @@ impl Default for AppConfig {
             telemetry: false,
             redact: true,
             curseforge_key: String::new(),
+            update_channel: "stable".into(),
+            auto_check_update: true,
         }
     }
 }
@@ -107,6 +121,9 @@ impl AppConfig {
         self.memory = self.memory.clamp(512, 65536);
         self.isolation = crate::instance::normalize_isolation(&self.isolation);
         self.custom_game_dir = self.custom_game_dir.trim().to_string();
+        if !matches!(self.update_channel.as_str(), "stable" | "beta") {
+            self.update_channel = "stable".into();
+        }
         self
     }
 }
@@ -587,6 +604,7 @@ mod tests {
             auto_server: Some("local.mc".into()),
             version_isolated_layout: true,
             last_account_id: None,
+            modpack: None,
         };
 
         let (eff_global, mem_g, uses_g) = resolve_effective_instance(&cfg, &inst, &sys, 10);

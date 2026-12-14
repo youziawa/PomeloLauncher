@@ -105,11 +105,16 @@ pub fn safe_rel(path: &str) -> Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
-/// 把 overrides 和 client-overrides 解进游戏目录。
+/// 把 overrides 和 client-overrides 解进游戏目录，并返回提取的文件数。
 pub fn extract_overrides(pack: &Path, game_dir: &Path) -> Result<usize> {
+    Ok(extract_overrides_tracked(pack, game_dir)?.len())
+}
+
+/// 把 overrides 和 client-overrides 解进游戏目录，并返回全部相对路径列表。
+pub fn extract_overrides_tracked(pack: &Path, game_dir: &Path) -> Result<Vec<String>> {
     let file = File::open(pack)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| PomeloError::Verify(e.to_string()))?;
-    let mut count = 0;
+    let mut extracted = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| PomeloError::Verify(e.to_string()))?;
         let name = entry.name().replace('\\', "/");
@@ -120,7 +125,8 @@ pub fn extract_overrides(pack: &Path, game_dir: &Path) -> Result<usize> {
         if rel.is_empty() || rel.ends_with('/') {
             continue;
         }
-        let dest = game_dir.join(safe_rel(rel)?);
+        let safe = safe_rel(rel)?;
+        let dest = game_dir.join(&safe);
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -128,9 +134,9 @@ pub fn extract_overrides(pack: &Path, game_dir: &Path) -> Result<usize> {
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
         out.write_all(&buf)?;
-        count += 1;
+        extracted.push(rel.trim_start_matches('/').to_string());
     }
-    Ok(count)
+    Ok(extracted)
 }
 
 pub fn read_index(pack: &Path) -> Result<MrIndex> {

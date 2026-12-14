@@ -176,6 +176,7 @@ fn launch_arguments_substitution() {
         jvm_args: Some("-Ddemo=1".into()), window_width: Some(1280), window_height: Some(720),
         fullscreen: false, auto_server: Some("mc.example:25565".into()), auto_memory: None, version_isolated_layout: true,
         last_account_id: None,
+        modpack: None,
     };
     let account = pomelo_core::auth::OfflineAccount::new("Steve");
     let args = build_arguments(&resolved, &paths, &inst, &account, 2048, SessionKind::Offline, &env).unwrap();

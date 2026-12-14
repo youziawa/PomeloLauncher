@@ -404,6 +404,7 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
             auto_memory: None,
             version_isolated_layout: true,
             last_account_id: None,
+            modpack: None,
         };
         // 完整同步 HMCL hmclversion.cfg（若存在）
         crate::instance::sync_from_hmcl_cfg(&ver_dir, &mut inst, true);

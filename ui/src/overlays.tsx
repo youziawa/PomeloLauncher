@@ -3,7 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from './store'
 import { Icon, Modal, Select } from './ui'
 import { Instance, LoaderType, ResourceDep, ResourceItem } from './types'
-import { listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, LoaderBuild, DesktopVersion, ModVersionChoice } from './desktop'
+import { listLoaderVersions, listVersions, listModVersions, listCurseFiles, listModDeps, setModEnabled, LoaderBuild, DesktopVersion, ModVersionChoice, PreflightReport } from './desktop'
 import { blockForVersion } from './mcBlocks'
 import { formatInstanceNameError, validateInstanceName } from './instanceName'
 
@@ -531,6 +531,108 @@ export function ExportPackModal({ inst }: { inst: Instance }) {
           </label>
         </div>
       </div>
+    </Modal>
+  )
+}
+
+/* ---------------- 启动前前置模组与环境检测弹窗 ---------------- */
+export function PreflightModal({
+  inst,
+  report,
+  serverOverride,
+}: {
+  inst: Instance
+  report: PreflightReport
+  serverOverride?: string
+}) {
+  const app = useApp()
+  const t = app.t
+  const [enabling, setEnabling] = useState(false)
+  const disabledDeps = report.missing_deps.filter(d => !!d.disabled_file)
+
+  const enableAndLaunch = async () => {
+    setEnabling(true)
+    try {
+      for (const dep of disabledDeps) {
+        if (dep.disabled_file) {
+          await setModEnabled(inst.id, dep.disabled_file, true)
+        }
+      }
+      await app.reloadInstances()
+      app.closeModal()
+      app.startLaunch(inst.id, serverOverride, true)
+    } catch (e) {
+      app.toast(String(e), 'danger')
+    } finally {
+      setEnabling(false)
+    }
+  }
+
+  return (
+    <Modal
+      title={t('preflight.title')}
+      onClose={app.closeModal}
+      footer={<>
+        <button className="btn ghost" onClick={() => { app.closeModal(); app.go('resources') }}>
+          <Icon name="package" size={14} />{t('preflight.goResources')}
+        </button>
+        <span className="spacer" />
+        <button className="btn soft" onClick={() => { app.closeModal(); app.startLaunch(inst.id, serverOverride, true) }}>
+          {t('preflight.ignoreLaunch')}
+        </button>
+        {disabledDeps.length > 0 && (
+          <button className="btn primary" disabled={enabling} onClick={enableAndLaunch}>
+            <Icon name="play" size={14} />{t('preflight.enableAndLaunch')}
+          </button>
+        )}
+      </>}
+    >
+      <p className="small muted" style={{ marginBottom: 12 }}>
+        {t('preflight.subtitle', { name: inst.name })}
+      </p>
+      {report.missing_deps.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontWeight: 700, fontSize: '0.88rem', marginBottom: 8 }}>
+            {t('preflight.missingTitle', { count: report.missing_deps.length })}
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 220, overflowY: 'auto' }}>
+            {report.missing_deps.map(dep => (
+              <div
+                key={dep.dep_id}
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                  background: 'var(--bg-soft)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="mono" style={{ fontWeight: 700 }}>{dep.dep_id}</span>
+                  <span className={`chip ${dep.disabled_file ? 'accent' : 'outline'}`} style={{ fontSize: '0.72rem' }}>
+                    {dep.disabled_file ? t('preflight.disabledTag') : t('preflight.missingTag')}
+                  </span>
+                </div>
+                <span className="muted small">
+                  {t('preflight.requiredBy', { mods: dep.required_by.join('、') })}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {report.warnings.length > 0 && (
+        <div>
+          <div style={{ fontWeight: 700, fontSize: '0.88rem', marginBottom: 6 }}>
+            {t('preflight.warnTitle')}
+          </div>
+          {report.warnings.map((w, idx) => (
+            <p key={idx} className="small" style={{ color: 'var(--warning)', margin: '4px 0' }}>{w}</p>
+          ))}
+        </div>
+      )}
     </Modal>
   )
 }

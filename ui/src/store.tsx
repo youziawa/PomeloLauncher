@@ -27,6 +27,9 @@ import {
   clearWallpaper as clearDesktopWallpaper,
   pauseDownloadTask, resumeDownloadTask, cancelDownloadTask,
   installZuluJava as installDesktopZuluJava, ZuluPackageInfo,
+  checkAppUpdate, downloadAndApplyUpdate, AppUpdateInfo,
+  updateModpack as updateDesktopModpack, ModpackUpdateInfo,
+  preflightCheckInstance, PreflightReport,
   DesktopInstance, DesktopAccount, VerifyReport,
 } from './desktop'
 import { I18nKey, LocaleSetting, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from './i18n'
@@ -67,6 +70,8 @@ export interface Settings {
   windowHeight: number
   fullscreen: boolean
   autoServer: string
+  updateChannel: 'stable' | 'beta'
+  autoCheckUpdate: boolean
 }
 
 const defaultSettings: Settings = {
@@ -77,6 +82,7 @@ const defaultSettings: Settings = {
   source: 'bmclapi', customMirror: '', concurrency: 8, proxy: 'system', proxyUrl: '',
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', customGameDir: '', defaultGc: 'g1',
   javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
+  updateChannel: 'stable', autoCheckUpdate: true,
 }
 
 export function fromAppConfig(c: AppConfig): Settings {
@@ -120,6 +126,8 @@ export function fromAppConfig(c: AppConfig): Settings {
     windowHeight: c.window_height || 480,
     fullscreen: !!c.fullscreen,
     autoServer: c.auto_server || '',
+    updateChannel: c.update_channel === 'beta' ? 'beta' : 'stable',
+    autoCheckUpdate: c.auto_check_update !== false,
   }
 }
 
@@ -156,6 +164,8 @@ function toAppConfig(s: Settings): AppConfig {
     telemetry: s.telemetry,
     redact: s.redact,
     curseforge_key: s.curseforgeKey,
+    update_channel: s.updateChannel,
+    auto_check_update: s.autoCheckUpdate,
   }
 }
 
@@ -167,6 +177,7 @@ export type ModalState =
   | { type: 'new-instance' }
   | { type: 'crash' }
   | { type: 'export-pack'; inst: Instance }
+  | { type: 'preflight'; inst: Instance; report: PreflightReport; serverOverride?: string }
 
 export interface LaunchProgressState {
   active: boolean
@@ -214,7 +225,7 @@ interface Ctx {
   pickRandomWallpaperFolder: () => Promise<void>
   rerollWallpaper: () => Promise<void>
   clearCustomWallpaper: () => Promise<void>
-  startLaunch: (id?: string, serverOverride?: string) => void
+  startLaunch: (id?: string, serverOverride?: string, skipPreflight?: boolean) => void
   stopLaunch: () => void
   cancelCurrentLaunch: () => void
   dismissLaunchError: () => void
@@ -239,6 +250,13 @@ interface Ctx {
   }
   settingsCatRequest: string | null; clearSettingsCatRequest: () => void
   openGlobalLaunchSettings: () => void
+  openNetworkSettings: () => void
+  appUpdate: AppUpdateInfo | null
+  checkingUpdate: boolean
+  applyingUpdate: boolean
+  checkForUpdate: (silent?: boolean, channelOverride?: 'stable' | 'beta') => Promise<AppUpdateInfo | null>
+  applyAppUpdate: (info: AppUpdateInfo) => Promise<void>
+  updateInstanceModpack: (id: string, info: ModpackUpdateInfo) => void
   pendingResCat: string | null; consumePendingResCat: () => string | null
   openJavaDownload: () => void
   installZulu: (pkg: ZuluPackageInfo, onDone?: () => void) => void
@@ -312,6 +330,7 @@ function mapDesktopInstance(d: DesktopInstance): Instance {
     fullscreen: !!d.fullscreen,
     autoServer: d.auto_server,
     lastAccountId: d.last_account_id,
+    modpack: d.modpack,
   }
 }
 
@@ -355,6 +374,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
   const [settingsCatRequest, setSettingsCatRequest] = useState<string | null>(null)
   const [pendingResCat, setPendingResCat] = useState<string | null>(null)
+  const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [applyingUpdate, setApplyingUpdate] = useState(false)
   const [, setClockTick] = useState(0)
   const dLaunchRef = useRef(dLaunch)
   dLaunchRef.current = dLaunch
@@ -425,8 +447,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     loadConfig()
       .then(cfg => {
         if (!alive) return
-        setSettingsState(fromAppConfig(cfg))
+        const mapped = fromAppConfig(cfg)
+        setSettingsState(mapped)
         setConfigLoaded(true)
+        if (mapped.autoCheckUpdate) {
+          checkAppUpdate(mapped.updateChannel)
+            .then(info => {
+              if (alive && info.has_update) setAppUpdate(info)
+            })
+            .catch(() => {})
+        }
       })
       .catch(() => { if (alive) setConfigLoaded(true) })
     getSystemMemory().then(m => { if (alive) setSysMemory(m) }).catch(() => {})
@@ -705,7 +735,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setDownloads(ts => ts.filter(t => t.id !== id))
   }, [])
 
-  const startLaunch = useCallback((id?: string, serverOverride?: string) => {
+  const startLaunch = useCallback((id?: string, serverOverride?: string, skipPreflight = false) => {
     if (launchProgressRef.current?.active) {
       setPage('home')
       setDetailId(null)
@@ -729,64 +759,81 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setModal({ type: 'add-account' })
       return
     }
-    if (launchDoneTimerRef.current !== null) {
-      window.clearTimeout(launchDoneTimerRef.current)
-      launchDoneTimerRef.current = null
+
+    const proceed = () => {
+      if (launchDoneTimerRef.current !== null) {
+        window.clearTimeout(launchDoneTimerRef.current)
+        launchDoneTimerRef.current = null
+      }
+      setCurrentId(inst.id)
+      setCurrentAccIdState(acc.id)
+      setInstances(list => list.map(i => (i.id === inst.id ? { ...i, lastAccountId: acc.id } : i)))
+      setPage('home')
+      setDetailId(null)
+      setLiveLogs(prev => ({ ...prev, [inst.id]: [] }))
+      setLaunchProgress({
+        active: true,
+        instanceId: inst.id,
+        instanceName: inst.name,
+        step: 1,
+        total: 6,
+        percent: 8,
+        phase: 'preflight',
+        message: translate('launch.initMsg'),
+      })
+      launchDesktopInstance(inst.id, acc.id, inst.memoryMB, settings.preflight, serverOverride, settings.visibility)
+        .then(pid => {
+          setDLaunch({ instanceId: inst.id, pid, startedAt: Date.now() })
+          setLaunchProgress(prev => prev ? {
+            ...prev,
+            active: true,
+            step: 6,
+            total: 6,
+            percent: 100,
+            phase: 'ready',
+            message: translate('launch.waitingWindow'),
+          } : null)
+          launchDoneTimerRef.current = window.setTimeout(() => {
+            setLaunchProgress(prev => (prev?.active && prev.instanceId === inst.id ? null : prev))
+            launchDoneTimerRef.current = null
+          }, 1400)
+          toast(serverOverride ? translate('toast.launchedDirect', { server: serverOverride }) : translate('toast.launched'), 'success')
+        })
+        .catch(e => {
+          const msg = String(e)
+          if (msg.includes('已取消')) {
+            setLaunchProgress(null)
+            toast(translate('launch.cancelledToast'), 'info')
+            return
+          }
+          setLaunchProgress(prev => ({
+            active: false,
+            instanceId: inst.id,
+            instanceName: inst.name,
+            step: prev?.step ?? 1,
+            total: 6,
+            percent: prev?.percent ?? 10,
+            phase: 'error',
+            message: translate('launch.failedTitle'),
+            error: msg,
+          }))
+          toast(translate('toast.launchFailed', { err: msg }), 'danger')
+        })
     }
-    setCurrentId(inst.id)
-    setCurrentAccIdState(acc.id)
-    setInstances(list => list.map(i => (i.id === inst.id ? { ...i, lastAccountId: acc.id } : i)))
-    setPage('home')
-    setDetailId(null)
-    setLiveLogs(prev => ({ ...prev, [inst.id]: [] }))
-    setLaunchProgress({
-      active: true,
-      instanceId: inst.id,
-      instanceName: inst.name,
-      step: 1,
-      total: 6,
-      percent: 8,
-      phase: 'preflight',
-      message: translate('launch.initMsg'),
-    })
-    launchDesktopInstance(inst.id, acc.id, inst.memoryMB, settings.preflight, serverOverride, settings.visibility)
-      .then(pid => {
-        setDLaunch({ instanceId: inst.id, pid, startedAt: Date.now() })
-        setLaunchProgress(prev => prev ? {
-          ...prev,
-          active: true,
-          step: 6,
-          total: 6,
-          percent: 100,
-          phase: 'ready',
-          message: translate('launch.waitingWindow'),
-        } : null)
-        launchDoneTimerRef.current = window.setTimeout(() => {
-          setLaunchProgress(prev => (prev?.active && prev.instanceId === inst.id ? null : prev))
-          launchDoneTimerRef.current = null
-        }, 1400)
-        toast(serverOverride ? translate('toast.launchedDirect', { server: serverOverride }) : translate('toast.launched'), 'success')
-      })
-      .catch(e => {
-        const msg = String(e)
-        if (msg.includes('已取消')) {
-          setLaunchProgress(null)
-          toast(translate('launch.cancelledToast'), 'info')
-          return
-        }
-        setLaunchProgress(prev => ({
-          active: false,
-          instanceId: inst.id,
-          instanceName: inst.name,
-          step: prev?.step ?? 1,
-          total: 6,
-          percent: prev?.percent ?? 10,
-          phase: 'error',
-          message: translate('launch.failedTitle'),
-          error: msg,
-        }))
-        toast(translate('toast.launchFailed', { err: msg }), 'danger')
-      })
+
+    if (settings.preflight && !skipPreflight) {
+      preflightCheckInstance(inst.id)
+        .then(report => {
+          if (!report.ok && (report.missing_deps.length > 0 || report.warnings.length > 0)) {
+            setModal({ type: 'preflight', inst, report, serverOverride })
+          } else {
+            proceed()
+          }
+        })
+        .catch(() => proceed())
+      return
+    }
+    proceed()
   }, [currentId, instances, accounts, currentAccId, toast, settings.preflight, settings.visibility])
   startLaunchRef.current = startLaunch
 
@@ -1238,6 +1285,114 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     settingsCatRequest,
     clearSettingsCatRequest: () => setSettingsCatRequest(null),
     openGlobalLaunchSettings: () => { setSettingsCatRequest('game'); setPage('settings'); setDetailId(null) },
+    openNetworkSettings: () => { setSettingsCatRequest('net'); setPage('settings'); setDetailId(null) },
+    appUpdate,
+    checkingUpdate,
+    applyingUpdate,
+    checkForUpdate: async (silent = false, channelOverride?: 'stable' | 'beta') => {
+      setCheckingUpdate(true)
+      try {
+        const info = await checkAppUpdate(channelOverride ?? settings.updateChannel)
+        setAppUpdate(info)
+        if (!silent) {
+          if (info.has_update) {
+            toast(translate('upd.foundTitle', { ver: info.latest_version }), 'info')
+          } else {
+            toast(translate('upd.upToDate', { ver: info.current_version }), 'success')
+          }
+        }
+        return info
+      } catch (e) {
+        if (!silent) toast(translate('upd.failed', { err: String(e) }), 'danger')
+        return null
+      } finally {
+        setCheckingUpdate(false)
+      }
+    },
+    applyAppUpdate: async (info: AppUpdateInfo) => {
+      if (!info.download_url) {
+        toast(translate('upd.noAsset'), 'warning')
+        return
+      }
+      setApplyingUpdate(true)
+      const taskId = `app-update-${Date.now()}`
+      taskStatusRef.current[taskId] = 'downloading'
+      setPage('downloads')
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: `PomeloLauncher v${info.latest_version}`,
+          kind: 'asset',
+          sizeMB: info.asset_size ? info.asset_size / (1024 * 1024) : 0,
+          progress: 2,
+          speedMBs: 0,
+          status: 'downloading',
+          source: 'GitHub',
+          canControl: true,
+          canRetry: false,
+        },
+        ...ts,
+      ])
+      let off: (() => void) | undefined
+      try {
+        off = await attachTaskProgress(taskId, msg => `PomeloLauncher v${info.latest_version}（${msg}）`)
+        await downloadAndApplyUpdate(info.download_url, info.sha256, taskId)
+      } catch (e) {
+        if (isCancelErr(e, taskId)) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+        } else {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+          toast(translate('upd.applyFailed', { err: String(e) }), 'danger')
+        }
+      } finally {
+        off?.()
+        setApplyingUpdate(false)
+      }
+    },
+    updateInstanceModpack: (id: string, info: ModpackUpdateInfo) => {
+      const inst = instances.find(i => i.id === id)
+      const name = inst?.name ?? id
+      const taskId = `mp-update-${id}-${Date.now()}`
+      taskStatusRef.current[taskId] = 'downloading'
+      setPage('downloads')
+      toast(translate('mp.updateToast', { name, ver: info.latest_version }), 'info')
+      setDownloads(ts => [
+        {
+          id: taskId,
+          name: `${name} → ${info.latest_version}`,
+          kind: 'pack',
+          sizeMB: 0,
+          progress: 2,
+          speedMBs: 0,
+          status: 'downloading',
+          source: info.source === 'curseforge' ? 'CurseForge' : 'Modrinth',
+          instanceName: name,
+          canControl: true,
+          canRetry: false,
+        },
+        ...ts,
+      ])
+      ;(async () => {
+        let off: (() => void) | undefined
+        try {
+          off = await attachTaskProgress(taskId, msg => `${name}（${msg}）`)
+          const res = await updateDesktopModpack(id, info.latest_version_id, info.latest_curse_file_id, taskId)
+          await reloadInstances()
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, status: 'done', speedMBs: 0, name: res.summary } : t))
+          toast(translate('mp.updateDone', { res: res.summary }), 'success')
+        } catch (e) {
+          if (isCancelErr(e, taskId)) {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+            toast(translate('toast.importCancelled'), 'info')
+          } else {
+            setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+            toast(translate('mp.updateFail', { err: String(e) }), 'danger')
+          }
+        } finally {
+          off?.()
+        }
+      })()
+    },
     pendingResCat,
     consumePendingResCat: () => {
       const v = pendingResCat

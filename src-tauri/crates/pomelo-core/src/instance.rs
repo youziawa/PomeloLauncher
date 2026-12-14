@@ -25,6 +25,96 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ModpackMeta {
+    /// "modrinth" | "curseforge"
+    pub source: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub curse_mod_id: Option<i64>,
+    #[serde(default)]
+    pub version_id: Option<String>,
+    #[serde(default)]
+    pub version_number: Option<String>,
+    #[serde(default)]
+    pub curse_file_id: Option<i64>,
+    #[serde(default)]
+    pub pack_name: String,
+    /// 整合包托管的相对路径列表（相对于实例游戏目录），差量更新时仅清理旧包中已移除的托管文件。
+    #[serde(default)]
+    pub managed_files: Vec<String>,
+}
+
+/// 保护用户个人数据路径：整合包差量更新绝不删除存档、截图、日志、游戏选项与服务器列表。
+pub fn is_protected_user_path(rel: &str) -> bool {
+    let norm = rel.replace('\\', "/");
+    let lower = norm.trim_start_matches('/').to_ascii_lowercase();
+    lower.starts_with("saves/")
+        || lower == "saves"
+        || lower.starts_with("screenshots/")
+        || lower == "screenshots"
+        || lower.starts_with("logs/")
+        || lower == "logs"
+        || lower.starts_with("crash-reports/")
+        || lower == "crash-reports"
+        || lower == "options.txt"
+        || lower == "optionsof.txt"
+        || lower == "servers.dat"
+}
+
+/// 计算整合包差量更新中需要移除的旧托管文件（规范化路径，忽略大小写并跳过受保护用户数据）。
+pub fn compute_modpack_removed_files(old_managed: &[String], new_managed: &[String]) -> Vec<String> {
+    let new_set: HashSet<String> = new_managed
+        .iter()
+        .map(|s| s.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase())
+        .collect();
+    let mut removed = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in old_managed {
+        let norm = raw.replace('\\', "/").trim_start_matches('/').to_string();
+        if norm.is_empty() || is_protected_user_path(&norm) {
+            continue;
+        }
+        let key = norm.to_ascii_lowercase();
+        if !new_set.contains(&key) && seen.insert(key) {
+            removed.push(norm);
+        }
+    }
+    removed
+}
+
+/// 安全移除差量更新淘汰的旧托管文件，不越界且不删除受保护目录。
+pub fn remove_managed_files(game_dir: &Path, removed: &[String]) -> usize {
+    let mut count = 0usize;
+    for rel in removed {
+        if is_protected_user_path(rel) {
+            continue;
+        }
+        let Ok(safe) = crate::mrpack::safe_rel(rel) else {
+            continue;
+        };
+        let target = game_dir.join(&safe);
+        if target.is_file() && std::fs::remove_file(&target).is_ok() {
+            count += 1;
+            // 顺带尝试清理空父目录（不删 game_dir 本身）
+            let mut cur = target.parent();
+            while let Some(dir) = cur {
+                if dir == game_dir {
+                    break;
+                }
+                if std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
+                cur = dir.parent();
+            }
+        }
+    }
+    count
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Instance {
     pub id: String,
@@ -82,6 +172,9 @@ pub struct Instance {
     /// 上次启动或为该实例选择的账号 UUID（用于记忆实例的登录方式）
     #[serde(default)]
     pub last_account_id: Option<String>,
+    /// 整合包来源与托管文件清单（用于在线差量更新）
+    #[serde(default)]
+    pub modpack: Option<ModpackMeta>,
 }
 
 pub fn normalize_isolation(raw: &str) -> String {
@@ -712,6 +805,7 @@ impl InstanceStore {
             auto_server: None,
             version_isolated_layout: true,
             last_account_id: None,
+            modpack: None,
         };
         self.save(&inst)?;
         let _ = self.ensure_layout(&inst);
@@ -1506,6 +1600,39 @@ mod tests {
         std::fs::write(base_dir.join("1.21.1.json"), r#"{"id":"1.21.1"}"#).unwrap();
         assert!(store.create("1.21.1", "1.21.1", "fabric", "full").is_err());
         assert!(store.create("1.21.1", "1.21.1", "vanilla", "full").is_ok());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn modpack_delta_removes_only_obsolete_unprotected_files() {
+        let (_store, root) = temp_store("modpack-delta");
+        let game = root.join("game");
+        std::fs::create_dir_all(game.join("mods")).unwrap();
+        std::fs::create_dir_all(game.join("saves/world1")).unwrap();
+        std::fs::write(game.join("mods/old-mod.jar"), b"old").unwrap();
+        std::fs::write(game.join("mods/kept-mod.jar"), b"kept").unwrap();
+        std::fs::write(game.join("mods/user-extra.jar"), b"user").unwrap();
+        std::fs::write(game.join("saves/world1/level.dat"), b"save").unwrap();
+        std::fs::write(game.join("options.txt"), b"opts").unwrap();
+
+        let old_managed = vec![
+            "mods/old-mod.jar".into(),
+            "mods/kept-mod.jar".into(),
+            "saves/world1/level.dat".into(),
+            "options.txt".into(),
+        ];
+        let new_managed = vec!["mods/kept-mod.jar".into(), "mods/new-mod.jar".into()];
+        let removed = compute_modpack_removed_files(&old_managed, &new_managed);
+        assert_eq!(removed, vec!["mods/old-mod.jar".to_string()]);
+
+        let count = remove_managed_files(&game, &removed);
+        assert_eq!(count, 1);
+        assert!(!game.join("mods/old-mod.jar").exists());
+        assert!(game.join("mods/kept-mod.jar").is_file());
+        assert!(game.join("mods/user-extra.jar").is_file());
+        assert!(game.join("saves/world1/level.dat").is_file());
+        assert!(game.join("options.txt").is_file());
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -10,6 +10,7 @@ import {
   renameGameFolder, openGameFolder, rescanGameFolder, listLoaderVersions, migrateInstance,
   pickInstanceIcon, clearInstanceIcon, createDesktopShortcut,
   detectOfficialFolder, listJava, pickAndInstallMods, checkModUpdates, updateInstanceMod,
+  checkModpackUpdate, ModpackUpdateInfo,
   setResourcepacks, setActiveShader, readScreenshot, deleteScreenshot,
   InstanceContent, DesktopModFile, DesktopResourcePack, GameFolderInfo, JavaInfo, LoaderBuild, ModUpdateInfo, VerifyReport,
 } from '../desktop'
@@ -1059,6 +1060,19 @@ function InstSettings({ id }: { id: string }) {
   const [targetFolderId, setTargetFolderId] = useState('')
   const [moveFiles, setMoveFiles] = useState(false)
   const [migrating, setMigrating] = useState(false)
+  const [mpChecking, setMpChecking] = useState(false)
+  const [mpUpdate, setMpUpdate] = useState<ModpackUpdateInfo | null>(null)
+
+  const checkPackUpdate = () => {
+    setMpChecking(true)
+    checkModpackUpdate(id)
+      .then(res => {
+        setMpUpdate(res)
+        if (!res.has_update) app.toast(t('mp.upToDate'), 'success')
+      })
+      .catch(e => app.toast(String(e), 'danger'))
+      .finally(() => setMpChecking(false))
+  }
 
   useEffect(() => {
     setNameInput(inst.name)
@@ -1191,6 +1205,43 @@ function InstSettings({ id }: { id: string }) {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {inst.modpack && (
+        <div className="card pad" style={{ maxWidth: 680 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Icon name="layers" size={16} />{t('mp.title')}
+              </div>
+              <div className="muted small" style={{ marginTop: 2 }}>
+                {t('mp.source', {
+                  source: inst.modpack.source === 'curseforge' ? 'CurseForge' : 'Modrinth',
+                  ver: inst.modpack.version_number || inst.modpack.version_id || String(inst.modpack.curse_file_id ?? ''),
+                })}
+              </div>
+            </div>
+            <button className="btn soft sm" disabled={mpChecking} onClick={checkPackUpdate}>
+              <Icon name="refresh" size={13} />{mpChecking ? t('mp.checking') : t('mp.checkBtn')}
+            </button>
+          </div>
+          {mpUpdate && (
+            <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              {mpUpdate.has_update ? (
+                <>
+                  <span className="small" style={{ fontWeight: 600, color: 'var(--primary)' }}>
+                    {t('mp.found', { ver: mpUpdate.latest_version, date: mpUpdate.published_at || '-' })}
+                  </span>
+                  <span className="spacer" />
+                  <button className="btn primary sm" onClick={() => app.updateInstanceModpack(id, mpUpdate)}>
+                    <Icon name="download" size={13} />{t('mp.updateBtn')}
+                  </button>
+                </>
+              ) : (
+                <span className="small muted">{t('mp.upToDate')}</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       <div className="card pad settings-form" style={{ maxWidth: 680 }}>
         <div className="field">
           <label>{t('iset.nameAndTag')}</label>

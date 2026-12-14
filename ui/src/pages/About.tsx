@@ -1,7 +1,7 @@
 /* 关于：独立一级页面（参考 HMCL 结构，含品牌作者、鸣谢、版权与开源依赖） */
 import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
-import { Icon, Logo } from '../ui'
+import { Icon, Logo, Select, Toggle } from '../ui'
 import { getSystemInfo, openExternalUrl, SystemInfo } from '../desktop'
 
 interface CreditItem {
@@ -113,6 +113,83 @@ export default function About() {
             <Icon name="alert" size={14} />{t('about.btnIssue')}
           </button>
         </div>
+      </section>
+
+      {/* 软件更新 */}
+      <section className="card about-section">
+        <div className="about-section-head">
+          <h3><Icon name="refresh" size={16} />{t('upd.title')}</h3>
+          <span className="muted small num">{versionText}</span>
+        </div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="small muted">{t('upd.channel')}</span>
+            <Select
+              ariaLabel={t('upd.channel')}
+              width={175}
+              value={app.settings.updateChannel}
+              onChange={v => app.setSettings({ updateChannel: v === 'beta' ? 'beta' : 'stable' })}
+              options={[
+                { value: 'stable', label: t('upd.channelStable') },
+                { value: 'beta', label: t('upd.channelBeta') },
+              ]}
+            />
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+            <Toggle
+              checked={app.settings.autoCheckUpdate}
+              onChange={v => app.setSettings({ autoCheckUpdate: v })}
+              label={t('upd.autoCheck')}
+            />
+            <span className="small">{t('upd.autoCheck')}</span>
+          </label>
+          <span className="spacer" />
+          <button
+            className="btn soft sm"
+            disabled={app.checkingUpdate}
+            onClick={() => void app.checkForUpdate(false)}
+          >
+            <Icon name="refresh" size={14} />{app.checkingUpdate ? t('upd.checking') : t('upd.checkBtn')}
+          </button>
+        </div>
+        {app.appUpdate && (
+          app.appUpdate.has_update ? (
+            <div style={{ padding: 12, borderRadius: 12, border: '1px solid var(--primary)', background: 'var(--bg-soft)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+                <b>{t('upd.foundTitle', { ver: app.appUpdate.latest_version })}</b>
+                {app.appUpdate.prerelease && <span className="chip accent">{t('upd.prerelease')}</span>}
+                {app.appUpdate.published_at && (
+                  <span className="muted small num">{app.appUpdate.published_at.slice(0, 10)}</span>
+                )}
+              </div>
+              {app.appUpdate.notes && (
+                <pre className="small muted" style={{ whiteSpace: 'pre-wrap', margin: '6px 0 10px', maxHeight: 160, overflowY: 'auto', fontFamily: 'inherit' }}>
+                  {app.appUpdate.notes}
+                </pre>
+              )}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {app.appUpdate.download_url ? (
+                  <button
+                    className="btn primary sm"
+                    disabled={app.applyingUpdate}
+                    onClick={() => app.appUpdate && void app.applyAppUpdate(app.appUpdate)}
+                  >
+                    <Icon name="download" size={14} />{app.applyingUpdate ? t('upd.updating') : t('upd.downloadInstall')}
+                  </button>
+                ) : (
+                  <span className="small muted">{t('upd.noAsset')}</span>
+                )}
+                <button className="btn ghost sm" onClick={() => app.appUpdate && openUrl(app.appUpdate.html_url)}>
+                  <Icon name="external" size={14} />{t('upd.openRelease')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="small muted" style={{ margin: 0 }}>
+              {t('upd.upToDate', { ver: app.appUpdate.current_version })}
+            </p>
+          )
+        )}
       </section>
 
       {/* 鸣谢 */}

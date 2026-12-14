@@ -39,6 +39,8 @@ export interface AppConfig {
   telemetry: boolean
   redact: boolean
   curseforge_key: string
+  update_channel?: 'stable' | 'beta'
+  auto_check_update?: boolean
 }
 
 export interface SystemMemoryStats {
@@ -87,6 +89,7 @@ export interface DesktopInstance {
   fullscreen?: boolean
   auto_server?: string
   last_account_id?: string
+  modpack?: import('./types').ModpackMeta
   mods_count?: number
   has_custom_icon?: boolean
 }
@@ -554,3 +557,102 @@ export async function windowStartDragging() {
   await getCurrentWindow().startDragging()
 }
 export const openExternalUrl = (url: string) => invoke<void>('open_external_url', { url })
+
+/* 自动更新 */
+export interface AppUpdateInfo {
+  current_version: string
+  latest_version: string
+  has_update: boolean
+  prerelease: boolean
+  published_at: string
+  notes: string
+  html_url: string
+  asset_name?: string
+  download_url?: string
+  asset_size?: number
+  sha256?: string
+}
+export const checkAppUpdate = (channel?: 'stable' | 'beta') =>
+  invoke<AppUpdateInfo>('check_app_update', { channel })
+export const downloadAndApplyUpdate = (downloadUrl: string, expectedSha256?: string, taskId?: string) =>
+  invoke<void>('download_and_apply_update', { downloadUrl, expectedSha256, taskId })
+
+/* 整合包差量更新 */
+export interface ModpackUpdateInfo {
+  has_update: boolean
+  source: 'modrinth' | 'curseforge' | string
+  pack_name: string
+  current_version: string
+  latest_version: string
+  latest_version_id?: string
+  latest_curse_file_id?: number
+  published_at: string
+  mc_versions: string[]
+}
+export interface ModpackUpdateResult {
+  instance_id: string
+  removed_count: number
+  updated_count: number
+  new_version: string
+  summary: string
+}
+export const checkModpackUpdate = (id: string) =>
+  invoke<ModpackUpdateInfo>('check_modpack_update', { id })
+export const updateModpack = (id: string, targetVersionId?: string, targetCurseFileId?: number, taskId?: string) =>
+  invoke<ModpackUpdateResult>('update_modpack', { id, targetVersionId, targetCurseFileId, taskId })
+
+/* 正版皮肤上传 / 重置与披风管理 */
+export interface MsCapeInfo {
+  id: string
+  alias: string
+  active: boolean
+  url: string
+  data_url?: string
+}
+export interface MsProfileAssets {
+  uuid: string
+  name: string
+  skin_variant: 'classic' | 'slim'
+  skin_data_url?: string
+  capes: MsCapeInfo[]
+}
+export const getMsProfileAssets = (uuid: string) =>
+  invoke<MsProfileAssets>('get_ms_profile_assets', { uuid })
+export const uploadMsSkin = (uuid: string, variant: 'classic' | 'slim') =>
+  invoke<MsProfileAssets>('upload_ms_skin', { uuid, variant })
+export const resetMsSkin = (uuid: string) =>
+  invoke<MsProfileAssets>('reset_ms_skin', { uuid })
+export const setMsCape = (uuid: string, capeId?: string) =>
+  invoke<MsProfileAssets>('set_ms_cape', { uuid, capeId: capeId || null })
+
+/* 微软登录网络自诊断 */
+export interface MsaProbeItem {
+  name: string
+  host: string
+  ok: boolean
+  latency_ms?: number
+  status?: number
+  error?: string
+}
+export interface MsaNetworkDiagnosis {
+  ok: boolean
+  summary: string
+  suggestion: string
+  probes: MsaProbeItem[]
+}
+export const diagnoseMsaNetwork = () =>
+  invoke<MsaNetworkDiagnosis>('diagnose_msa_network')
+
+/* 启动前前置模组检测 */
+export interface MissingModDep {
+  dep_id: string
+  required_by: string[]
+  disabled_file?: string
+}
+export interface PreflightReport {
+  ok: boolean
+  missing_deps: MissingModDep[]
+  warnings: string[]
+}
+export const preflightCheckInstance = (id: string) =>
+  invoke<PreflightReport>('preflight_check_instance', { id })

@@ -9,7 +9,7 @@ import Downloads from './pages/Downloads'
 import Accounts, { AddAccountModal } from './pages/Accounts'
 import Settings from './pages/Settings'
 import About from './pages/About'
-import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal } from './overlays'
+import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal, PreflightModal } from './overlays'
 import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './desktop'
 import builtinWallpaper from './assets/pomelo-garden.jpg'
 
@@ -157,6 +157,9 @@ function Shell() {
                 {n.key === 'downloads' && activeDl > 0 && (
                   <span style={{ position: 'absolute', top: 6, right: 10, width: 8, height: 8, borderRadius: '50%', background: 'var(--accent)' }} title={app.t('nav.activeDownloads', { count: activeDl })} />
                 )}
+                {n.key === 'about' && app.appUpdate?.has_update && (
+                  <span style={{ position: 'absolute', top: 6, right: 10, width: 8, height: 8, borderRadius: '50%', background: 'var(--primary)' }} title={app.t('upd.navBadge')} />
+                )}
               </button>
             ))}
             <span className="spacer" />
@@ -202,6 +205,9 @@ function Shell() {
       {app.modal?.type === 'install' && <InstallModal res={app.modal.res} />}
       {app.modal?.type === 'crash' && <CrashModal />}
       {app.modal?.type === 'export-pack' && <ExportPackModal inst={app.modal.inst} />}
+      {app.modal?.type === 'preflight' && (
+        <PreflightModal inst={app.modal.inst} report={app.modal.report} serverOverride={app.modal.serverOverride} />
+      )}
       {dragHot && (
         <div className="ygg-drop-overlay" aria-hidden>
           <div className="ygg-drop-box">{app.t('shell.yggDropHint')}</div>

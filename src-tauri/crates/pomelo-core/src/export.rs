@@ -180,6 +180,7 @@ mod tests {
             auto_memory: None,
             version_isolated_layout: true,
             last_account_id: None,
+            modpack: None,
         };
         let out_zip = root.join("out.mrpack");
         let n = export_mrpack(&inst, &game, &out_zip, &["mods"]).unwrap();

@@ -227,11 +227,16 @@ pub fn parse_multi(json: &str) -> Result<MultiPack> {
     Ok(MultiPack { name: String::new(), minecraft, loader, loader_version })
 }
 
-/// 把指定前缀下的文件解进游戏目录。
+/// 把指定前缀下的文件解进游戏目录，返回提取文件数。
 pub fn extract_prefixes(pack: &Path, game_dir: &Path, prefixes: &[&str]) -> Result<usize> {
+    Ok(extract_prefixes_tracked(pack, game_dir, prefixes)?.len())
+}
+
+/// 把指定前缀下的文件解进游戏目录，并返回全部相对路径列表。
+pub fn extract_prefixes_tracked(pack: &Path, game_dir: &Path, prefixes: &[&str]) -> Result<Vec<String>> {
     let file = File::open(pack)?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| PomeloError::Verify(e.to_string()))?;
-    let mut count = 0;
+    let mut extracted = Vec::new();
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(|e| PomeloError::Verify(e.to_string()))?;
         let name = entry.name().replace('\\', "/");
@@ -252,9 +257,9 @@ pub fn extract_prefixes(pack: &Path, game_dir: &Path, prefixes: &[&str]) -> Resu
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf)?;
         out.write_all(&buf)?;
-        count += 1;
+        extracted.push(rel.trim_start_matches('/').to_string());
     }
-    Ok(count)
+    Ok(extracted)
 }
 
 #[cfg(test)]

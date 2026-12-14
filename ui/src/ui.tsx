@@ -225,6 +225,24 @@ export function Skin3D({ skin = 'steve', name, texture, slim, width = 92, height
 }
 
 const yggSkinCache = new Map<string, { dataUrl: string; slim: boolean }>()
+const skinListeners = new Set<() => void>()
+
+export function invalidateAccountSkin(uuid?: string, replacement?: { dataUrl: string; slim: boolean }) {
+  if (uuid) {
+    const msKey = `ms|${uuid}`
+    if (replacement) {
+      yggSkinCache.set(msKey, replacement)
+    } else {
+      yggSkinCache.delete(msKey)
+    }
+    for (const k of Array.from(yggSkinCache.keys())) {
+      if (k.endsWith(`|${uuid}`) && k !== msKey) yggSkinCache.delete(k)
+    }
+  } else {
+    yggSkinCache.clear()
+  }
+  skinListeners.forEach(fn => fn())
+}
 
 export function useAccountSkin(account?: Account) {
   const api = account?.kind === 'authlib' ? account.yggdrasil : undefined
@@ -232,7 +250,13 @@ export function useAccountSkin(account?: Account) {
   const key = account?.kind === 'microsoft' && uuid
     ? `ms|${uuid}`
     : api && uuid ? `ygg|${api}|${uuid}` : ''
+  const [rev, setRev] = useState(0)
   const [skin, setSkin] = useState<{ dataUrl: string; slim: boolean } | null>(key ? yggSkinCache.get(key) ?? null : null)
+  useEffect(() => {
+    const bump = () => setRev(v => v + 1)
+    skinListeners.add(bump)
+    return () => { skinListeners.delete(bump) }
+  }, [])
   useEffect(() => {
     if (!key || !uuid) { setSkin(null); return }
     const cached = yggSkinCache.get(key)
@@ -249,7 +273,7 @@ export function useAccountSkin(account?: Account) {
       })
       .catch(() => { if (on) setSkin(null) })
     return () => { on = false }
-  }, [account?.kind, api, key, uuid])
+  }, [account?.kind, api, key, uuid, rev])
   return skin
 }
 

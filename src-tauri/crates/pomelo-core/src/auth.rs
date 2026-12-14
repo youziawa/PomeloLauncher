@@ -594,6 +594,297 @@ fn write_page(stream: &mut std::net::TcpStream, ok: bool) -> std::io::Result<()>
     stream.write_all(resp.as_bytes())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McProfileSkin {
+    pub id: String,
+    pub state: String,
+    pub url: String,
+    pub variant: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McProfileCape {
+    pub id: String,
+    pub state: String,
+    pub url: String,
+    #[serde(default)]
+    pub alias: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McFullProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub skins: Vec<McProfileSkin>,
+    #[serde(default)]
+    pub capes: Vec<McProfileCape>,
+}
+
+/// 校验 Mojang 正版皮肤 PNG：必须为合法 PNG，尺寸为 64×64 或 64×32，且不超过 24 KiB。
+pub fn validate_skin_png(png_bytes: &[u8]) -> Result<(u32, u32)> {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if png_bytes.len() < 24 || &png_bytes[..8] != PNG_SIG || &png_bytes[12..16] != b"IHDR" {
+        return Err(PomeloError::Verify("所选文件不是有效的 PNG 图片".into()));
+    }
+    if png_bytes.len() > 24 * 1024 {
+        return Err(PomeloError::Verify("正版皮肤 PNG 文件不能超过 24 KB".into()));
+    }
+    let width = u32::from_be_bytes([png_bytes[16], png_bytes[17], png_bytes[18], png_bytes[19]]);
+    let height = u32::from_be_bytes([png_bytes[20], png_bytes[21], png_bytes[22], png_bytes[23]]);
+    if width != 64 || (height != 64 && height != 32) {
+        return Err(PomeloError::Verify(format!(
+            "正版皮肤尺寸必须为 64×64 或 64×32，当前图片为 {width}×{height}"
+        )));
+    }
+    Ok((width, height))
+}
+
+fn build_skin_multipart_body(boundary: &str, variant: &str, png_bytes: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(png_bytes.len() + 256);
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"variant\"\r\n\r\n{variant}\r\n\
+             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(png_bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    body
+}
+
+/// 获取完整 Minecraft 正版档案（含当前皮肤列表与所有可用披风）。
+pub async fn fetch_full_profile(mc_access_token: &str) -> Result<McFullProfile> {
+    let client = http()?;
+    let resp = client
+        .get("https://api.minecraftservices.com/minecraft/profile")
+        .bearer_auth(mc_access_token)
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(PomeloError::Auth("正版登录令牌已过期，请刷新账户或重新登录".into()));
+    }
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(PomeloError::Auth(format!("获取正版档案失败 ({code})：{body}")));
+    }
+    Ok(resp.json().await?)
+}
+
+/// 上传并更换正版皮肤（`variant`: `"classic"` | `"slim"`）。
+pub async fn upload_mc_skin(
+    mc_access_token: &str,
+    variant: &str,
+    png_bytes: &[u8],
+) -> Result<McFullProfile> {
+    validate_skin_png(png_bytes)?;
+    let norm_variant = if variant.eq_ignore_ascii_case("slim") {
+        "slim"
+    } else {
+        "classic"
+    };
+    let boundary = format!("----PomeloSkinBoundary{}", random_token(12));
+    let body = build_skin_multipart_body(&boundary, norm_variant, png_bytes);
+    let client = http()?;
+    let resp = client
+        .post("https://api.minecraftservices.com/minecraft/profile/skins")
+        .bearer_auth(mc_access_token)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(PomeloError::Auth("正版登录令牌已过期，请先刷新账户后重试".into()));
+    }
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(PomeloError::Auth(format!("上传正版皮肤失败 ({code})：{txt}")));
+    }
+    Ok(resp.json().await?)
+}
+
+/// 重置正版皮肤为默认皮肤。
+pub async fn reset_mc_skin(mc_access_token: &str) -> Result<()> {
+    let client = http()?;
+    let resp = client
+        .delete("https://api.minecraftservices.com/minecraft/profile/skins/active")
+        .bearer_auth(mc_access_token)
+        .send()
+        .await?;
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(PomeloError::Auth("正版登录令牌已过期，请先刷新账户后重试".into()));
+    }
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(PomeloError::Auth(format!("重置正版皮肤失败 ({code})：{txt}")));
+    }
+    Ok(())
+}
+
+/// 切换或隐藏正版官方披风（`cape_id = None` 表示隐藏当前披风）。
+pub async fn set_mc_cape(mc_access_token: &str, cape_id: Option<&str>) -> Result<()> {
+    let client = http()?;
+    let resp = match cape_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            client
+                .put("https://api.minecraftservices.com/minecraft/profile/capes/active")
+                .bearer_auth(mc_access_token)
+                .json(&serde_json::json!({ "capeId": id }))
+                .send()
+                .await?
+        }
+        None => {
+            client
+                .delete("https://api.minecraftservices.com/minecraft/profile/capes/active")
+                .bearer_auth(mc_access_token)
+                .send()
+                .await?
+        }
+    };
+    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(PomeloError::Auth("正版登录令牌已过期，请先刷新账户后重试".into()));
+    }
+    if !resp.status().is_success() {
+        let code = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        return Err(PomeloError::Auth(format!("设置正版披风失败 ({code})：{txt}")));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsaProbeItem {
+    pub name: String,
+    pub host: String,
+    pub ok: bool,
+    pub latency_ms: Option<u64>,
+    pub status: Option<u16>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MsaNetworkDiagnosis {
+    pub ok: bool,
+    pub summary: String,
+    pub suggestion: String,
+    pub probes: Vec<MsaProbeItem>,
+}
+
+/// 探测微软正版登录链路的 4 个关键服务端点连通性与延迟。
+pub async fn diagnose_msa_network() -> MsaNetworkDiagnosis {
+    let endpoints = [
+        ("Microsoft Live", "login.live.com", "https://login.live.com/oauth20_desktop.srf"),
+        ("Microsoft OAuth", "login.microsoftonline.com", "https://login.microsoftonline.com/consumers/v2.0/.well-known/openid-configuration"),
+        ("Xbox Live", "user.auth.xboxlive.com", "https://user.auth.xboxlive.com/user/authenticate"),
+        ("Minecraft Services", "api.minecraftservices.com", "https://api.minecraftservices.com/minecraft/profile"),
+    ];
+    let client = crate::http_client(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .user_agent("PomeloLauncher/0.1"),
+    )
+    .build()
+    .ok();
+    let mut probes = Vec::with_capacity(endpoints.len());
+    for (name, host, url) in endpoints {
+        let Some(ref cli) = client else {
+            probes.push(MsaProbeItem {
+                name: name.into(),
+                host: host.into(),
+                ok: false,
+                latency_ms: None,
+                status: None,
+                error: Some("无法初始化网络客户端（请检查代理 URL 格式）".into()),
+            });
+            continue;
+        };
+        let started = std::time::Instant::now();
+        match cli.head(url).send().await {
+            Ok(resp) => {
+                // 只要服务端成功响应（含 401/405），说明 TLS 与网络链路通畅
+                probes.push(MsaProbeItem {
+                    name: name.into(),
+                    host: host.into(),
+                    ok: true,
+                    latency_ms: Some(started.elapsed().as_millis() as u64),
+                    status: Some(resp.status().as_u16()),
+                    error: None,
+                });
+            }
+            Err(e) => {
+                probes.push(MsaProbeItem {
+                    name: name.into(),
+                    host: host.into(),
+                    ok: false,
+                    latency_ms: None,
+                    status: None,
+                    error: Some(e.to_string()),
+                });
+            }
+        }
+    }
+
+    let ok_count = probes.iter().filter(|p| p.ok).count();
+    let all_ok = ok_count == probes.len();
+    let (summary, suggestion) = if all_ok {
+        (
+            "所有微软与 Minecraft 正版认证服务均可正常访问。".into(),
+            "若登录仍失败，请检查账号是否已购买 Minecraft Java 版、是否已在 xbox.com 创建玩家代号，或尝试重新点击登录。".into(),
+        )
+    } else if ok_count == 0 {
+        (
+            "无法连接到任何微软正版认证服务器。".into(),
+            "请检查本机网络连接，或前往「设置 → 网络与下载」切换为「系统代理」或配置 HTTP/SOCKS5 代理后重试。".into(),
+        )
+    } else {
+        let failed: Vec<&str> = probes.iter().filter(|p| !p.ok).map(|p| p.host.as_str()).collect();
+        (
+            format!("部分认证节点不可达：{}", failed.join("、")),
+            "当前网络访问微软或 Xbox 节点不稳定，建议在「设置 → 网络与下载」中启用代理或更换 DNS 后重试。".into(),
+        )
+    };
+
+    MsaNetworkDiagnosis {
+        ok: all_ok,
+        summary,
+        suggestion,
+        probes,
+    }
+}
+
+/// 分类正版登录错误，便于前端展示精准的排查指引。
+pub fn classify_auth_error(err: &str) -> &'static str {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("取消") || lower.contains("cancel") {
+        "cancelled"
+    } else if lower.contains("尚未购买") || lower.contains("not_found") || lower.contains("404") {
+        "not_owned"
+    } else if lower.contains("xbox") || lower.contains("xsts") || lower.contains("未成年") || lower.contains("成人验证") {
+        "xbox_profile"
+    } else if lower.contains("过期") || lower.contains("unauthorized") || lower.contains("401") {
+        "token_expired"
+    } else if lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("dns")
+        || lower.contains("connect")
+        || lower.contains("network")
+        || lower.contains("proxy")
+        || lower.contains("tls")
+        || lower.contains("reset")
+    {
+        "network"
+    } else {
+        "unknown"
+    }
+}
+
 use std::io::Read;
 
 #[cfg(test)]
@@ -625,6 +916,37 @@ mod tests {
         assert_eq!(q.get("code").map(String::as_str), Some("abc/1"));
         assert_eq!(q.get("state").map(String::as_str), Some("s1"));
         assert_eq!(q.get("error_description").map(String::as_str), Some("a b"));
+    }
+
+    #[test]
+    fn validates_skin_png_and_builds_multipart_and_classifies_errors() {
+        // 合法 64x64 PNG 头
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&64u32.to_be_bytes());
+        png.extend_from_slice(&64u32.to_be_bytes());
+        assert_eq!(validate_skin_png(&png).unwrap(), (64, 64));
+
+        // 尺寸不对（128x128）拒绝
+        let mut bad_dim = png.clone();
+        bad_dim[16..20].copy_from_slice(&128u32.to_be_bytes());
+        assert!(validate_skin_png(&bad_dim).is_err());
+
+        // 非 PNG 拒绝
+        assert!(validate_skin_png(b"not-a-png").is_err());
+
+        // multipart 结构检查
+        let body = build_skin_multipart_body("BOUND", "slim", &png);
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("name=\"variant\"\r\n\r\nslim\r\n"));
+        assert!(text.contains("filename=\"skin.png\""));
+
+        // 错误分类检查
+        assert_eq!(classify_auth_error("该微软账户尚未购买 Minecraft Java 版"), "not_owned");
+        assert_eq!(classify_auth_error("Xbox XSTS 授权失败"), "xbox_profile");
+        assert_eq!(classify_auth_error("error sending request: connection timed out"), "network");
     }
 }
 

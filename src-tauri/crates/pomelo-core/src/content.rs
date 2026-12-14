@@ -183,10 +183,19 @@ pub fn list_mods(game_dir: &Path) -> Vec<ModFile> {
 pub struct JarModMeta {
     pub mod_id: Option<String>,
     pub provides: Vec<String>,
+    pub depends: Vec<String>,
     pub display_name: Option<String>,
     pub version: Option<String>,
     pub description: Option<String>,
     pub loaders: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct MissingModDep {
+    pub dep_id: String,
+    pub required_by: Vec<String>,
+    /// 若该前置模组已安装在 `mods/` 但处于 `.disabled` 禁用状态，记录其文件名以便一键启用
+    pub disabled_file: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +371,32 @@ fn parse_mods_toml(text: &str, default_loader: &str, out: &mut JarModMeta) {
                 }
             }
         }
+        if let Some(deps_table) = val.get("dependencies").and_then(|v| v.as_table()) {
+            for (_owner, entries) in deps_table {
+                if let Some(arr) = entries.as_array() {
+                    for dep in arr {
+                        let mandatory = dep
+                            .get("mandatory")
+                            .and_then(|v| v.as_bool())
+                            .or_else(|| {
+                                dep.get("type")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.eq_ignore_ascii_case("required"))
+                            })
+                            .unwrap_or(false);
+                        let side = dep.get("side").and_then(|v| v.as_str()).unwrap_or("BOTH");
+                        if !mandatory || side.eq_ignore_ascii_case("SERVER") {
+                            continue;
+                        }
+                        if let Some(dep_id) = clean_opt(dep.get("modId").and_then(|v| v.as_str())) {
+                            if !out.depends.contains(&dep_id) {
+                                out.depends.push(dep_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     if !out.loaders.iter().any(|l| l == default_loader) {
         out.loaders.push(default_loader.into());
@@ -399,6 +434,15 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
                     }
                 }
             }
+            if let Some(deps) = v.get("depends").and_then(|x| x.as_object()) {
+                for (dep_id, _) in deps {
+                    if let Some(clean) = clean_opt(Some(dep_id.as_str())) {
+                        if !out.depends.contains(&clean) {
+                            out.depends.push(clean);
+                        }
+                    }
+                }
+            }
         }
         out.loaders.push("fabric".into());
     }
@@ -420,6 +464,20 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
                     if let Some(clean) = clean_opt(id) {
                         if !out.provides.contains(&clean) {
                             out.provides.push(clean);
+                        }
+                    }
+                }
+            }
+            if let Some(arr) = ql.and_then(|q| q.get("depends")).and_then(|x| x.as_array()) {
+                for d in arr {
+                    let optional = d.get("optional").and_then(|x| x.as_bool()).unwrap_or(false);
+                    if optional {
+                        continue;
+                    }
+                    let id = d.as_str().or_else(|| d.get("id").and_then(|x| x.as_str()));
+                    if let Some(clean) = clean_opt(id) {
+                        if !out.depends.contains(&clean) {
+                            out.depends.push(clean);
                         }
                     }
                 }
@@ -455,7 +513,184 @@ pub fn inspect_mod_jar(path: &Path) -> JarModMeta {
     if out.version.is_none() {
         out.version = manifest_impl_version(&mut archive);
     }
+    // 收集 Jar-in-Jar（META-INF/jars/*.jar）内嵌子模组提供的 mod_id，避免误报缺失前置
+    collect_nested_jar_provides(&mut archive, &mut out.provides);
     out
+}
+
+fn collect_nested_jar_provides(archive: &mut zip::ZipArchive<fs::File>, provides: &mut Vec<String>) {
+    let nested_names: Vec<String> = (0..archive.len())
+        .filter_map(|i| {
+            let name = archive.by_index(i).ok()?.name().to_string();
+            let norm = name.replace('\\', "/");
+            if norm.starts_with("META-INF/jars/") && norm.ends_with(".jar") {
+                Some(name)
+            } else {
+                None
+            }
+        })
+        .collect();
+    for name in nested_names {
+        let Ok(mut entry) = archive.by_name(&name) else {
+            continue;
+        };
+        if entry.size() > 8 * 1024 * 1024 {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_err() {
+            continue;
+        }
+        let Ok(mut inner) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+            continue;
+        };
+        if let Ok(mut f) = inner.by_name("fabric.mod.json") {
+            let mut s = String::new();
+            if f.read_to_string(&mut s).is_ok() {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&s) {
+                    if let Some(id) = clean_opt(v.get("id").and_then(|x| x.as_str())) {
+                        if !provides.contains(&id) {
+                            provides.push(id);
+                        }
+                    }
+                    if let Some(arr) = v.get("provides").and_then(|x| x.as_array()) {
+                        for p in arr {
+                            if let Some(id) = clean_opt(p.as_str()) {
+                                if !provides.contains(&id) {
+                                    provides.push(id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for toml_path in ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"] {
+            if let Ok(mut f) = inner.by_name(toml_path) {
+                let mut s = String::new();
+                if f.read_to_string(&mut s).is_ok() {
+                    if let Ok(val) = toml::from_str::<toml::Value>(&s) {
+                        if let Some(arr) = val.get("mods").and_then(|v| v.as_array()) {
+                            for item in arr {
+                                if let Some(id) = clean_opt(item.get("modId").and_then(|v| v.as_str())) {
+                                    if !provides.contains(&id) {
+                                        provides.push(id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn is_builtin_mod_dep(dep_id: &str) -> bool {
+    let norm = dep_id.trim().to_ascii_lowercase();
+    matches!(
+        norm.as_str(),
+        "minecraft"
+            | "java"
+            | "forge"
+            | "neoforge"
+            | "fml"
+            | "fabricloader"
+            | "fabric-loader"
+            | "quilt_loader"
+            | "quilt-loader"
+            | "mixinextras"
+            | "com_llamalad7_mixinextras"
+            | "org_jetbrains_annotations"
+    )
+}
+
+/// 启动前检测实例 `mods/` 中所有已启用模组的必需前置依赖，返回缺失列表（标注已禁用可恢复的文件名）。
+pub fn check_missing_mod_deps(game_dir: &Path) -> Vec<MissingModDep> {
+    let dir = game_dir.join("mods");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut enabled_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut disabled_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut requirements: Vec<(String, Vec<String>)> = Vec::new();
+
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let enabled = name.ends_with(".jar");
+        let disabled = name.ends_with(".jar.disabled");
+        if !enabled && !disabled {
+            continue;
+        }
+        let meta = inspect_mod_jar(&path);
+        let mut tokens = Vec::new();
+        if let Some(ref mid) = meta.mod_id {
+            tokens.push(mid.to_ascii_lowercase());
+            tokens.push(norm_mod_token(mid));
+        }
+        for p in &meta.provides {
+            tokens.push(p.to_ascii_lowercase());
+            tokens.push(norm_mod_token(p));
+        }
+        if enabled {
+            for t in tokens {
+                if !t.is_empty() {
+                    enabled_ids.insert(t);
+                }
+            }
+            if !meta.depends.is_empty() {
+                let owner = meta
+                    .display_name
+                    .clone()
+                    .or(meta.mod_id.clone())
+                    .unwrap_or(name);
+                requirements.push((owner, meta.depends));
+            }
+        } else {
+            for t in tokens {
+                if !t.is_empty() {
+                    disabled_map.entry(t).or_insert_with(|| name.clone());
+                }
+            }
+        }
+    }
+
+    let mut missing_by_key: std::collections::BTreeMap<String, MissingModDep> = std::collections::BTreeMap::new();
+    for (owner, deps) in requirements {
+        for dep in deps {
+            if is_builtin_mod_dep(&dep) {
+                continue;
+            }
+            let lower = dep.to_ascii_lowercase();
+            let norm = norm_mod_token(&dep);
+            if enabled_ids.contains(&lower) || enabled_ids.contains(&norm) {
+                continue;
+            }
+            if (lower == "fabric" || lower.starts_with("fabric-"))
+                && (enabled_ids.contains("fabric-api") || enabled_ids.contains("fabricapi"))
+            {
+                continue;
+            }
+            let disabled_file = disabled_map
+                .get(&lower)
+                .or_else(|| disabled_map.get(&norm))
+                .cloned();
+            let entry = missing_by_key.entry(lower).or_insert_with(|| MissingModDep {
+                dep_id: dep.clone(),
+                required_by: Vec::new(),
+                disabled_file,
+            });
+            if !entry.required_by.contains(&owner) {
+                entry.required_by.push(owner.clone());
+            }
+        }
+    }
+
+    missing_by_key.into_values().collect()
 }
 
 pub fn set_mod_enabled(game_dir: &Path, name: &str, enabled: bool) -> std::io::Result<()> {
@@ -1202,5 +1437,58 @@ mod tests {
             find_local_mod_match(&mods, "cloth-config", Some("Cloth Config API")),
             None
         );
+    }
+
+    #[test]
+    fn detects_missing_and_disabled_mod_deps_and_respects_nested_jars() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("pomelo-preflight-{}", std::process::id()));
+        let mods = root.join("mods");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&mods).unwrap();
+
+        let make_jar = |path: &Path, entries: &[(&str, &[u8])]| {
+            let file = fs::File::create(path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                z.start_file(*name, opts).unwrap();
+                z.write_all(data).unwrap();
+            }
+            z.finish().unwrap();
+        };
+
+        let mut nested_buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut nz = zip::ZipWriter::new(&mut nested_buf);
+            nz.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default()).unwrap();
+            nz.write_all(br#"{"id":"embedded-lib","version":"1.0.0"}"#).unwrap();
+            nz.finish().unwrap();
+        }
+        make_jar(
+            &mods.join("cool-mod.jar"),
+            &[
+                (
+                    "fabric.mod.json",
+                    br#"{"id":"cool-mod","name":"Cool Mod","depends":{"minecraft":">=1.21","fabricloader":">=0.16","cloth-config":"*","architectury":"*","embedded-lib":"*"}}"#,
+                ),
+                ("META-INF/jars/embedded-lib.jar", nested_buf.get_ref()),
+            ],
+        );
+        make_jar(
+            &mods.join("cloth-config-15.0.jar.disabled"),
+            &[("fabric.mod.json", br#"{"id":"cloth-config","version":"15.0"}"#)],
+        );
+
+        let missing = check_missing_mod_deps(&root);
+        assert_eq!(missing.len(), 2);
+        let arch = missing.iter().find(|m| m.dep_id == "architectury").unwrap();
+        assert_eq!(arch.disabled_file, None);
+        assert_eq!(arch.required_by, vec!["Cool Mod".to_string()]);
+
+        let cloth = missing.iter().find(|m| m.dep_id == "cloth-config").unwrap();
+        assert_eq!(cloth.disabled_file.as_deref(), Some("cloth-config-15.0.jar.disabled"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
