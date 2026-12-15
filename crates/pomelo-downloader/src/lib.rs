@@ -3,10 +3,11 @@
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
+use std::collections::HashSet;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
@@ -15,6 +16,18 @@ pub const ASSET_BASE: &str = "https://resources.download.minecraft.net";
 const CHUNK_THRESHOLD: u64 = 4 * 1024 * 1024;
 const WRITE_BUF_SIZE: usize = 256 * 1024;
 const PROGRESS_THROTTLE_MS: u64 = 80;
+/// 连接超时（秒）：死节点快速失败，不傻等 20s
+const CONNECT_TIMEOUT_SECS: u64 = 8;
+/// 小文件（< 4MB）响应头与单块读取超时
+const SMALL_HEADER_TIMEOUT_SECS: u64 = 10;
+const SMALL_CHUNK_READ_TIMEOUT_SECS: u64 = 10;
+const SMALL_FILE_MAX_SECS: u64 = 30;
+/// 大文件 / 分片响应头与单块读取超时
+const LARGE_HEADER_TIMEOUT_SECS: u64 = 12;
+const LARGE_CHUNK_READ_TIMEOUT_SECS: u64 = 15;
+/// 低速看门狗：连续 10 秒平均速率低于 8 KB/s 强制熔断换源
+const STALL_WINDOW_SECS: u64 = 10;
+const STALL_MIN_BYTES_PER_WINDOW: u64 = 80 * 1024;
 
 fn chunk_parts_for(total: u64) -> u64 {
     if total >= 64 * 1024 * 1024 {
@@ -315,11 +328,11 @@ fn shared_http_client() -> reqwest::Client {
     let client = configure_client(
         reqwest::Client::builder()
             .user_agent("PomeloLauncher/0.1")
-            .pool_max_idle_per_host(32)
+            .pool_max_idle_per_host(64)
             .pool_idle_timeout(Duration::from_secs(60))
             .tcp_nodelay(true)
-            .connect_timeout(Duration::from_secs(20))
-            .read_timeout(Duration::from_secs(60)),
+            .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
+            .read_timeout(Duration::from_secs(LARGE_CHUNK_READ_TIMEOUT_SECS)),
     )
     .build()
     .expect("http client");
@@ -348,7 +361,7 @@ impl Downloader {
     }
 
     pub async fn download_controlled(&self, item: &DownloadItem, ctrl: &DownloadControl) -> DlResult<bool> {
-        self.download_into(item, &AtomicU64::new(0), ctrl, None, true).await
+        self.download_into(item, &AtomicU64::new(0), ctrl, None, true, None).await
     }
 
     pub async fn download_controlled_with_progress<F>(
@@ -364,7 +377,7 @@ impl Downloader {
             let total = item.size;
             move |b| on_bytes(b, total)
         });
-        self.download_into(item, &AtomicU64::new(0), ctrl, Some(&cb), true).await
+        self.download_into(item, &AtomicU64::new(0), ctrl, Some(&cb), true, None).await
     }
 
     async fn download_into(
@@ -374,6 +387,7 @@ impl Downloader {
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
         probe_unknown_size: bool,
+        created_dirs: Option<&Arc<Mutex<HashSet<PathBuf>>>>,
     ) -> DlResult<bool> {
         ctrl.wait_if_paused().await?;
         if item.target.exists() {
@@ -402,42 +416,53 @@ impl Downloader {
             let _ = std::fs::remove_file(&item.target);
         }
         if let Some(dir) = item.target.parent() {
-            std::fs::create_dir_all(dir)?;
+            let need_create = match created_dirs {
+                Some(cache) => cache.lock().map(|mut s| s.insert(dir.to_path_buf())).unwrap_or(true),
+                None => true,
+            };
+            if need_create {
+                std::fs::create_dir_all(dir)?;
+            }
         }
         let primary = item.url.clone();
         let mirror = mirror_url(&item.url);
-        let urls: Vec<String> = if self.prefer_mirror && mirror != primary {
-            vec![mirror, primary]
-        } else if mirror != primary {
-            vec![primary, mirror]
+        // 交错轮询源顺序：[主源, 备用源, 主源, 备用源]，单节点抽风第一次失败立刻毫秒级切换备用源
+        let mut schedule: Vec<String> = if mirror != primary {
+            let (first, second) = if self.prefer_mirror {
+                (mirror, primary)
+            } else {
+                (primary, mirror)
+            };
+            vec![first.clone(), second.clone(), first, second]
         } else {
-            vec![primary]
+            vec![primary.clone(), primary]
         };
 
         let mut last_err: Option<DlError> = None;
-        for url in &urls {
-            let mut attempt = 0usize;
-            let mut max_attempts = 2usize;
-            while attempt < max_attempts {
-                ctrl.wait_if_paused().await?;
-                let was_paused = std::sync::atomic::AtomicBool::new(false);
-                match self
-                    .fetch_one(url, item, counted, ctrl, on_bytes, &was_paused, probe_unknown_size)
-                    .await
-                {
-                    Ok(()) => return Ok(true),
-                    Err(DlError::Cancelled) => return Err(DlError::Cancelled),
-                    Err(e) => {
-                        if was_paused.load(Ordering::Relaxed) && max_attempts < 6 {
-                            max_attempts += 1;
-                        }
-                        last_err = Some(e);
-                        attempt += 1;
-                        if attempt < max_attempts {
+        let mut idx = 0usize;
+        while idx < schedule.len() {
+            ctrl.wait_if_paused().await?;
+            let url = schedule[idx].clone();
+            let was_paused = std::sync::atomic::AtomicBool::new(false);
+            match self
+                .fetch_one(&url, item, counted, ctrl, on_bytes, &was_paused, probe_unknown_size)
+                .await
+            {
+                Ok(()) => return Ok(true),
+                Err(DlError::Cancelled) => return Err(DlError::Cancelled),
+                Err(e) => {
+                    if was_paused.load(Ordering::Relaxed) && schedule.len() < 8 {
+                        schedule.push(url.clone());
+                    }
+                    last_err = Some(e);
+                    idx += 1;
+                    if idx < schedule.len() {
+                        // 切换到不同源时零等待立即发起；同源重试仅短暂退避 150ms
+                        if schedule[idx] == url {
                             tokio::select! {
                                 biased;
                                 _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                                _ = tokio::time::sleep(Duration::from_millis(350)) => {}
+                                _ = tokio::time::sleep(Duration::from_millis(150)) => {}
                             }
                         }
                     }
@@ -460,6 +485,12 @@ impl Downloader {
         ctrl.wait_if_paused().await?;
         let part = part_path(&item.target);
         let have = if part.is_file() { std::fs::metadata(&part)?.len() } else { 0 };
+        let is_known_small = item.size.is_some_and(|s| s < CHUNK_THRESHOLD);
+        let header_timeout = Duration::from_secs(if is_known_small {
+            SMALL_HEADER_TIMEOUT_SECS
+        } else {
+            LARGE_HEADER_TIMEOUT_SECS
+        });
 
         // 无续传残片且为已知大文件（或单文件未知大小经 HEAD 探测 >= 4MB）时，启用原地并行分片下载
         let should_try_chunked = have == 0
@@ -489,7 +520,9 @@ impl Downloader {
         let resp = tokio::select! {
             biased;
             _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-            r = req.send() => r?,
+            r = tokio::time::timeout(header_timeout, req.send()) => {
+                r.map_err(|_| DlError::Verify("响应头超时".into()))??
+            }
         };
         let status = resp.status();
         if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && have > 0 {
@@ -497,13 +530,26 @@ impl Downloader {
             let again = tokio::select! {
                 biased;
                 _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                r = self.client.get(url).send() => r?,
+                r = tokio::time::timeout(header_timeout, self.client.get(url).send()) => {
+                    r.map_err(|_| DlError::Verify("响应头超时".into()))??
+                }
             };
             if !again.status().is_success() {
                 return Err(DlError::Verify(format!("HTTP {}", again.status().as_u16())));
             }
             let sha1 = self
-                .stream_to_file(again, &part, false, 0, item.sha1.is_some(), bytes_done, ctrl, on_bytes, saw_pause)
+                .stream_to_file(
+                    again,
+                    &part,
+                    false,
+                    0,
+                    item.sha1.is_some(),
+                    is_known_small,
+                    bytes_done,
+                    ctrl,
+                    on_bytes,
+                    saw_pause,
+                )
                 .await?;
             return self.finish_part_async(&part, item, sha1).await;
         }
@@ -519,6 +565,7 @@ impl Downloader {
                 append,
                 expected_existing,
                 item.sha1.is_some(),
+                is_known_small,
                 bytes_done,
                 ctrl,
                 on_bytes,
@@ -532,7 +579,9 @@ impl Downloader {
         let resp = tokio::select! {
             biased;
             _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-            r = self.client.head(url).send() => r?,
+            r = tokio::time::timeout(Duration::from_secs(SMALL_HEADER_TIMEOUT_SECS), self.client.head(url).send()) => {
+                r.map_err(|_| DlError::Verify("HEAD 超时".into()))??
+            }
         };
         if !resp.status().is_success() {
             return Err(DlError::Verify("HEAD failed".into()));
@@ -555,7 +604,7 @@ impl Downloader {
         }
     }
 
-    /// 预分配目标 `.part` 文件，各分片通过独立句柄 `Seek` 原地并行写入，彻底消除临时分片与合并拷贝 IO。
+    /// 预分配目标 `.part` 文件，各分片通过独立句柄 `Seek` 原地并行写入，单分片支持独立重试与龟速看门狗。
     async fn fetch_chunked_inplace(
         &self,
         url: &str,
@@ -591,64 +640,126 @@ impl Downloader {
             let ctrl = ctrl.clone();
             let on_bytes = on_bytes.cloned();
             async move {
-                ctrl.wait_if_paused().await?;
-                let resp = tokio::select! {
-                    biased;
-                    _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                    r = client
-                        .get(&url)
-                        .header(reqwest::header::RANGE, format!("bytes={s}-{e}"))
-                        .send() => r?,
-                };
-                if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                    return Err(DlError::Verify("missing 206".into()));
-                }
-                let mut raw_file = std::fs::OpenOptions::new().write(true).open(&part_path)?;
-                raw_file.seek(SeekFrom::Start(s))?;
-                let mut writer = BufWriter::with_capacity(WRITE_BUF_SIZE, raw_file);
-                let mut written = 0u64;
-                let mut pending = 0u64;
-                let mut stream = resp.bytes_stream();
-                loop {
-                    if ctrl.is_cancelled() {
-                        return Err(DlError::Cancelled);
-                    }
-                    if ctrl.is_paused() {
-                        writer.flush()?;
-                        ctrl.wait_if_paused().await?;
-                    }
-                    let next = tokio::select! {
-                        biased;
-                        _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                        item = stream.next() => item,
-                    };
-                    let Some(chunk) = next else { break };
-                    let bytes = chunk?;
-                    let len = bytes.len() as u64;
-                    if written + len > expected {
-                        return Err(DlError::Verify("segment overflow".into()));
-                    }
-                    writer.write_all(&bytes)?;
-                    written += len;
-                    let total_now = bytes_done.fetch_add(len, Ordering::Relaxed) + len;
-                    pending += len;
-                    if let Some(cb) = &on_bytes {
-                        if pending >= 131_072 {
-                            pending = 0;
-                            cb(total_now);
+                // 单个分片独立支持最多 2 次重试，不再因单片抖动作废整个大文件
+                let mut seg_err: Option<DlError> = None;
+                for seg_attempt in 0..3usize {
+                    if seg_attempt > 0 {
+                        tokio::select! {
+                            biased;
+                            _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
+                            _ = tokio::time::sleep(Duration::from_millis(200)) => {}
                         }
                     }
-                }
-                writer.flush()?;
-                if let Some(cb) = &on_bytes {
-                    if pending > 0 {
-                        cb(bytes_done.load(Ordering::Relaxed));
+                    ctrl.wait_if_paused().await?;
+                    let resp = match tokio::select! {
+                        biased;
+                        _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
+                        r = tokio::time::timeout(
+                            Duration::from_secs(LARGE_HEADER_TIMEOUT_SECS),
+                            client
+                                .get(&url)
+                                .header(reqwest::header::RANGE, format!("bytes={s}-{e}"))
+                                .send()
+                        ) => r,
+                    } {
+                        Ok(Ok(r)) => r,
+                        Ok(Err(e)) => {
+                            seg_err = Some(DlError::Http(e));
+                            continue;
+                        }
+                        Err(_) => {
+                            seg_err = Some(DlError::Verify("分片响应头超时".into()));
+                            continue;
+                        }
+                    };
+                    if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+                        return Err(DlError::Verify("missing 206".into()));
                     }
+                    let mut raw_file = std::fs::OpenOptions::new().write(true).open(&part_path)?;
+                    raw_file.seek(SeekFrom::Start(s))?;
+                    let mut writer = BufWriter::with_capacity(WRITE_BUF_SIZE, raw_file);
+                    let mut written = 0u64;
+                    let mut pending = 0u64;
+                    let mut win_start = Instant::now();
+                    let mut win_bytes = 0u64;
+                    let mut stream = resp.bytes_stream();
+                    let mut failed_seg: Option<DlError> = None;
+                    loop {
+                        if ctrl.is_cancelled() {
+                            return Err(DlError::Cancelled);
+                        }
+                        if ctrl.is_paused() {
+                            writer.flush()?;
+                            ctrl.wait_if_paused().await?;
+                            win_start = Instant::now();
+                            win_bytes = 0;
+                        }
+                        let next = tokio::select! {
+                            biased;
+                            _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
+                            item = tokio::time::timeout(
+                                Duration::from_secs(LARGE_CHUNK_READ_TIMEOUT_SECS),
+                                stream.next()
+                            ) => item,
+                        };
+                        let chunk = match next {
+                            Ok(Some(c)) => c,
+                            Ok(None) => break,
+                            Err(_) => {
+                                failed_seg = Some(DlError::Verify("分片读取超时".into()));
+                                break;
+                            }
+                        };
+                        let bytes = match chunk {
+                            Ok(b) => b,
+                            Err(e) => {
+                                failed_seg = Some(DlError::Http(e));
+                                break;
+                            }
+                        };
+                        let len = bytes.len() as u64;
+                        if written + len > expected {
+                            failed_seg = Some(DlError::Verify("segment overflow".into()));
+                            break;
+                        }
+                        writer.write_all(&bytes)?;
+                        written += len;
+                        win_bytes += len;
+                        let total_now = bytes_done.fetch_add(len, Ordering::Relaxed) + len;
+                        pending += len;
+                        if let Some(cb) = &on_bytes {
+                            if pending >= 131_072 {
+                                pending = 0;
+                                cb(total_now);
+                            }
+                        }
+                        // 龟速看门狗：连续 10s 均速 < 8 KB/s 主动断流重试
+                        if win_start.elapsed() >= Duration::from_secs(STALL_WINDOW_SECS) {
+                            if win_bytes < STALL_MIN_BYTES_PER_WINDOW {
+                                failed_seg = Some(DlError::Verify("分片连接过慢，自动重试".into()));
+                                break;
+                            }
+                            win_start = Instant::now();
+                            win_bytes = 0;
+                        }
+                    }
+                    let _ = writer.flush();
+                    if let Some(cb) = &on_bytes {
+                        if pending > 0 {
+                            cb(bytes_done.load(Ordering::Relaxed));
+                        }
+                    }
+                    if let Some(err) = failed_seg {
+                        seg_err = Some(err);
+                        continue;
+                    }
+                    if written != expected {
+                        seg_err = Some(DlError::Verify("segment length mismatch".into()));
+                        continue;
+                    }
+                    return Ok(());
                 }
-                if written != expected {
-                    return Err(DlError::Verify("segment length mismatch".into()));
-                }
-                Ok(())
+                Err(seg_err.unwrap_or_else(|| DlError::Verify("segment failed".into())))
             }
         }))
         .await;
@@ -673,6 +784,7 @@ impl Downloader {
         append: bool,
         expected_existing: u64,
         compute_sha1: bool,
+        is_known_small: bool,
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
@@ -702,6 +814,17 @@ impl Downloader {
             None
         };
         let expected_chunk_len = resp.content_length();
+        let treat_small = is_known_small
+            || expected_chunk_len.is_some_and(|len| len < CHUNK_THRESHOLD);
+        let chunk_timeout = Duration::from_secs(if treat_small {
+            SMALL_CHUNK_READ_TIMEOUT_SECS
+        } else {
+            LARGE_CHUNK_READ_TIMEOUT_SECS
+        });
+        let mut active_elapsed = Duration::ZERO;
+        let mut active_since = Instant::now();
+        let mut win_start = Instant::now();
+        let mut win_bytes = 0u64;
         let mut written = 0u64;
         let mut stream = resp.bytes_stream();
         let mut pending = 0u64;
@@ -713,12 +836,16 @@ impl Downloader {
             }
             if ctrl.is_paused() {
                 saw_pause.store(true, Ordering::Relaxed);
+                active_elapsed += active_since.elapsed();
                 writer.flush()?;
                 if let Err(e) = ctrl.wait_if_paused().await {
                     drop(writer);
                     let _ = std::fs::remove_file(part);
                     return Err(e);
                 }
+                active_since = Instant::now();
+                win_start = Instant::now();
+                win_bytes = 0;
             }
             let next = tokio::select! {
                 biased;
@@ -727,9 +854,19 @@ impl Downloader {
                     let _ = std::fs::remove_file(part);
                     return Err(DlError::Cancelled);
                 }
-                item = stream.next() => item,
+                item = tokio::time::timeout(chunk_timeout, stream.next()) => item,
             };
-            let Some(chunk) = next else { break };
+            let chunk = match next {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(_) => {
+                    drop(writer);
+                    if !append {
+                        let _ = std::fs::remove_file(part);
+                    }
+                    return Err(DlError::Verify("读取响应流超时".into()));
+                }
+            };
             let bytes = chunk?;
             if let Some(h) = hasher.as_mut() {
                 h.update(&bytes);
@@ -737,6 +874,7 @@ impl Downloader {
             writer.write_all(&bytes)?;
             let len = bytes.len() as u64;
             written += len;
+            win_bytes += len;
             let total_now = bytes_done.fetch_add(len, Ordering::Relaxed) + len;
             pending += len;
             if let Some(cb) = on_bytes {
@@ -744,6 +882,23 @@ impl Downloader {
                     pending = 0;
                     cb(total_now);
                 }
+            }
+            // 小文件总时长上限保护（防止龟速滴水连接永久卡住 99%）
+            if treat_small && active_elapsed + active_since.elapsed() >= Duration::from_secs(SMALL_FILE_MAX_SECS) {
+                drop(writer);
+                if !append {
+                    let _ = std::fs::remove_file(part);
+                }
+                return Err(DlError::Verify("小文件下载超时，自动切换备用源".into()));
+            }
+            // 大文件龟速看门狗
+            if !treat_small && win_start.elapsed() >= Duration::from_secs(STALL_WINDOW_SECS) {
+                if win_bytes < STALL_MIN_BYTES_PER_WINDOW {
+                    drop(writer);
+                    return Err(DlError::Verify("连接速率过低，自动切换备用源".into()));
+                }
+                win_start = Instant::now();
+                win_bytes = 0;
             }
         }
         if let Some(cb) = on_bytes {
@@ -855,6 +1010,7 @@ impl Downloader {
         unique_items.sort_by(|a, b| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)));
         let total = unique_items.len();
         let probe_unknown = total <= 4;
+        let created_dirs: Arc<Mutex<HashSet<PathBuf>>> = Arc::new(Mutex::new(HashSet::new()));
         let done = Arc::new(AtomicUsize::new(0));
         let bytes = Arc::new(AtomicU64::new(0));
         let started = Instant::now();
@@ -894,12 +1050,13 @@ impl Downloader {
                 let ctrl = ctrl.clone();
                 let byte_cb = byte_cb.clone();
                 let emit_throttled = emit_throttled.clone();
+                let created_dirs = created_dirs.clone();
                 async move {
                     if ctrl.is_cancelled() {
                         return Err(DlError::Cancelled);
                     }
                     let result = self
-                        .download_into(&item, &bytes, &ctrl, Some(&byte_cb), probe_unknown)
+                        .download_into(&item, &bytes, &ctrl, Some(&byte_cb), probe_unknown, Some(&created_dirs))
                         .await;
                     if !matches!(result, Err(DlError::Cancelled)) {
                         let n = done.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1220,6 +1377,87 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(leftovers, vec!["large.bin"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn chunked_segment_retries_independently_without_restarting_whole_file() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        set_net_config("direct", "", None);
+        let total_len = (4 * 1024 * 1024 + 256 * 1024) as usize;
+        let payload: Arc<Vec<u8>> = Arc::new((0..total_len).map(|i| ((i * 17 + 3) & 0xff) as u8).collect());
+        let expected_sha1 = sha1_hex(&payload);
+        let range_hits = Arc::new(AtomicUsize::new(0));
+        let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let range_hits_srv = range_hits.clone();
+        let failed_once_srv = failed_once.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let data = payload_srv.clone();
+                let hits = range_hits_srv.clone();
+                let failed = failed_once_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("HEAD ") {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    if let Some(line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range: bytes=")) {
+                        let spec = line.split('=').nth(1).unwrap_or("").trim();
+                        let mut parts = spec.split('-');
+                        let s = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
+                        let e = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(data.len() - 1);
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        // 模拟某一个分片首次连接被中断（返回截断流），仅该分片重试即可恢复
+                        if s > 0 && !failed.swap(true, Ordering::SeqCst) {
+                            let resp = format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                data.len(),
+                                (e - s) + 1
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                            let _ = sock.write_all(&data[s..s + 1024]).await;
+                            return;
+                        }
+                        let slice = &data[s..=e];
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len(),
+                            slice.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("pomelo-dl-seg-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("retry.bin");
+        let item = DownloadItem {
+            url: format!("http://{addr}/retry.bin"),
+            target: target.clone(),
+            sha1: Some(expected_sha1),
+            size: Some(total_len as u64),
+        };
+        let dl = Downloader::new(false, 4);
+        assert!(dl.download(&item).await.unwrap());
+        assert_eq!(range_hits.load(Ordering::Relaxed), 5, "4 分片中仅 1 片重试一次，总请求数应为 5");
+        assert_eq!(std::fs::read(&target).unwrap(), *payload);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
