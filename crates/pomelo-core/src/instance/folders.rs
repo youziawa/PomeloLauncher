@@ -429,8 +429,17 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
     }
 }
 
+fn folders_file(launcher_root: &Path) -> PathBuf {
+    crate::config::pmcl_dir(launcher_root).join("game-folders.json")
+}
+
 fn read(launcher_root: &Path) -> Saved {
-    let path = launcher_root.join("game-folders.json");
+    let primary = folders_file(launcher_root);
+    let path = if primary.is_file() {
+        primary
+    } else {
+        launcher_root.join("game-folders.json")
+    };
     let mut saved = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str::<Saved>(&t).ok())
@@ -562,8 +571,11 @@ fn pretty_path(path: &Path) -> String {
 }
 
 fn write(launcher_root: &Path, saved: &Saved) -> Result<()> {
-    std::fs::create_dir_all(launcher_root)?;
-    std::fs::write(launcher_root.join("game-folders.json"), serde_json::to_vec_pretty(saved)?)?;
+    let file = folders_file(launcher_root);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, serde_json::to_vec_pretty(saved)?)?;
     Ok(())
 }
 
@@ -656,7 +668,7 @@ mod tests {
         assert!(store.has_shared_override());
         assert_eq!(adopt_versions(&store), 1);
         assert_eq!(store.list()[0].mc_version, "1.21.1");
-        let saved = std::fs::read_to_string(root.join("game-folders.json")).unwrap();
+        let saved = std::fs::read_to_string(crate::config::pmcl_dir(&root).join("game-folders.json")).unwrap();
         assert!(!saved.contains(r"\\?\"));
         let _ = std::fs::remove_dir_all(&root);
     }

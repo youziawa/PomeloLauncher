@@ -25,6 +25,7 @@ use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 struct AppState {
     store: InstanceStore,
+    data_root: PathBuf,
     game: Arc<Mutex<Option<Child>>>,
     tasks: Arc<Mutex<HashMap<String, DownloadControl>>>,
     launch_cancel: Arc<AtomicBool>,
@@ -218,7 +219,7 @@ fn validate_safe_file(name: &str) -> Result<String, String> {
 fn system_info(state: State<AppState>) -> SystemInfo {
     SystemInfo {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        data_root: state.store.root.display().to_string(),
+        data_root: state.data_root.display().to_string(),
         platform: std::env::consts::OS.to_string(),
         desktop_core: true,
     }
@@ -228,15 +229,15 @@ fn system_info(state: State<AppState>) -> SystemInfo {
 
 #[tauri::command]
 fn load_config(state: State<AppState>) -> AppConfig {
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     apply_net_from_cfg(&cfg);
     cfg
 }
 
 #[tauri::command]
 fn save_config(state: State<AppState>, config: AppConfig) -> Result<AppConfig, String> {
-    pomelo_core::config::save_config(&state.store.root, &config).map_err(|e| e.to_string())?;
-    let saved = pomelo_core::config::load_config(&state.store.root);
+    pomelo_core::config::save_config(&state.data_root, &config).map_err(|e| e.to_string())?;
+    let saved = pomelo_core::config::load_config(&state.data_root);
     apply_net_from_cfg(&saved);
     Ok(saved)
 }
@@ -253,7 +254,7 @@ fn export_config(app: tauri::AppHandle, state: State<AppState>) -> Result<String
         .blocking_save_file();
     let Some(file) = picked else { return Err("已取消".into()) };
     let path = file.into_path().map_err(|_| "无效的保存路径".to_string())?;
-    pomelo_core::config::export_config_to(&state.store.root, &path).map_err(|e| e.to_string())?;
+    pomelo_core::config::export_config_to(&state.data_root, &path).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }
 
@@ -268,7 +269,7 @@ fn import_config(app: tauri::AppHandle, state: State<AppState>) -> Result<AppCon
         .blocking_pick_file();
     let Some(file) = picked else { return Err("已取消".into()) };
     let path = file.into_path().map_err(|_| "无效的文件路径".to_string())?;
-    let cfg = pomelo_core::config::import_config_from(&state.store.root, &path).map_err(|e| e.to_string())?;
+    let cfg = pomelo_core::config::import_config_from(&state.data_root, &path).map_err(|e| e.to_string())?;
     apply_net_from_cfg(&cfg);
     Ok(cfg)
 }
@@ -276,7 +277,7 @@ fn import_config(app: tauri::AppHandle, state: State<AppState>) -> Result<AppCon
 #[tauri::command]
 fn get_cache_stats(state: State<AppState>) -> CacheStats {
     let store = store_of(&state);
-    pomelo_core::config::cache_stats(&state.store.root, &store.shared_dir())
+    pomelo_core::config::cache_stats(&state.data_root, &store.shared_dir())
 }
 
 #[tauri::command]
@@ -287,7 +288,7 @@ fn get_system_memory() -> pomelo_core::config::SystemMemoryStats {
 #[tauri::command]
 fn clear_cache(state: State<AppState>) -> Result<u64, String> {
     let store = store_of(&state);
-    pomelo_core::config::clear_temp_cache(&state.store.root, &store.shared_dir()).map_err(|e| e.to_string())
+    pomelo_core::config::clear_temp_cache(&state.data_root, &store.shared_dir()).map_err(|e| e.to_string())
 }
 
 /* ---------------- 壁纸 ---------------- */
@@ -305,7 +306,7 @@ fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> Result<Strin
         return Err("已取消".into());
     };
     let path = file.into_path().map_err(|_| "无效的图片路径".to_string())?;
-    pomelo_core::config::set_custom_wallpaper(&state.store.root, &path).map_err(|e| e.to_string())
+    pomelo_core::config::set_custom_wallpaper(&state.data_root, &path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -320,23 +321,23 @@ fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState>) -> Resul
         return Err("已取消".into());
     };
     let path = folder.into_path().map_err(|_| "无效的文件夹路径".to_string())?;
-    let mut cfg = pomelo_core::config::load_config(&state.store.root);
+    let mut cfg = pomelo_core::config::load_config(&state.data_root);
     cfg.wallpaper_folder = path.display().to_string();
     cfg.wallpaper_mode = "folder".into();
     cfg.wallpaper = true;
-    pomelo_core::config::save_config(&state.store.root, &cfg).map_err(|e| e.to_string())?;
-    pomelo_core::config::read_wallpaper_data_url(&state.store.root)
+    pomelo_core::config::save_config(&state.data_root, &cfg).map_err(|e| e.to_string())?;
+    pomelo_core::config::read_wallpaper_data_url(&state.data_root)
         .ok_or_else(|| "所选文件夹中没有支持的图片（PNG / JPG / WEBP / GIF）".into())
 }
 
 #[tauri::command]
 fn read_wallpaper(state: State<AppState>) -> Option<String> {
-    pomelo_core::config::read_wallpaper_data_url(&state.store.root)
+    pomelo_core::config::read_wallpaper_data_url(&state.data_root)
 }
 
 #[tauri::command]
 fn clear_wallpaper(state: State<AppState>) -> Result<(), String> {
-    pomelo_core::config::clear_custom_wallpaper(&state.store.root).map_err(|e| e.to_string())
+    pomelo_core::config::clear_custom_wallpaper(&state.data_root).map_err(|e| e.to_string())
 }
 
 /* ---------------- 下载任务控制 ---------------- */
@@ -378,12 +379,12 @@ fn cancel_download_task(state: State<AppState>, task_id: String) -> bool {
 
 #[tauri::command]
 fn list_java(state: State<AppState>) -> Vec<JavaRuntime> {
-    scan_java_with_root(&state.store.root)
+    scan_java_with_root(&state.data_root)
 }
 
 #[tauri::command]
 fn rescan_java_cmd(state: State<AppState>) -> Vec<JavaRuntime> {
-    rescan_java(Some(&state.store.root))
+    rescan_java(Some(&state.data_root))
 }
 
 #[derive(Serialize)]
@@ -405,7 +406,7 @@ fn pick_and_add_java(app: tauri::AppHandle, state: State<AppState>) -> Result<Ad
     };
     let path = file.into_path().map_err(|_| "无效的 Java 路径".to_string())?;
     let (added, runtimes) =
-        pomelo_core::java::add_custom_java(&state.store.root, &path).map_err(|e| e.to_string())?;
+        pomelo_core::java::add_custom_java(&state.data_root, &path).map_err(|e| e.to_string())?;
     Ok(AddJavaResult { added, runtimes })
 }
 
@@ -416,14 +417,14 @@ fn add_java_path(state: State<AppState>, path: String) -> Result<AddJavaResult, 
         return Err("请输入 Java 路径".into());
     }
     let (added, runtimes) =
-        pomelo_core::java::add_custom_java(&state.store.root, std::path::Path::new(trimmed))
+        pomelo_core::java::add_custom_java(&state.data_root, std::path::Path::new(trimmed))
             .map_err(|e| e.to_string())?;
     Ok(AddJavaResult { added, runtimes })
 }
 
 #[tauri::command]
 fn remove_custom_java_cmd(state: State<AppState>, path: String) -> Result<Vec<JavaRuntime>, String> {
-    pomelo_core::java::remove_custom_java(&state.store.root, std::path::Path::new(path.trim()))
+    pomelo_core::java::remove_custom_java(&state.data_root, std::path::Path::new(path.trim()))
         .map_err(|e| e.to_string())
 }
 
@@ -448,7 +449,7 @@ async fn list_zulu_packages(
     let pkgs = pomelo_core::runtime::list_zulu_packages(pkg_type)
         .await
         .map_err(|e| e.to_string())?;
-    let root = state.store.root.clone();
+    let root = state.data_root.clone();
     let runtimes = scan_java_with_root(&root);
     let views = pkgs
         .into_iter()
@@ -488,7 +489,7 @@ async fn install_zulu_java(
     let safe_name = validate_safe_file(&file_name)?;
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let pkg_norm = pomelo_core::runtime::normalize_zulu_pkg_type(&package_type).to_string();
-    let root = state.store.root.clone();
+    let root = state.data_root.clone();
     let dl_dir = root.join("java").join(".downloads");
     std::fs::create_dir_all(&dl_dir).map_err(|e| e.to_string())?;
     let zip_path = dl_dir.join(&safe_name);
@@ -631,9 +632,9 @@ fn uninstall_zulu_java(
     major: u32,
     package_type: String,
 ) -> Result<(), String> {
-    pomelo_core::runtime::uninstall_zulu(&state.store.root, major, &package_type)
+    pomelo_core::runtime::uninstall_zulu(&state.data_root, major, &package_type)
         .map_err(|e| e.to_string())?;
-    let _ = rescan_java(Some(&state.store.root));
+    let _ = rescan_java(Some(&state.data_root));
     Ok(())
 }
 
@@ -643,7 +644,7 @@ fn open_zulu_dir(
     major: u32,
     package_type: String,
 ) -> Result<(), String> {
-    let dir = pomelo_core::runtime::zulu_install_dir(&state.store.root, major, &package_type);
+    let dir = pomelo_core::runtime::zulu_install_dir(&state.data_root, major, &package_type);
     if !dir.exists() {
         return Err("该 Zulu 运行时尚未安装".into());
     }
@@ -661,7 +662,7 @@ struct InstanceView {
 }
 
 fn cfg_of(state: &AppState) -> AppConfig {
-    pomelo_core::config::load_config(&state.store.root)
+    pomelo_core::config::load_config(&state.data_root)
 }
 
 fn to_instance_view_with_cache(
@@ -754,7 +755,7 @@ async fn create_instance(
     task_id: Option<String>,
 ) -> Result<Instance, String> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
     let mut inst = store
         .create(&name, &version, &loader, isolation.as_deref().unwrap_or(&cfg.isolation))
@@ -770,7 +771,7 @@ async fn create_instance(
         .map(str::to_string);
     if let Err(e) = materialize_loader(
         &app,
-        &state.store.root,
+        &state.data_root,
         &store,
         &mut inst,
         cfg.source != "official",
@@ -930,7 +931,7 @@ async fn change_instance_loader(
     task_id: Option<String>,
 ) -> Result<InstanceView, String> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
     let next_loader = loader.trim().to_ascii_lowercase();
@@ -950,7 +951,7 @@ async fn change_instance_loader(
     store.save(&inst).map_err(|e| e.to_string())?;
     materialize_loader(
         &app,
-        &state.store.root,
+        &state.data_root,
         &store,
         &mut inst,
         cfg.source != "official",
@@ -1143,7 +1144,7 @@ async fn clone_instance(
 async fn verify_instance(state: State<'_, AppState>, id: String) -> Result<VerifyReport, String> {
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let manifest_url = if cfg.source != "official" {
         pomelo_core::meta::BMCLAPI_MANIFEST
     } else {
@@ -1252,11 +1253,11 @@ async fn repair_instance(
     task_id: Option<String>,
 ) -> Result<(), String> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
     install_with_loader(
         &app,
-        &state.store.root,
+        &state.data_root,
         &store,
         &id,
         cfg.source != "official",
@@ -1278,7 +1279,7 @@ async fn export_launch_script(
     use tauri_plugin_dialog::DialogExt;
     let store = store_of(&state);
     let raw_inst = store.load(&id).map_err(|e| e.to_string())?;
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let sys_mem = pomelo_core::config::query_system_memory();
     let mods_count = pomelo_core::content::count_mods(&store.game_dir_with_config(&raw_inst, &cfg));
     let (inst, eff_memory, _) = pomelo_core::config::resolve_effective_instance(&cfg, &raw_inst, &sys_mem, mods_count);
@@ -1304,7 +1305,7 @@ async fn export_launch_script(
     let java_path = match &inst.java_path {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
         _ => {
-            let runtimes = scan_java_with_root(&state.store.root);
+            let runtimes = scan_java_with_root(&state.data_root);
             pomelo_core::java::select_java_major(&runtimes, required)
                 .map(|r| r.path.clone())
                 .unwrap_or_else(|_| PathBuf::from("java"))
@@ -1320,7 +1321,7 @@ async fn export_launch_script(
         natives_dir: store.natives_dir(&resolved.id),
         client_jar,
     };
-    let accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     let stored = accounts.iter().find(|a| a.uuid == account_uuid).cloned();
     let session = match stored.as_ref().map(|a| a.kind.as_str()) {
         Some("microsoft") => pomelo_core::launch::SessionKind::Microsoft,
@@ -1403,7 +1404,7 @@ async fn delete_instance(state: State<'_, AppState>, id: String) -> Result<(), S
 
 #[tauri::command]
 fn open_data_dir(state: State<AppState>) -> Result<(), String> {
-    let root = state.store.root.clone();
+    let root = state.data_root.clone();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     open_path(&root)
 }
@@ -1677,11 +1678,11 @@ async fn install_instance(
     task_id: Option<String>,
 ) -> Result<(), String> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
     install_with_loader(
         &app,
-        &state.store.root,
+        &state.data_root,
         &store,
         &id,
         mirror,
@@ -2864,7 +2865,7 @@ async fn import_dropped_modpack(
     if !lower.ends_with(".mrpack") && !lower.ends_with(".zip") {
         return Err("仅支持拖入 .mrpack 或 .zip 格式的整合包".into());
     }
-    let cache_dir = state.store.root.join("cache").join("packs");
+    let cache_dir = state.data_root.join("cache").join("packs");
     let _ = std::fs::create_dir_all(&cache_dir);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2965,9 +2966,9 @@ async fn install_online_modpack(
             .ensure_name_available(custom, None, None, None)
             .map_err(|e| e.to_string())?;
     }
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let eff_key = if api_key.trim().is_empty() { cfg.curseforge_key.clone() } else { api_key };
-    let cache_dir = state.store.root.join("cache").join("packs");
+    let cache_dir = state.data_root.join("cache").join("packs");
     let _ = std::fs::create_dir_all(&cache_dir);
 
     let (dl_item, default_name, resolved_meta) = if source == "curseforge" {
@@ -3112,7 +3113,7 @@ async fn import_modrinth_pack(
     task_id: Option<&str>,
     ctrl: &DownloadControl,
 ) -> Result<(String, String, Vec<String>), String> {
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let index = pomelo_core::mrpack::read_index(path).map_err(|e| e.to_string())?;
     let pack_title = custom_name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&index.name);
     let store = store_of(state);
@@ -3125,7 +3126,7 @@ async fn import_modrinth_pack(
     let res = if index.loader == "vanilla" {
         install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
+        materialize_loader(app, &state.data_root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
     };
     if let Err(e) = res {
         let _ = store.delete_version(&inst.id);
@@ -3187,7 +3188,7 @@ async fn import_curse_pack(
     task_id: Option<&str>,
     ctrl: &DownloadControl,
 ) -> Result<(String, String, Vec<String>), String> {
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let api_key = api_key_override
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -3205,7 +3206,7 @@ async fn import_curse_pack(
     let res = if pack.loader == "vanilla" {
         install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
+        materialize_loader(app, &state.data_root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
     };
     if let Err(e) = res {
         let _ = store.delete_version(&inst.id);
@@ -3423,7 +3424,7 @@ async fn update_modpack(
         .modpack
         .clone()
         .ok_or_else(|| "该实例缺少整合包来源信息，无法差量更新".to_string())?;
-    let cache_dir = state.store.root.join("cache").join("packs");
+    let cache_dir = state.data_root.join("cache").join("packs");
     let _ = std::fs::create_dir_all(&cache_dir);
 
     let (dl_item, mut new_mp) = if old_mp.source == "curseforge" {
@@ -3618,7 +3619,7 @@ async fn update_modpack(
             let loader_res = if new_loader == "vanilla" {
                 install_chain(&app, &store, &inst, cfg.source != "official", cfg.concurrency, tid.as_deref(), &ctrl).await
             } else {
-                materialize_loader(&app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, tid.as_deref(), &ctrl, &state.installer_active).await
+                materialize_loader(&app, &state.data_root, &store, &mut inst, cfg.source != "official", cfg.concurrency, tid.as_deref(), &ctrl, &state.installer_active).await
             };
             if let Err(e) = loader_res {
                 let _ = store.save(&old_inst_snapshot);
@@ -3673,7 +3674,7 @@ async fn import_multi_pack(
     task_id: Option<&str>,
     ctrl: &DownloadControl,
 ) -> Result<String, String> {
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let pack = pomelo_core::packs::read_multi(path).map_err(|e| e.to_string())?;
     let store = store_of(state);
     let mut inst = store
@@ -3685,7 +3686,7 @@ async fn import_multi_pack(
     let res = if pack.loader == "vanilla" {
         install_chain(app, &store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
     } else {
-        materialize_loader(app, &state.store.root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
+        materialize_loader(app, &state.data_root, &store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, &state.installer_active).await
     };
     if let Err(e) = res {
         let _ = store.delete_version(&inst.id);
@@ -3723,7 +3724,7 @@ async fn launch_instance(
     emit_launch_progress(&app, &id, 1, 10, "preflight", "正在检查实例配置与内存环境…");
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let _ = store.ensure_layout_with_config(&inst, &cfg);
     let sys_mem = pomelo_core::config::query_system_memory();
     let mods_count = pomelo_core::content::count_mods(&store.game_dir_with_config(&inst, &cfg));
@@ -3774,10 +3775,10 @@ async fn launch_instance(
     let java_path = match &eff_inst.java_path {
         Some(p) if !p.trim().is_empty() => PathBuf::from(p),
         _ => {
-            let runtimes = scan_java_with_root(&state.store.root);
+            let runtimes = scan_java_with_root(&state.data_root);
             match pomelo_core::java::select_java_major(&runtimes, required) {
                 Ok(rt) if rt.major >= required => rt.path.clone(),
-                _ => pomelo_core::runtime::ensure_runtime(&state.store.root, &component, required)
+                _ => pomelo_core::runtime::ensure_runtime(&state.data_root, &component, required)
                     .await
                     .map_err(|e| e.to_string())?,
             }
@@ -3800,7 +3801,7 @@ async fn launch_instance(
         if effective_mem < 512 {
             return Err("内存低于 512MB，请在设置里调高后再启动".into());
         }
-        let seen = scan_java_with_root(&state.store.root)
+        let seen = scan_java_with_root(&state.data_root)
             .into_iter()
             .find(|j| j.path == java_path)
             .or_else(|| pomelo_core::java::probe_java(&java_path));
@@ -3921,7 +3922,7 @@ async fn launch_instance(
     check_cancel()?;
 
     emit_launch_progress(&app, &id, 5, 84, "auth", "正在验证账户会话与登录凭据…");
-    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     let mut stored = accounts.iter().find(|a| a.uuid == account_uuid).cloned();
     if let Some(ref mut acc) = stored {
         credentials::hydrate(acc);
@@ -3941,7 +3942,7 @@ async fn launch_instance(
                     if let Some(slot) = accounts.iter_mut().find(|a| a.uuid == stashed.uuid) {
                         *slot = stashed;
                     }
-                    let _ = save_accounts(&state.store.root, &accounts);
+                    let _ = save_accounts(&state.data_root, &accounts);
                 }
             }
         }
@@ -3974,7 +3975,7 @@ async fn launch_instance(
     .map_err(|e| e.to_string())?;
     if let Some(api) = stored.as_ref().and_then(|a| a.yggdrasil.clone()).filter(|s| !s.trim().is_empty()) {
         emit_launch_progress(&app, &id, 5, 90, "auth", "正在准备外置登录 authlib-injector 组件…");
-        let agent = pomelo_core::yggdrasil::ensure_agent(&state.store.root).await.map_err(|e| e.to_string())?;
+        let agent = pomelo_core::yggdrasil::ensure_agent(&state.data_root).await.map_err(|e| e.to_string())?;
         let agent_path = agent.display().to_string().replace('\\', "/");
         let api = api.trim().trim_end_matches('/');
         args.insert(0, format!("-javaagent:{agent_path}={api}"));
@@ -4056,7 +4057,8 @@ async fn launch_instance(
         });
     }
     let ah = app.clone();
-    let data_root = state.store.root.clone();
+    let launcher_root = state.store.root.clone();
+    let data_root = state.data_root.clone();
     let watch_inst_id = inst.id.clone();
     let started = Instant::now();
     std::thread::spawn(move || loop {
@@ -4072,7 +4074,7 @@ async fn launch_instance(
                     drop(guard);
                     let elapsed = started.elapsed().as_secs();
                     let code = status.code().unwrap_or(-1);
-                    let active_store = pomelo_core::folders::active_store(&data_root);
+                    let active_store = pomelo_core::folders::active_store(&launcher_root);
                     if let Ok(mut saved_inst) = active_store.load(&watch_inst_id) {
                         saved_inst.play_time_secs = saved_inst.play_time_secs.saturating_add(elapsed);
                         let _ = active_store.save(&saved_inst);
@@ -4142,7 +4144,7 @@ async fn launch_instance(
 
 #[tauri::command]
 fn list_accounts(state: State<AppState>) -> Result<Vec<StoredAccount>, String> {
-    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     for item in &mut accounts {
         credentials::hydrate(item);
     }
@@ -4153,12 +4155,12 @@ fn list_accounts(state: State<AppState>) -> Result<Vec<StoredAccount>, String> {
 fn save_account(state: State<AppState>, account: StoredAccount) -> Result<Vec<StoredAccount>, String> {
     let mut account = account;
     credentials::stash(&mut account);
-    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     match accounts.iter_mut().find(|a| a.uuid == account.uuid) {
         Some(existing) => *existing = account,
         None => accounts.push(account),
     }
-    save_accounts(&state.store.root, &accounts).map_err(|e| e.to_string())?;
+    save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
     for item in &mut accounts {
         credentials::hydrate(item);
     }
@@ -4167,7 +4169,7 @@ fn save_account(state: State<AppState>, account: StoredAccount) -> Result<Vec<St
 
 #[tauri::command]
 async fn refresh_ms_account(state: State<'_, AppState>, uuid: String) -> Result<Vec<StoredAccount>, String> {
-    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     let idx = accounts
         .iter()
         .position(|a| a.uuid == uuid && a.kind == "microsoft")
@@ -4192,7 +4194,7 @@ async fn refresh_ms_account(state: State<'_, AppState>, uuid: String) -> Result<
     };
     credentials::stash(&mut updated);
     accounts[idx] = updated;
-    save_accounts(&state.store.root, &accounts).map_err(|e| e.to_string())?;
+    save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
     for item in &mut accounts {
         credentials::hydrate(item);
     }
@@ -4266,12 +4268,12 @@ fn diagnose_crash(state: State<AppState>, id: String) -> Result<Diagnosis, Strin
         .or_else(|| std::fs::read_to_string(store.log_path_for(&id, &cfg)).ok())
         .unwrap_or_default();
     let mods = pomelo_core::content::list_mods(&gdir);
-    Ok(pomelo_core::crash::diagnose(&text, &mods, Some(&state.store.root)))
+    Ok(pomelo_core::crash::diagnose(&text, &mods, Some(&state.data_root)))
 }
 
 #[tauri::command]
 fn export_help_pack(state: State<AppState>, id: String) -> Result<String, String> {
-    let cfg = pomelo_core::config::load_config(&state.store.root);
+    let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
     let gdir = store.game_dir_for(&id, &cfg);
@@ -4282,13 +4284,13 @@ fn export_help_pack(state: State<AppState>, id: String) -> Result<String, String
         .filter(|s| !s.is_empty())
         .or_else(|| std::fs::read_to_string(store.log_path_for(&id, &cfg)).ok())
         .unwrap_or_default();
-    let diag = pomelo_core::crash::diagnose(&text, &mods, Some(&state.store.root));
-    let accounts = load_accounts(&state.store.root).unwrap_or_default();
+    let diag = pomelo_core::crash::diagnose(&text, &mods, Some(&state.data_root));
+    let accounts = load_accounts(&state.data_root).unwrap_or_default();
     let mut names: Vec<String> = accounts.into_iter().map(|a| a.name).collect();
     names.push(inst.name.clone());
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let zip_path = pomelo_core::crash::export_help_zip(
-        &state.store.root,
+        &state.data_root,
         &gdir,
         &inst,
         &mods,
@@ -4309,7 +4311,7 @@ fn add_offline_account(state: State<AppState>, name: String, skin: Option<String
     if name.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
         return Err("Minecraft 通常不能使用中文作为游戏名，请改用英文字母、数字或下划线".into());
     }
-    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     if accounts.iter().any(|a| a.name == name) {
         return Err("该昵称已存在".into());
     }
@@ -4327,18 +4329,18 @@ fn add_offline_account(state: State<AppState>, name: String, skin: Option<String
         skin,
         yggdrasil: None,
     });
-    save_accounts(&state.store.root, &accounts).map_err(|e| e.to_string())?;
+    save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
     Ok(accounts)
 }
 
 #[tauri::command]
 fn remove_account(state: State<AppState>, uuid: String) -> Result<Vec<StoredAccount>, String> {
-    let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     if accounts.iter().any(|a| a.uuid == uuid && a.kind == "microsoft") {
         credentials::remove(&uuid);
     }
     accounts.retain(|a| a.uuid != uuid);
-    save_accounts(&state.store.root, &accounts).map_err(|e| e.to_string())?;
+    save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
     Ok(accounts)
 }
 
@@ -4631,12 +4633,12 @@ async fn preview_yggdrasil_drop(text: String) -> Result<YggPreview, String> {
 
 #[tauri::command]
 fn list_yggdrasil_servers(state: State<AppState>) -> Vec<pomelo_core::yggdrasil::YggServerRecord> {
-    pomelo_core::yggdrasil::load_servers(&state.store.root)
+    pomelo_core::yggdrasil::load_servers(&state.data_root)
 }
 
 #[tauri::command]
 fn remember_yggdrasil_server(state: State<AppState>, name: String, url: String) -> Result<Vec<pomelo_core::yggdrasil::YggServerRecord>, String> {
-    pomelo_core::yggdrasil::remember_server(&state.store.root, &name, &url).map_err(|e| e.to_string())
+    pomelo_core::yggdrasil::remember_server(&state.data_root, &name, &url).map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]
@@ -4789,12 +4791,12 @@ async fn build_ms_profile_assets_dto(profile: pomelo_core::auth::McFullProfile) 
 
 #[tauri::command]
 async fn get_ms_profile_assets(state: State<'_, AppState>, uuid: String) -> Result<MsProfileAssetsDto, String> {
-    let (token, rt) = load_ms_access_token(&state.store.root, &uuid).await?;
+    let (token, rt) = load_ms_access_token(&state.data_root, &uuid).await?;
     let profile = match pomelo_core::auth::fetch_full_profile(&token).await {
         Ok(p) => p,
         Err(e) if e.to_string().contains("过期") => {
             if let Some(ref refresh) = rt {
-                let fresh = refresh_ms_token_in_store(&state.store.root, &uuid, refresh).await?;
+                let fresh = refresh_ms_token_in_store(&state.data_root, &uuid, refresh).await?;
                 pomelo_core::auth::fetch_full_profile(&fresh).await.map_err(|e2| e2.to_string())?
             } else {
                 return Err(e.to_string());
@@ -4831,12 +4833,12 @@ async fn upload_ms_skin(
     let bytes = std::fs::read(&path).map_err(|e| format!("读取皮肤文件失败：{e}"))?;
     pomelo_core::auth::validate_skin_png(&bytes).map_err(|e| e.to_string())?;
 
-    let (token, rt) = load_ms_access_token(&state.store.root, &uuid).await?;
+    let (token, rt) = load_ms_access_token(&state.data_root, &uuid).await?;
     let profile = match pomelo_core::auth::upload_mc_skin(&token, &variant, &bytes).await {
         Ok(p) => p,
         Err(e) if e.to_string().contains("过期") => {
             if let Some(ref refresh) = rt {
-                let fresh = refresh_ms_token_in_store(&state.store.root, &uuid, refresh).await?;
+                let fresh = refresh_ms_token_in_store(&state.data_root, &uuid, refresh).await?;
                 pomelo_core::auth::upload_mc_skin(&fresh, &variant, &bytes)
                     .await
                     .map_err(|e2| e2.to_string())?
@@ -4851,12 +4853,12 @@ async fn upload_ms_skin(
 
 #[tauri::command]
 async fn reset_ms_skin(state: State<'_, AppState>, uuid: String) -> Result<MsProfileAssetsDto, String> {
-    let (token, rt) = load_ms_access_token(&state.store.root, &uuid).await?;
+    let (token, rt) = load_ms_access_token(&state.data_root, &uuid).await?;
     let active_token = match pomelo_core::auth::reset_mc_skin(&token).await {
         Ok(()) => token,
         Err(e) if e.to_string().contains("过期") => {
             if let Some(ref refresh) = rt {
-                let fresh = refresh_ms_token_in_store(&state.store.root, &uuid, refresh).await?;
+                let fresh = refresh_ms_token_in_store(&state.data_root, &uuid, refresh).await?;
                 pomelo_core::auth::reset_mc_skin(&fresh)
                     .await
                     .map_err(|e2| e2.to_string())?;
@@ -4879,12 +4881,12 @@ async fn set_ms_cape(
     uuid: String,
     cape_id: Option<String>,
 ) -> Result<MsProfileAssetsDto, String> {
-    let (token, rt) = load_ms_access_token(&state.store.root, &uuid).await?;
+    let (token, rt) = load_ms_access_token(&state.data_root, &uuid).await?;
     let active_token = match pomelo_core::auth::set_mc_cape(&token, cape_id.as_deref()).await {
         Ok(()) => token,
         Err(e) if e.to_string().contains("过期") => {
             if let Some(ref refresh) = rt {
-                let fresh = refresh_ms_token_in_store(&state.store.root, &uuid, refresh).await?;
+                let fresh = refresh_ms_token_in_store(&state.data_root, &uuid, refresh).await?;
                 pomelo_core::auth::set_mc_cape(&fresh, cape_id.as_deref())
                     .await
                     .map_err(|e2| e2.to_string())?;
@@ -4949,14 +4951,14 @@ async fn preflight_check_instance(state: State<'_, AppState>, id: String) -> Res
 
 #[tauri::command]
 fn get_crash_rules_status(state: State<AppState>) -> pomelo_core::crash::CrashRulesStatus {
-    pomelo_core::crash::rules_status(Some(&state.store.root))
+    pomelo_core::crash::rules_status(Some(&state.data_root))
 }
 
 #[tauri::command]
 async fn update_crash_rules(
     state: State<'_, AppState>,
 ) -> Result<pomelo_core::crash::CrashRulesStatus, String> {
-    pomelo_core::crash::update_remote_rules(&state.store.root)
+    pomelo_core::crash::update_remote_rules(&state.data_root)
         .await
         .map_err(|e| e.to_string())
 }
@@ -5007,7 +5009,7 @@ async fn download_and_apply_update(
         return Err("仅允许从官方 GitHub Release HTTPS 地址下载更新包".into());
     }
     let (tid, ctrl, _guard) = register_task(&state, task_id);
-    let update_dir = state.store.root.join("cache").join("update");
+    let update_dir = state.data_root.join("cache").join("update");
     std::fs::create_dir_all(&update_dir).map_err(|e| e.to_string())?;
     let new_exe = update_dir.join("pomelo-launcher-new.exe");
     let _ = std::fs::remove_file(&new_exe);
@@ -5366,7 +5368,8 @@ fn read_log(state: State<AppState>, id: String, max_lines: usize) -> Result<Stri
 fn main() {
     let store = InstanceStore::new(InstanceStore::default_root());
     std::fs::create_dir_all(store.shared_dir()).ok();
-    let cfg = pomelo_core::config::load_config(&store.root);
+    let data_root = pomelo_core::config::migrate_legacy_layout(&store.root);
+    let cfg = pomelo_core::config::load_config(&data_root);
     apply_net_from_cfg(&cfg);
     let args_vec: Vec<String> = std::env::args().collect();
     let quick_launch_id = args_vec
@@ -5379,6 +5382,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             store,
+            data_root,
             game: Arc::new(Mutex::new(None)),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             launch_cancel: Arc::new(AtomicBool::new(false)),

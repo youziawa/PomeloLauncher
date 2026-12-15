@@ -367,3 +367,50 @@ fn custom_java_rejects_invalid_file_and_persists_valid_runtime() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn migrate_legacy_layout_moves_files_and_rewrites_java_path() {
+    let root = std::env::temp_dir().join(format!("pomelo-pmcl-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("java").join("zulu-21").join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("rules").join("crash")).unwrap();
+    std::fs::create_dir_all(root.join(".minecraft").join("versions").join("demo")).unwrap();
+
+    let old_java_bin = root.join("java").join("zulu-21").join("bin").join("javaw.exe");
+    std::fs::write(&old_java_bin, b"fake").unwrap();
+    std::fs::write(root.join("accounts.json"), b"[]").unwrap();
+    std::fs::write(root.join("rules").join("crash").join("default.toml"), b"").unwrap();
+    let mut cfg = pomelo_core::config::AppConfig::default();
+    cfg.java_path = old_java_bin.display().to_string();
+    pomelo_core::config::save_config(&root, &cfg).unwrap();
+    std::fs::write(
+        root.join(".minecraft").join("versions").join("demo").join("pomelo.json"),
+        serde_json::json!({ "id": "demo", "java_path": old_java_bin.display().to_string() }).to_string(),
+    )
+    .unwrap();
+
+    let pmcl = pomelo_core::config::migrate_legacy_layout(&root);
+    assert_eq!(pmcl, root.join("PMCL"));
+    assert!(pmcl.join("config.json").is_file());
+    assert!(pmcl.join("accounts.json").is_file());
+    assert!(pmcl.join("rules").join("crash").join("default.toml").is_file());
+    assert!(!root.join("config.json").exists());
+    assert!(!root.join("accounts.json").exists());
+    assert!(!root.join("java").exists());
+
+    let expected_new_java = pmcl.join("java").join("zulu-21").join("bin").join("javaw.exe").display().to_string();
+    let loaded_cfg = pomelo_core::config::load_config(&pmcl);
+    assert_eq!(loaded_cfg.java_path, expected_new_java);
+    let inst_raw = std::fs::read_to_string(
+        root.join(".minecraft").join("versions").join("demo").join("pomelo.json"),
+    )
+    .unwrap();
+    let inst_val: serde_json::Value = serde_json::from_str(&inst_raw).unwrap();
+    assert_eq!(inst_val.get("java_path").and_then(|v| v.as_str()), Some(expected_new_java.as_str()));
+
+    // 幂等性验证：二次调用不报错且保持数据完整
+    let pmcl2 = pomelo_core::config::migrate_legacy_layout(&root);
+    assert_eq!(pmcl2, pmcl);
+    assert!(pmcl2.join("config.json").is_file());
+    let _ = std::fs::remove_dir_all(&root);
+}

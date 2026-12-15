@@ -134,6 +134,120 @@ impl AppConfig {
     }
 }
 
+/// 启动器专属数据文件夹名（存放全部 JSON 配置、Java 运行时、规则库、缓存、求助包等）。
+pub const PMCL_DIR_NAME: &str = "PMCL";
+
+/// 返回 `<launcher_root>/PMCL` 路径。
+pub fn pmcl_dir(launcher_root: &Path) -> PathBuf {
+    launcher_root.join(PMCL_DIR_NAME)
+}
+
+fn rewrite_legacy_java_path(raw: &str, old_java_dir: &Path, new_java_dir: &Path) -> Option<String> {
+    let p = Path::new(raw);
+    let rel = p.strip_prefix(old_java_dir).ok()?;
+    let candidate = new_java_dir.join(rel);
+    if candidate.exists() {
+        Some(candidate.display().to_string())
+    } else {
+        None
+    }
+}
+
+/// 启动时无感迁移：将旧版散落在 `launcher_root` 下的 JSON 配置与附属目录迁入 `PMCL/`，
+/// 并自动修正 `config.json`、`java-custom.json` 及 `.minecraft/versions/*/pomelo.json` 中指向旧 `java/` 的路径。
+pub fn migrate_legacy_layout(launcher_root: &Path) -> PathBuf {
+    let pmcl = pmcl_dir(launcher_root);
+    let _ = std::fs::create_dir_all(&pmcl);
+
+    const LEGACY_ITEMS: &[&str] = &[
+        "config.json",
+        "accounts.json",
+        "game-folders.json",
+        "java-custom.json",
+        "yggdrasil-servers.json",
+        "wallpaper.img",
+        "authlib-injector.jar",
+        "java",
+        "rules",
+        "cache",
+        "help",
+    ];
+
+    for name in LEGACY_ITEMS {
+        let old = launcher_root.join(name);
+        let new = pmcl.join(name);
+        if old.exists() && !new.exists() {
+            let _ = std::fs::rename(&old, &new);
+        }
+    }
+
+    let old_java_dir = launcher_root.join("java");
+    let new_java_dir = pmcl.join("java");
+    if new_java_dir.is_dir() {
+        // 1. 修正 PMCL/config.json 中的全局 java_path
+        let cfg_file = config_path(&pmcl);
+        if cfg_file.is_file() {
+            let mut cfg = load_config(&pmcl);
+            if !cfg.java_path.is_empty() {
+                if let Some(updated) = rewrite_legacy_java_path(&cfg.java_path, &old_java_dir, &new_java_dir) {
+                    cfg.java_path = updated;
+                    let _ = save_config(&pmcl, &cfg);
+                }
+            }
+        }
+        // 2. 修正 PMCL/java-custom.json 中的自定义 Java 路径
+        let custom_file = pmcl.join("java-custom.json");
+        if let Ok(raw) = std::fs::read_to_string(&custom_file) {
+            if let Ok(mut list) = serde_json::from_str::<Vec<PathBuf>>(&raw) {
+                let mut changed = false;
+                for item in &mut list {
+                    if let Some(updated) = rewrite_legacy_java_path(&item.display().to_string(), &old_java_dir, &new_java_dir) {
+                        *item = PathBuf::from(updated);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    if let Ok(body) = serde_json::to_vec_pretty(&list) {
+                        let _ = std::fs::write(&custom_file, body);
+                    }
+                }
+            }
+        }
+        // 3. 修正默认 .minecraft/versions/*/pomelo.json 中指向旧 java/ 的路径
+        let versions_dir = launcher_root.join(".minecraft").join("versions");
+        if let Ok(entries) = std::fs::read_dir(&versions_dir) {
+            for entry in entries.flatten() {
+                let meta = entry.path().join("pomelo.json");
+                if !meta.is_file() {
+                    continue;
+                }
+                let Ok(raw) = std::fs::read_to_string(&meta) else {
+                    continue;
+                };
+                let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                let old_jp = val
+                    .get("java_path")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                if let Some(jp) = old_jp {
+                    if let Some(updated) = rewrite_legacy_java_path(&jp, &old_java_dir, &new_java_dir) {
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert("java_path".into(), serde_json::Value::String(updated));
+                            if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
+                                let _ = std::fs::write(&meta, bytes);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pmcl
+}
+
 pub fn config_path(root: &Path) -> PathBuf {
     root.join("config.json")
 }
