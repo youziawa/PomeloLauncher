@@ -341,3 +341,29 @@ fn mod_dep_alias_matches_hyphenated_mod_id() {
     assert!(missing.is_empty(), "cloth-config 应满足 cloth-config2 别名依赖，但误报: {missing:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn custom_java_rejects_invalid_file_and_persists_valid_runtime() {
+    let root = std::env::temp_dir().join(format!("pomelo-custom-java-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 不存在的路径与非 Java 文件必须拒绝
+    assert!(pomelo_core::java::add_custom_java(&root, &root.join("missing.exe")).is_err());
+    let dummy = root.join("not-java.txt");
+    std::fs::write(&dummy, b"hello").unwrap();
+    assert!(pomelo_core::java::add_custom_java(&root, &dummy).is_err());
+
+    // 若本机已安装 Java，验证真实添加、持久化与移除闭环
+    if let Some(existing) = pomelo_core::java::scan_java().first().cloned() {
+        let (added, list) = pomelo_core::java::add_custom_java(&root, &existing.path).unwrap();
+        assert_eq!(added.major, existing.major);
+        assert!(list.iter().any(|j| j.path == existing.path && j.custom));
+        let saved = pomelo_core::java::load_custom_java_paths(&root);
+        assert_eq!(saved.len(), 1);
+        let after_rm = pomelo_core::java::remove_custom_java(&root, &existing.path).unwrap();
+        assert!(pomelo_core::java::load_custom_java_paths(&root).is_empty());
+        assert!(after_rm.iter().all(|j| !j.custom || j.path != existing.path));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

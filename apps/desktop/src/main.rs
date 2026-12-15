@@ -387,6 +387,47 @@ fn rescan_java_cmd(state: State<AppState>) -> Vec<JavaRuntime> {
 }
 
 #[derive(Serialize)]
+struct AddJavaResult {
+    added: JavaRuntime,
+    runtimes: Vec<JavaRuntime>,
+}
+
+#[tauri::command]
+fn pick_and_add_java(app: tauri::AppHandle, state: State<AppState>) -> Result<AddJavaResult, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut dlg = app.dialog().file().set_title("选择 Java 可执行文件 (javaw.exe / java.exe)");
+    #[cfg(windows)]
+    {
+        dlg = dlg.add_filter("Java 可执行文件", &["exe"]);
+    }
+    let Some(file) = dlg.blocking_pick_file() else {
+        return Err("已取消".into());
+    };
+    let path = file.into_path().map_err(|_| "无效的 Java 路径".to_string())?;
+    let (added, runtimes) =
+        pomelo_core::java::add_custom_java(&state.store.root, &path).map_err(|e| e.to_string())?;
+    Ok(AddJavaResult { added, runtimes })
+}
+
+#[tauri::command]
+fn add_java_path(state: State<AppState>, path: String) -> Result<AddJavaResult, String> {
+    let trimmed = path.trim().trim_matches('"');
+    if trimmed.is_empty() {
+        return Err("请输入 Java 路径".into());
+    }
+    let (added, runtimes) =
+        pomelo_core::java::add_custom_java(&state.store.root, std::path::Path::new(trimmed))
+            .map_err(|e| e.to_string())?;
+    Ok(AddJavaResult { added, runtimes })
+}
+
+#[tauri::command]
+fn remove_custom_java_cmd(state: State<AppState>, path: String) -> Result<Vec<JavaRuntime>, String> {
+    pomelo_core::java::remove_custom_java(&state.store.root, std::path::Path::new(path.trim()))
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
 struct ZuluPackageView {
     #[serde(flatten)]
     pkg: pomelo_core::runtime::ZuluPackage,
@@ -5372,6 +5413,9 @@ fn main() {
             cancel_download_task,
             list_java,
             rescan_java_cmd,
+            pick_and_add_java,
+            add_java_path,
+            remove_custom_java_cmd,
             list_zulu_packages,
             install_zulu_java,
             uninstall_zulu_java,

@@ -25,6 +25,7 @@ pub struct JavaRuntime {
     pub path: PathBuf,
     pub major: u32,
     pub full_version: String,
+    pub custom: bool,
 }
 
 /// 解析 `java -version` 输出（stderr）中的版本号：`1.8.0_411` / `21.0.5` / `17.0.9`
@@ -90,7 +91,7 @@ pub fn probe_java(path: &Path) -> Option<JavaRuntime> {
     let mut text = String::from_utf8_lossy(&out.stdout).to_string();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     let (major, full) = parse_java_version(&text)?;
-    Some(JavaRuntime { path: path.to_path_buf(), major, full_version: full })
+    Some(JavaRuntime { path: path.to_path_buf(), major, full_version: full, custom: false })
 }
 
 fn exe_name() -> &'static str {
@@ -184,9 +185,107 @@ pub fn java_compat(java_major: u32, required: u32) -> &'static str {
     }
 }
 
+fn custom_java_file(data_root: &Path) -> PathBuf {
+    data_root.join("java-custom.json")
+}
+
+/// 读取手动添加的自定义 Java 路径列表。
+pub fn load_custom_java_paths(data_root: &Path) -> Vec<PathBuf> {
+    let file = custom_java_file(data_root);
+    let Ok(raw) = std::fs::read_to_string(file) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<PathBuf>>(&raw).unwrap_or_default()
+}
+
+fn save_custom_java_paths(data_root: &Path, paths: &[PathBuf]) -> Result<()> {
+    let file = custom_java_file(data_root);
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_vec_pretty(paths)
+        .map_err(|e| PomeloError::Verify(format!("序列化自定义 Java 列表失败：{e}")))?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, &file)?;
+    Ok(())
+}
+
+/// 将用户选择的路径（可为 java/javaw 可执行文件、bin 目录或 JDK 根目录）解析为可执行文件。
+fn resolve_java_input(raw: &Path) -> PathBuf {
+    if raw.is_dir() {
+        if let Some(bin) = crate::runtime::find_java(raw) {
+            return bin;
+        }
+        let direct = raw.join(exe_name());
+        if direct.is_file() {
+            return direct;
+        }
+        if cfg!(windows) {
+            let javaw = raw.join("javaw.exe");
+            if javaw.is_file() {
+                return javaw;
+            }
+        }
+    }
+    raw.to_path_buf()
+}
+
+/// 手动添加并探测验证自定义 Java 路径，持久化到 `<data_root>/java-custom.json`。
+pub fn add_custom_java(data_root: &Path, raw_path: &Path) -> Result<(JavaRuntime, Vec<JavaRuntime>)> {
+    let resolved = resolve_java_input(raw_path);
+    if !resolved.is_file() {
+        return Err(PomeloError::NotFound(format!(
+            "未找到有效的 Java 可执行文件：{}",
+            raw_path.display()
+        )));
+    }
+    let mut rt = probe_java(&resolved).ok_or_else(|| {
+        PomeloError::Verify(format!(
+            "无法识别所选文件为有效的 Java 运行时：{}",
+            resolved.display()
+        ))
+    })?;
+    rt.custom = true;
+
+    let mut list = load_custom_java_paths(data_root);
+    let target_canon = std::fs::canonicalize(&resolved).unwrap_or_else(|_| resolved.clone());
+    let exists = list
+        .iter()
+        .any(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == target_canon);
+    if !exists {
+        list.push(resolved);
+        save_custom_java_paths(data_root, &list)?;
+    }
+
+    let runtimes = rescan_java(Some(data_root));
+    Ok((rt, runtimes))
+}
+
+/// 移除手动添加的自定义 Java 记录（不删除磁盘文件）。
+pub fn remove_custom_java(data_root: &Path, target_path: &Path) -> Result<Vec<JavaRuntime>> {
+    let target_canon = std::fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+    let mut list = load_custom_java_paths(data_root);
+    let before = list.len();
+    list.retain(|p| {
+        let p_canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        p != target_path && p_canon != target_canon
+    });
+    if list.len() != before {
+        save_custom_java_paths(data_root, &list)?;
+    }
+    Ok(rescan_java(Some(data_root)))
+}
+
 fn scan_java_uncached(data_root: Option<&Path>) -> Vec<JavaRuntime> {
     let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut custom_keys: HashSet<PathBuf> = HashSet::new();
     if let Some(root) = data_root {
+        for p in load_custom_java_paths(root) {
+            let key = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            custom_keys.insert(key);
+            candidates.push(p);
+        }
         let java_dir = root.join("java");
         if let Ok(entries) = std::fs::read_dir(java_dir) {
             for entry in entries.flatten() {
@@ -214,10 +313,11 @@ fn scan_java_uncached(data_root: Option<&Path>) -> Vec<JavaRuntime> {
     let mut out = Vec::new();
     for cand in candidates {
         let key = std::fs::canonicalize(&cand).unwrap_or_else(|_| cand.clone());
-        if !seen.insert(key) {
+        if !seen.insert(key.clone()) {
             continue;
         }
-        if let Some(rt) = probe_java(&cand) {
+        if let Some(mut rt) = probe_java(&cand) {
+            rt.custom = custom_keys.contains(&key);
             out.push(rt);
         }
     }

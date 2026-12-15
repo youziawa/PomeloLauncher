@@ -64,6 +64,12 @@ export interface JavaInfo {
   path: string
   major: number
   full_version: string
+  custom?: boolean
+}
+
+export interface AddJavaResult {
+  added: JavaInfo
+  runtimes: JavaInfo[]
 }
 
 export interface DesktopInstance {
@@ -196,6 +202,9 @@ export interface ZuluPackageInfo {
 
 export const listJava = () => invoke<JavaInfo[]>('list_java')
 export const rescanJava = () => invoke<JavaInfo[]>('rescan_java_cmd')
+export const pickAndAddJava = () => invoke<AddJavaResult>('pick_and_add_java')
+export const addJavaPath = (path: string) => invoke<AddJavaResult>('add_java_path', { path })
+export const removeCustomJava = (path: string) => invoke<JavaInfo[]>('remove_custom_java_cmd', { path })
 export const listZuluPackages = (packageType: 'jdk' | 'jre' = 'jdk') =>
   invoke<ZuluPackageInfo[]>('list_zulu_packages', { packageType })
 export const installZuluJava = (opts: {

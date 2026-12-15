@@ -9,7 +9,7 @@ import {
   listGameFolders, pickGameFolder, addGameFolder, removeGameFolder, selectGameFolder,
   renameGameFolder, openGameFolder, rescanGameFolder, listLoaderVersions, migrateInstance,
   pickInstanceIcon, clearInstanceIcon, createDesktopShortcut,
-  detectOfficialFolder, listJava, pickAndInstallMods, checkModUpdates, updateInstanceMod,
+  detectOfficialFolder, listJava, pickAndAddJava, pickAndInstallMods, checkModUpdates, updateInstanceMod,
   checkModpackUpdate, ModpackUpdateInfo,
   setResourcepacks, setActiveShader, readScreenshot, deleteScreenshot,
   InstanceContent, DesktopModFile, DesktopResourcePack, GameFolderInfo, JavaInfo, LoaderBuild, ModUpdateInfo, VerifyReport,
@@ -1201,13 +1201,35 @@ function InstSettings({ id }: { id: string }) {
     listJava().then(setJavas).catch(() => {})
   }, [])
 
-  const javaOpts = useMemo(() => [
-    { value: '', label: t('iset.javaAuto') },
-    ...javas.map(j => ({
-      value: j.path,
-      label: `Java ${j.major} (${j.full_version})${javaCompatLabel(j.major, inst.mcVersion)}`,
-    })),
-  ], [javas, inst.mcVersion, app.locale])
+  const [addingJava, setAddingJava] = useState(false)
+  const javaOpts = useMemo(() => {
+    const opts = [
+      { value: '', label: t('iset.javaAuto') },
+      ...javas.map(j => ({
+        value: j.path,
+        label: `Java ${j.major} (${j.full_version})${javaCompatLabel(j.major, inst.mcVersion)}`,
+      })),
+    ]
+    if (inst.javaPath && !javas.some(j => j.path === inst.javaPath)) {
+      opts.push({ value: inst.javaPath, label: `${t('set.javaCustomTag')} · ${inst.javaPath}` })
+    }
+    return opts
+  }, [javas, inst.mcVersion, inst.javaPath, app.locale])
+
+  const doPickInstanceJava = () => {
+    if (addingJava) return
+    setAddingJava(true)
+    pickAndAddJava()
+      .then(res => {
+        setJavas(res.runtimes)
+        app.updateInstance(id, { javaPath: res.added.path })
+        app.toast(t('set.javaAddedToast', { ver: `${res.added.major} (${res.added.full_version})` }), 'success')
+      })
+      .catch(e => {
+        if (String(e) !== '已取消') app.toast(t('set.javaAddFail', { err: String(e) }), 'danger')
+      })
+      .finally(() => setAddingJava(false))
+  }
 
   const renameValidation = useMemo(
     () => (nameInput.trim() === inst.name ? null : validateInstanceName(nameInput, app.instances, { excludeId: id, activeDownloads: app.downloads })),
@@ -1475,8 +1497,11 @@ function InstSettings({ id }: { id: string }) {
 
             <div className="field">
               <label>{t('iset.javaAndGc')}</label>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
                 <Select ariaLabel={t('iset.javaAndGc')} width={300} value={inst.javaPath ?? ''} onChange={v => app.updateInstance(id, { javaPath: v })} options={javaOpts} />
+                <button type="button" className="btn soft sm" disabled={addingJava} onClick={doPickInstanceJava}>
+                  <Icon name="folder" size={13} />{t('set.addJavaShort')}
+                </button>
                 <Select ariaLabel="GC" width={170} value={inst.gc ?? 'g1'} onChange={v => app.updateInstance(id, { gc: v })} options={[
                   { value: 'g1', label: t('set.gcG1') },
                   { value: 'zgc', label: t('set.gcZgc') },

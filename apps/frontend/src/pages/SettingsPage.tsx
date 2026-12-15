@@ -6,7 +6,7 @@ import { Icon, Toggle, Select, MemoryAllocator } from '../components/Primitives'
 import { ACCENTS, accentLabel, IsolationMode } from '../types'
 import { LocaleSetting } from '../i18n'
 import {
-  getSystemInfo, listJava, rescanJava, openDataDir,
+  getSystemInfo, listJava, rescanJava, pickAndAddJava, addJavaPath, removeCustomJava, openDataDir,
   getCacheStats, clearCache, exportConfig, importConfig, pickGameFolder,
   getCrashRulesStatus, updateCrashRules,
   SystemInfo, JavaInfo, CacheStats, CrashRulesStatus,
@@ -77,6 +77,8 @@ export default function Settings() {
   const [updatingRules, setUpdatingRules] = useState(false)
   const [coreErr, setCoreErr] = useState<string | null>(null)
   const [scanningJava, setScanningJava] = useState(false)
+  const [addingJava, setAddingJava] = useState(false)
+  const [manualJavaPath, setManualJavaPath] = useState('')
   const [gJvmArgs, setGJvmArgs] = useState(s.jvmArgs)
   const [gWinW, setGWinW] = useState(String(s.windowWidth || 854))
   const [gWinH, setGWinH] = useState(String(s.windowHeight || 480))
@@ -120,6 +122,45 @@ export default function Settings() {
       })
       .catch(e => app.toast(t('set.javaScanFail', { err: String(e) }), 'danger'))
       .finally(() => setScanningJava(false))
+  }
+
+  const doPickAndAddJava = (selectForGlobal = false) => {
+    if (addingJava) return
+    setAddingJava(true)
+    pickAndAddJava()
+      .then(res => {
+        setJavas(res.runtimes)
+        if (selectForGlobal) app.setSettings({ javaPath: res.added.path })
+        app.toast(t('set.javaAddedToast', { ver: `${res.added.major} (${res.added.full_version})` }), 'success')
+      })
+      .catch(e => {
+        if (String(e) !== '已取消') app.toast(t('set.javaAddFail', { err: String(e) }), 'danger')
+      })
+      .finally(() => setAddingJava(false))
+  }
+
+  const doAddManualJavaPath = () => {
+    const trimmed = manualJavaPath.trim()
+    if (!trimmed || addingJava) return
+    setAddingJava(true)
+    addJavaPath(trimmed)
+      .then(res => {
+        setJavas(res.runtimes)
+        setManualJavaPath('')
+        app.toast(t('set.javaAddedToast', { ver: `${res.added.major} (${res.added.full_version})` }), 'success')
+      })
+      .catch(e => app.toast(t('set.javaAddFail', { err: String(e) }), 'danger'))
+      .finally(() => setAddingJava(false))
+  }
+
+  const doRemoveCustomJava = (path: string) => {
+    removeCustomJava(path)
+      .then(list => {
+        setJavas(list)
+        if (s.javaPath === path) app.setSettings({ javaPath: '' })
+        app.toast(t('set.javaRemovedToast'), 'info')
+      })
+      .catch(e => app.toast(String(e), 'danger'))
   }
 
   const doClearCache = () => {
@@ -442,7 +483,13 @@ export default function Settings() {
                         <Select ariaLabel={t('set.globalJava')} width={240} value={s.javaPath} onChange={v => app.setSettings({ javaPath: v })} options={[
                           { value: '', label: t('set.globalJavaAuto') },
                           ...javas.map(j => ({ value: j.path, label: `Java ${j.major} (${j.full_version})` })),
+                          ...(s.javaPath && !javas.some(j => j.path === s.javaPath)
+                            ? [{ value: s.javaPath, label: `${t('set.javaCustomTag')} · ${s.javaPath}` }]
+                            : []),
                         ]} />
+                        <button type="button" className="btn soft sm" disabled={addingJava} onClick={() => doPickAndAddJava(true)} title={t('set.addJava')}>
+                          <Icon name="folder" size={13} />{t('set.addJavaShort')}
+                        </button>
                         <button type="button" className="iconbtn" title={t('set.rescanJava')} disabled={scanningJava} onClick={doRescanJava}>
                           <Icon name="refresh" size={14} />
                         </button>
@@ -533,10 +580,26 @@ export default function Settings() {
                             <button className="btn soft sm" onClick={app.openJavaDownload}>
                               <Icon name="download" size={13} />{t('set.downloadZulu')}
                             </button>
+                            <button className="btn soft sm" disabled={addingJava} onClick={() => doPickAndAddJava(false)}>
+                              <Icon name="plus" size={13} />{t('set.addJava')}
+                            </button>
                             <button className="btn quiet sm" disabled={scanningJava} onClick={doRescanJava}>
                               <Icon name="refresh" size={13} />{scanningJava ? t('folder.rescanning') : t('set.rescanJava')}
                             </button>
                           </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                          <input
+                            className="input mono"
+                            style={{ flex: 1 }}
+                            placeholder={t('set.javaPathPlaceholder')}
+                            value={manualJavaPath}
+                            onChange={e => setManualJavaPath(e.target.value)}
+                            onKeyDown={e => { if (e.key === 'Enter') doAddManualJavaPath() }}
+                          />
+                          <button type="button" className="btn soft sm" disabled={addingJava || !manualJavaPath.trim()} onClick={doAddManualJavaPath}>
+                            {t('set.addJavaBtn')}
+                          </button>
                         </div>
                         {javas.length === 0 ? (
                           <p className="set-empty">{t('set.javaEmpty')}</p>
@@ -546,7 +609,13 @@ export default function Settings() {
                               <li key={j.path}>
                                 <span className="num">Java {j.major}</span>
                                 <span className="mono" title={j.path}>{j.full_version}</span>
+                                {j.custom && <span className="chip outline">{t('set.javaCustomTag')}</span>}
                                 <span className="path" title={j.path}>{j.path}</span>
+                                {j.custom && (
+                                  <button type="button" className="iconbtn danger" aria-label={t('common.delete')} title={t('common.delete')} onClick={() => doRemoveCustomJava(j.path)}>
+                                    <Icon name="trash" size={13} />
+                                  </button>
+                                )}
                               </li>
                             ))}
                           </ul>
