@@ -24,6 +24,10 @@
 
 与传统将大量逻辑耦合在 UI 层或依赖重型运行时（JVM / Electron）的启动器不同，PomeloLauncher 将全部核心能力沉淀于**零 UI 依赖的纯 Rust 核心工作区**，桌面端借助 **Tauri 2 + 系统原生 WebView2** 静态链接构建，Windows 发布版仅为 **单个便携可执行文件（约 22 MB）**，兼顾原生级性能、可控的内存占用与清新的 **Pomelo Garden** 视觉体验。
 
+<div align="center">
+  <img src="docs/images/home.jpg" alt="PomeloLauncher 首页预览" width="880" />
+</div>
+
 ---
 
 ## 核心优势

@@ -23,6 +23,10 @@
 
 All core launcher logic lives in a UI-agnostic Rust workspace, paired with a native WebView2 desktop shell packaged as a single standalone executable.
 
+<div align="center">
+  <img src="images/home.jpg" alt="PomeloLauncher Home Preview" width="880" />
+</div>
+
 ## Features
 
 - **Multi-Directory & 3-Tier Isolation**: Manage multiple `.minecraft` directories in-place while sharing common `versions/`, `libraries/`, and `assets/`. Each instance supports *Unisolated*, *Saves-only*, or *Fully Isolated* modes.
