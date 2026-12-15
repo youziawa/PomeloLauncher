@@ -184,8 +184,14 @@ pub async fn update_remote_rules(data_root: &Path) -> Result<CrashRulesStatus> {
                     Err(e) => last_err = format!("读取远程规则失败：{e}"),
                 }
             }
-            Ok(resp) => last_err = format!("远程规则返回 HTTP {}", resp.status()),
-            Err(e) => last_err = format!("请求远程规则失败：{e}"),
+            Ok(resp) => last_err = format!("远程规则源返回 HTTP {}", resp.status().as_u16()),
+            Err(e) => {
+                if e.is_timeout() {
+                    last_err = "连接远程规则库超时，请检查网络或代理设置".into();
+                } else {
+                    last_err = "无法连接远程规则库，请检查网络或代理设置".into();
+                }
+            }
         }
     }
     Err(PomeloError::Verify(last_err))
