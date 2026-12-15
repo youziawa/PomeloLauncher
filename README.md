@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · [English](docs/README_en.md)
 
-[![License: GPLv3](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -19,7 +19,7 @@
 
 ## 简介
 
-**PomeloLauncher（柚子启动器）** 是一款遵循 **GNU GPL-3.0-only** 协议、采用 **Clean-room** 独立实现的开源 Minecraft 启动器。基于 **Tauri 2 + Rust + React 18** 构建，Windows 下编译为 **约 7.3 MB 的单个便携可执行文件**，兼具原生性能、低内存占用与清新的 **Pomelo Garden** 视觉风格。
+**PomeloLauncher（柚子启动器）** 是一款遵循 **MIT** 协议、采用 **Clean-room** 独立实现的开源 Minecraft 启动器。基于 **Tauri 2 + Rust + React 18** 构建，Windows 下编译为 **约 7.4 MB 的单个便携可执行文件**，兼具原生性能、低内存占用与清新的 **Pomelo Garden** 视觉风格。
 
 ---
 
@@ -101,7 +101,7 @@ PomeloLauncher/
 │   └── pomelo-cli/               # 同源命令行工具
 ├── docs/                         # 多语言文档
 ├── Cargo.toml                    # 顶层 Rust 工作区清单
-└── LICENSE                       # GNU GPL-3.0-only
+└── LICENSE                       # MIT License
 ```
 
 ---
@@ -110,4 +110,4 @@ PomeloLauncher/
 
 欢迎通过 [Issues](https://github.com/youziawa/PomeloLauncher/issues) 反馈问题（请尽量附带运行目录下的 `logs/launcher.log` 与 `logs/latest.log`）。提交 PR 前请确保 `pnpm --dir apps/frontend typecheck`、`pnpm --dir apps/frontend build` 与 `cargo test --workspace` 全部通过；版本号与发版流程详见 [版本号与发布规范](docs/VERSIONING.md)。
 
-本项目基于 [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE) 开源，严格遵循 Clean-room 独立实现规范。
+本项目基于 [MIT License](LICENSE) 开源，严格遵循 Clean-room 独立实现规范。

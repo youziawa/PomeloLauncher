@@ -96,7 +96,7 @@ export default function About() {
             <div className="about-title-row">
               <h2>PomeloLauncher</h2>
               <span className="pill num">{versionText}</span>
-              <span className="pill accent">GPL-3.0-only</span>
+              <span className="pill accent">MIT</span>
             </div>
             <p className="muted">{t('about.tagline')}</p>
             <div className="about-author-row">

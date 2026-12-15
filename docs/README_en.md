@@ -8,7 +8,7 @@
 
 [简体中文](../README.md) · [English](README_en.md)
 
-[![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](../LICENSE)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../LICENSE)
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -19,7 +19,7 @@
 
 ## Overview
 
-**PomeloLauncher** is an open-source Minecraft launcher built with **Tauri 2 + Rust + React**, implemented independently (clean-room) under the **GNU GPLv3** license.
+**PomeloLauncher** is an open-source Minecraft launcher built with **Tauri 2 + Rust + React**, implemented independently (clean-room) under the **MIT** license.
 
 All core launcher logic lives in a UI-agnostic Rust workspace, paired with a native WebView2 desktop shell packaged as a single standalone executable.
 
@@ -72,7 +72,7 @@ PomeloLauncher/
 │   └── pomelo-cli/               # CLI tool (java / versions / install / launch / info)
 ├── docs/                         # Multilingual documentation
 ├── Cargo.toml                    # Root Rust workspace manifest
-├── LICENSE                       # GNU GPL-3.0-only License
+├── LICENSE                       # MIT License
 └── README.md
 ```
 
@@ -80,4 +80,4 @@ PomeloLauncher/
 
 PomeloLauncher follows SemVer 2.0.0; see [Versioning & Release Policy](VERSIONING.md) for details.
 
-Licensed under the [GNU General Public License v3.0 (GPL-3.0-only)](../LICENSE).
+Licensed under the [MIT License](../LICENSE).
