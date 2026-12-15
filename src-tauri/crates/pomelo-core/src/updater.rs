@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub const GITHUB_REPO: &str = "youziawa/PomeloLauncher";
 pub const RELEASES_API_URL: &str = "https://api.github.com/repos/youziawa/PomeloLauncher/releases?per_page=15";
+pub const RELEASES_ATOM_URL: &str = "https://github.com/youziawa/PomeloLauncher/releases.atom";
 pub const RELEASES_WEB_URL: &str = "https://github.com/youziawa/PomeloLauncher/releases";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,35 +201,167 @@ fn http_client() -> Result<reqwest::Client> {
     .map_err(PomeloError::Http)
 }
 
+fn default_platform_asset_name() -> Option<&'static str> {
+    #[cfg(target_os = "windows")]
+    {
+        Some("pomelo-launcher-windows-x64.exe")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// 解析 GitHub `releases.atom`（不经过 api.github.com，不受 60 次/小时匿名限流限制）。
+/// 返回 `(tag_name, published_at, html_url)` 列表。
+pub fn parse_releases_atom(xml: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for chunk in xml.split("<entry>").skip(1) {
+        let entry = chunk.split("</entry>").next().unwrap_or(chunk);
+        let href = entry
+            .split("href=\"")
+            .skip(1)
+            .find_map(|s| {
+                let u = s.split('"').next()?;
+                if u.contains("/releases/tag/") {
+                    Some(u.to_string())
+                } else {
+                    None
+                }
+            });
+        let Some(html_url) = href else { continue };
+        let Some(tag) = html_url.rsplit("/releases/tag/").next().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let updated = entry
+            .split("<updated>")
+            .nth(1)
+            .and_then(|s| s.split("</updated>").next())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        out.push((tag.to_string(), updated, html_url));
+    }
+    out
+}
+
+fn up_to_date_info(current_version: &str) -> UpdateInfo {
+    let cur = current_version.trim().trim_start_matches(['v', 'V']).to_string();
+    UpdateInfo {
+        current_version: cur.clone(),
+        latest_version: cur,
+        has_update: false,
+        prerelease: false,
+        published_at: String::new(),
+        notes: String::new(),
+        html_url: RELEASES_WEB_URL.into(),
+        asset_name: None,
+        download_url: None,
+        asset_size: None,
+        sha256: None,
+    }
+}
+
+async fn check_update_via_atom(client: &reqwest::Client, current_version: &str, channel: &str) -> Result<UpdateInfo> {
+    let resp = client.get(RELEASES_ATOM_URL).send().await.map_err(PomeloError::Http)?;
+    if resp.status().as_u16() == 404 {
+        return Ok(up_to_date_info(current_version));
+    }
+    if !resp.status().is_success() {
+        return Err(PomeloError::Verify(format!(
+            "更新服务暂时不可用（{}），请稍后重试或前往发布页查看",
+            resp.status()
+        )));
+    }
+    let xml = resp.text().await.map_err(PomeloError::Http)?;
+    let allow_pre = channel.eq_ignore_ascii_case("beta");
+    let entries = parse_releases_atom(&xml);
+    let best = entries
+        .into_iter()
+        .filter(|(tag, _, _)| allow_pre || !tag.contains('-'))
+        .max_by(|a, b| compare_semver(&a.0, &b.0));
+
+    let Some((tag, published_at, html_url)) = best else {
+        return Ok(up_to_date_info(current_version));
+    };
+
+    let latest = tag.trim().trim_start_matches(['v', 'V']).to_string();
+    let has_update = compare_semver(&latest, current_version) == Ordering::Greater;
+    let prerelease = tag.contains('-');
+    let mut asset_name = default_platform_asset_name().map(str::to_string);
+    let mut download_url = asset_name
+        .as_ref()
+        .map(|n| format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{n}"));
+    let mut sha256 = None;
+
+    if has_update {
+        if let Some(ref fname) = asset_name {
+            let sums_url = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/SHA256SUMS.txt");
+            if let Ok(r) = client.get(&sums_url).send().await {
+                if r.status().is_success() {
+                    if let Ok(text) = r.text().await {
+                        sha256 = parse_sha256sums(&text, fname);
+                    }
+                }
+            }
+            // 若确认下载链接不存在则清空 download_url，引导用户前往发布页
+            if let Some(ref durl) = download_url {
+                if let Ok(hr) = client.head(durl).send().await {
+                    if hr.status().as_u16() == 404 {
+                        asset_name = None;
+                        download_url = None;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(UpdateInfo {
+        current_version: current_version.trim().trim_start_matches(['v', 'V']).to_string(),
+        latest_version: latest,
+        has_update,
+        prerelease,
+        published_at,
+        notes: String::new(),
+        html_url,
+        asset_name,
+        download_url,
+        asset_size: None,
+        sha256,
+    })
+}
+
 /// 查询 GitHub Releases 获取当前通道（`stable` | `beta`）最新版本信息。
+/// 当 `api.github.com` 遭遇匿名 IP 限流（403/429）时自动无感回退至 `releases.atom`。
 pub async fn check_update(current_version: &str, channel: &str) -> Result<UpdateInfo> {
     let client = http_client()?;
-    let resp = client
+    let api_resp = client
         .get(RELEASES_API_URL)
         .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
-        .await
-        .map_err(PomeloError::Http)?;
+        .await;
 
-    if !resp.status().is_success() {
-        let code = resp.status();
-        if code.as_u16() == 404 {
-            return Ok(UpdateInfo {
-                current_version: current_version.to_string(),
-                latest_version: current_version.to_string(),
-                has_update: false,
-                prerelease: false,
-                published_at: String::new(),
-                notes: String::new(),
-                html_url: RELEASES_WEB_URL.into(),
-                asset_name: None,
-                download_url: None,
-                asset_size: None,
-                sha256: None,
-            });
+    let resp = match api_resp {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) if r.status().as_u16() == 404 => return Ok(up_to_date_info(current_version)),
+        Ok(r) if matches!(r.status().as_u16(), 403 | 429) => {
+            return check_update_via_atom(&client, current_version, channel).await;
         }
-        return Err(PomeloError::Verify(format!("更新检查返回异常状态码：{code}")));
-    }
+        Ok(r) => {
+            let code = r.status();
+            if let Ok(fallback) = check_update_via_atom(&client, current_version, channel).await {
+                return Ok(fallback);
+            }
+            return Err(PomeloError::Verify(format!("更新检查返回异常状态码：{code}")));
+        }
+        Err(e) => {
+            if let Ok(fallback) = check_update_via_atom(&client, current_version, channel).await {
+                return Ok(fallback);
+            }
+            return Err(PomeloError::Http(e));
+        }
+    };
 
     let releases: Vec<GhRelease> = resp
         .json()
@@ -236,19 +369,7 @@ pub async fn check_update(current_version: &str, channel: &str) -> Result<Update
         .map_err(PomeloError::Http)?;
 
     let Some((mut info, sums_url)) = pick_release_for_channel(&releases, current_version, channel) else {
-        return Ok(UpdateInfo {
-            current_version: current_version.to_string(),
-            latest_version: current_version.to_string(),
-            has_update: false,
-            prerelease: false,
-            published_at: String::new(),
-            notes: String::new(),
-            html_url: RELEASES_WEB_URL.into(),
-            asset_name: None,
-            download_url: None,
-            asset_size: None,
-            sha256: None,
-        });
+        return Ok(up_to_date_info(current_version));
     };
 
     if let (Some(url), Some(asset_name)) = (sums_url, info.asset_name.as_deref()) {
@@ -424,5 +545,29 @@ mod tests {
         assert_eq!(beta.latest_version, "0.3.0-beta.1");
         assert!(beta.has_update);
         assert!(beta.prerelease);
+    }
+
+    #[test]
+    fn parses_releases_atom_feed() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.2.0-beta.1</id>
+    <updated>2026-12-14T10:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/youziawa/PomeloLauncher/releases/tag/v0.2.0-beta.1"/>
+    <title>v0.2.0-beta.1</title>
+  </entry>
+  <entry>
+    <id>tag:github.com,2008:Repository/1/v0.1.5</id>
+    <updated>2026-12-12T08:00:00Z</updated>
+    <link rel="alternate" type="text/html" href="https://github.com/youziawa/PomeloLauncher/releases/tag/v0.1.5"/>
+    <title>v0.1.5</title>
+  </entry>
+</feed>"#;
+        let parsed = parse_releases_atom(xml);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].0, "v0.2.0-beta.1");
+        assert_eq!(parsed[1].0, "v0.1.5");
+        assert_eq!(parsed[1].1, "2026-12-12T08:00:00Z");
     }
 }
