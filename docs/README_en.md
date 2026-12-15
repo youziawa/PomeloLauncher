@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="../src-tauri/app/icons/128x128@2x.png" alt="PomeloLauncher Logo" width="112" />
+<img src="../apps/desktop/icons/128x128@2x.png" alt="PomeloLauncher Logo" width="112" />
 
 # PomeloLauncher
 
@@ -44,35 +44,34 @@ All core launcher logic lives in a UI-agnostic Rust workspace, paired with a nat
 
 ```powershell
 # 1. Build frontend assets
-pnpm --dir ui install
-pnpm --dir ui typecheck
-pnpm --dir ui build
+pnpm --dir apps/frontend install
+pnpm --dir apps/frontend typecheck
+pnpm --dir apps/frontend build
 
 # 2. Run Rust workspace tests & build CLI
-cargo test --manifest-path src-tauri/Cargo.toml --workspace
-cargo build --release --manifest-path src-tauri/Cargo.toml -p pomelo-cli
+cargo test --workspace
+cargo build --release -p pomelo-cli
 
 # 3. Build Windows standalone desktop executable (MSVC)
-cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/app/Cargo.toml
+cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path apps/desktop/Cargo.toml
 ```
 
-The compiled executable will be at `src-tauri/app/target/release/pomelo-launcher.exe`.
+The compiled executable will be at `apps/desktop/target/release/pomelo-launcher.exe`.
 
 ## Repository Structure
 
 ```text
 PomeloLauncher/
 ├── .github/                      # Issue templates & GitHub Actions CI workflows
+├── apps/
+│   ├── desktop/                  # Tauri 2 desktop shell & icons
+│   └── frontend/                 # React 18 + TypeScript + Vite frontend
+├── crates/
+│   ├── pomelo-core/              # UI-agnostic core library & crash diagnosis rules
+│   ├── pomelo-downloader/        # Concurrent ranged downloader & integrity checks
+│   └── pomelo-cli/               # CLI tool (java / versions / install / launch / info)
 ├── docs/                         # Multilingual documentation
-├── rules/
-│   └── crash/default.toml        # External TOML crash diagnosis rules
-├── src-tauri/
-│   ├── crates/
-│   │   ├── pomelo-core/          # UI-agnostic core library
-│   │   ├── pomelo-downloader/    # Concurrent ranged downloader & integrity checks
-│   │   └── pomelo-cli/           # CLI tool (java / versions / install / launch / info)
-│   └── app/                      # Tauri 2 desktop shell & icons
-├── ui/                           # React 18 + TypeScript + Vite frontend
+├── Cargo.toml                    # Root Rust workspace manifest
 ├── LICENSE                       # GNU GPL-3.0-only License
 └── README.md
 ```

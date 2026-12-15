@@ -1,13 +1,13 @@
 # Dependencies & build outputs
 node_modules/
-ui/node_modules/
-ui/dist/
+apps/frontend/node_modules/
+apps/frontend/dist/
 dist/
 .vite/
-src-tauri/target/
-src-tauri/app/target/
-src-tauri/app/target-*/
-src-tauri/app/gen/
+target/
+apps/desktop/target/
+apps/desktop/target-*/
+apps/desktop/gen/
 
 # Runtime & launcher data
 .minecraft/

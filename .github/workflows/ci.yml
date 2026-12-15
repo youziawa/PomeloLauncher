@@ -19,14 +19,14 @@ jobs:
         with:
           node-version: 20
           cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
-      - run: pnpm --dir ui install --frozen-lockfile
-      - run: pnpm --dir ui typecheck
-      - run: pnpm --dir ui build
+          cache-dependency-path: apps/frontend/pnpm-lock.yaml
+      - run: pnpm --dir apps/frontend install --frozen-lockfile
+      - run: pnpm --dir apps/frontend typecheck
+      - run: pnpm --dir apps/frontend build
       - uses: actions/upload-artifact@v4
         with:
-          name: ui-dist
-          path: ui/dist
+          name: frontend-dist
+          path: apps/frontend/dist
 
   rust:
     name: Rust Core Tests & App Check
@@ -36,11 +36,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: ui-dist
-          path: ui/dist
+          name: frontend-dist
+          path: apps/frontend/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
-      - run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
-      - run: cargo check --manifest-path src-tauri/app/Cargo.toml
+          workspaces: |
+            .
+            apps/desktop
+      - run: cargo test --workspace
+      - run: cargo check --manifest-path apps/desktop/Cargo.toml

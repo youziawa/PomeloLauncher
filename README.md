@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="src-tauri/app/icons/128x128@2x.png" alt="PomeloLauncher Logo" width="112" />
+<img src="apps/desktop/icons/128x128@2x.png" alt="PomeloLauncher Logo" width="112" />
 
 # PomeloLauncher（柚子启动器）
 
@@ -38,13 +38,13 @@
 
 项目采用 **「前端展示层 — Tauri 薄壳层 — 纯 Rust 核心工作区」** 三层解耦设计：
 
-- **前端展示层 (`ui/`)**：基于 React 18 + TypeScript + Vite，负责界面交互、多语种切换与 `skinview3d` 实时渲染，所有系统调用统一收敛于 `desktop.ts` IPC 入口，无模拟数据或冗余状态。
-- **桌面壳层 (`src-tauri/app`)**：极薄的 Tauri 2 宿主壳，仅负责窗口控制、原生文件对话框、Windows 凭据管理器对接及命令路由，核心逻辑零侵入。
-- **纯 Rust 核心工作区 (`src-tauri/crates/`)**：
-  - `pomelo-core`：无 UI 依赖的核心业务库，涵盖版本解析、加载器安装、实例隔离、账户鉴权、启动流水线、内容管理、崩溃诊断与自更新，拥有 **87 项工作区单元测试**保障。
+- **前端展示层 (`apps/frontend`)**：基于 React 18 + TypeScript + Vite，按 `api` / `components` / `pages` / `store` / `utils` 清晰分层，所有系统调用统一收敛于 `api/desktop.ts` IPC 入口。
+- **桌面壳层 (`apps/desktop`)**：极薄的 Tauri 2 宿主壳，仅负责窗口控制、原生文件对话框、Windows 凭据管理器对接及命令路由，核心逻辑零侵入。
+- **纯 Rust 核心工作区 (`crates/`)**：
+  - `pomelo-core`：无 UI 依赖的核心业务库，按 `auth`、`minecraft`、`instance`、`resources`、`runtime`、`diagnostics` 领域划分模块，拥有 **87 项工作区单元测试**保障。
   - `pomelo-downloader`：独立的异步并发下载与校验引擎。
   - `pomelo-cli`：与桌面端同源的无界面命令行工具，可脱离桌面独立完成安装与启动。
-- **外置规则与标准存储**：崩溃诊断规则独立存放于 `rules/crash/default.toml`，游戏数据严格落盘于标准 `.minecraft` 目录结构。
+- **外置规则与标准存储**：崩溃诊断规则独立存放于 `crates/pomelo-core/assets/crash-rules.toml`，游戏数据严格落盘于标准 `.minecraft` 目录结构。
 
 ---
 
@@ -71,19 +71,19 @@
 
 ```powershell
 # 1. 构建前端
-pnpm --dir ui install
-pnpm --dir ui typecheck
-pnpm --dir ui build
+pnpm --dir apps/frontend install
+pnpm --dir apps/frontend typecheck
+pnpm --dir apps/frontend build
 
 # 2. 运行核心测试与构建 CLI
-cargo test --manifest-path src-tauri/Cargo.toml --workspace
-cargo build --release --manifest-path src-tauri/Cargo.toml -p pomelo-cli
+cargo test --workspace
+cargo build --release -p pomelo-cli
 
 # 3. 构建桌面端单文件（Windows MSVC）
-cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/app/Cargo.toml
+cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path apps/desktop/Cargo.toml
 ```
 
-桌面端产物位于 `src-tauri/app/target/release/pomelo-launcher.exe`。
+桌面端产物位于 `apps/desktop/target/release/pomelo-launcher.exe`。
 
 ---
 
@@ -92,15 +92,15 @@ cargo +stable-x86_64-pc-windows-msvc build --release --manifest-path src-tauri/a
 ```text
 PomeloLauncher/
 ├── .github/workflows/            # CI 检查与 Tag 自动发布工作流
+├── apps/
+│   ├── desktop/                  # Tauri 2 桌面应用外壳（MSVC 单文件发布）
+│   └── frontend/                 # React 18 + TypeScript + Vite 前端工程
+├── crates/
+│   ├── pomelo-core/              # 无 UI 核心库（按领域分层 + 内置崩溃规则集）
+│   ├── pomelo-downloader/        # 并发下载与校验引擎
+│   └── pomelo-cli/               # 同源命令行工具
 ├── docs/                         # 多语言文档
-├── rules/crash/default.toml      # 外置崩溃诊断规则集
-├── src-tauri/
-│   ├── crates/
-│   │   ├── pomelo-core/          # 无 UI 核心库
-│   │   ├── pomelo-downloader/    # 并发下载与校验引擎
-│   │   └── pomelo-cli/           # 同源命令行工具
-│   └── app/                      # Tauri 2 桌面应用外壳
-├── ui/                           # React + TypeScript 前端工程
+├── Cargo.toml                    # 顶层 Rust 工作区清单
 └── LICENSE                       # GNU GPL-3.0-only
 ```
 
@@ -108,6 +108,6 @@ PomeloLauncher/
 
 ## 参与贡献与开源协议
 
-欢迎通过 [Issues](https://github.com/youziawa/PomeloLauncher/issues) 反馈问题（请尽量附带运行目录下的 `logs/launcher.log` 与 `logs/latest.log`）。提交 PR 前请确保 `pnpm --dir ui typecheck`、`pnpm --dir ui build` 与 `cargo test --manifest-path src-tauri/Cargo.toml --workspace` 全部通过。
+欢迎通过 [Issues](https://github.com/youziawa/PomeloLauncher/issues) 反馈问题（请尽量附带运行目录下的 `logs/launcher.log` 与 `logs/latest.log`）。提交 PR 前请确保 `pnpm --dir apps/frontend typecheck`、`pnpm --dir apps/frontend build` 与 `cargo test --workspace` 全部通过。
 
 本项目基于 [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE) 开源，严格遵循 Clean-room 独立实现规范。

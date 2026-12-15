@@ -37,13 +37,13 @@ jobs:
         with:
           node-version: 20
           cache: pnpm
-          cache-dependency-path: ui/pnpm-lock.yaml
+          cache-dependency-path: apps/frontend/pnpm-lock.yaml
 
       - name: Build Frontend
         run: |
-          pnpm --dir ui install --frozen-lockfile
-          pnpm --dir ui typecheck
-          pnpm --dir ui build
+          pnpm --dir apps/frontend install --frozen-lockfile
+          pnpm --dir apps/frontend typecheck
+          pnpm --dir apps/frontend build
 
       - name: Setup Rust (MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -54,20 +54,20 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
-            src-tauri
-            src-tauri/app
+            .
+            apps/desktop
 
       - name: Run Core Unit Tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml --workspace
+        run: cargo test --workspace
 
       - name: Build MSVC Release Binary
-        run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path src-tauri/app/Cargo.toml
+        run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path apps/desktop/Cargo.toml
 
       - name: Package Artifacts & SHA256SUMS
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          $exe = "src-tauri/app/target/x86_64-pc-windows-msvc/release/pomelo-launcher.exe"
+          $exe = "apps/desktop/target/x86_64-pc-windows-msvc/release/pomelo-launcher.exe"
           $out = "dist-release/pomelo-launcher-windows-x64.exe"
           Copy-Item $exe $out -Force
           $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
