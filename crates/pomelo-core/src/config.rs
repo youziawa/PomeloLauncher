@@ -48,6 +48,10 @@ pub struct AppConfig {
     pub update_channel: String,
     #[serde(default = "default_true_cfg")]
     pub auto_check_update: bool,
+    #[serde(default = "default_true_cfg")]
+    pub auto_update_crash_rules: bool,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 fn default_update_channel() -> String {
@@ -94,6 +98,8 @@ impl Default for AppConfig {
             curseforge_key: String::new(),
             update_channel: "stable".into(),
             auto_check_update: true,
+            auto_update_crash_rules: true,
+            onboarding_completed: false,
         }
     }
 }
@@ -236,9 +242,18 @@ pub fn load_config(root: &Path) -> AppConfig {
     let Ok(text) = std::fs::read_to_string(path) else {
         return AppConfig::default().normalized();
     };
-    serde_json::from_str::<AppConfig>(&text)
+    let had_onboarding_key = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.as_object().map(|o| o.contains_key("onboarding_completed")))
+        .unwrap_or(false);
+    let mut cfg = serde_json::from_str::<AppConfig>(&text)
         .unwrap_or_default()
-        .normalized()
+        .normalized();
+    // 老用户升级到带首次运行向导的新版本时，已有 config.json 自动视为已完成引导，不打扰
+    if !had_onboarding_key {
+        cfg.onboarding_completed = true;
+    }
+    cfg
 }
 
 pub fn save_config(root: &Path, cfg: &AppConfig) -> Result<()> {
@@ -432,6 +447,48 @@ pub fn query_system_memory() -> SystemMemoryStats {
                 let used_mb = total_mb.saturating_sub(available_mb);
                 return SystemMemoryStats { total_mb, available_mb, used_mb };
             }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let total_bytes = std::process::Command::new("sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        if total_bytes > 0 {
+            let total_mb = (total_bytes >> 20).max(1024);
+            let mut avail_mb = total_mb / 2;
+            if let Ok(out) = std::process::Command::new("vm_stat").output() {
+                if let Ok(text) = String::from_utf8(out.stdout) {
+                    let mut page_size: u64 = 4096;
+                    let mut free_pages: u64 = 0;
+                    for line in text.lines() {
+                        if let Some(pos) = line.find("page size of ") {
+                            let rest = &line[pos + 13..];
+                            if let Some(n) = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok()) {
+                                page_size = n;
+                            }
+                        } else if line.starts_with("Pages free:")
+                            || line.starts_with("Pages inactive:")
+                            || line.starts_with("Pages speculative:")
+                        {
+                            if let Some(val) = line.split(':').nth(1) {
+                                let num = val.trim().trim_end_matches('.').parse::<u64>().unwrap_or(0);
+                                free_pages = free_pages.saturating_add(num);
+                            }
+                        }
+                    }
+                    let calc = (free_pages.saturating_mul(page_size)) >> 20;
+                    if calc > 0 {
+                        avail_mb = calc.min(total_mb);
+                    }
+                }
+            }
+            let used_mb = total_mb.saturating_sub(avail_mb);
+            return SystemMemoryStats { total_mb, available_mb: avail_mb, used_mb };
         }
     }
     SystemMemoryStats { total_mb: 16384, available_mb: 8192, used_mb: 8192 }

@@ -10,7 +10,8 @@ import Accounts, { AddAccountModal } from './pages/AccountsPage'
 import Settings from './pages/SettingsPage'
 import About from './pages/AboutPage'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal, PreflightModal } from './components/Modals'
-import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview } from './api/desktop'
+import { OnboardingWizard } from './components/OnboardingWizard'
+import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview, installDroppedContent, importDroppedModpack } from './api/desktop'
 import builtinWallpaper from './assets/wallpapers/pomelo-garden.jpg'
 
 const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings' | 'nav.about'; icon: string }[] = [
@@ -67,43 +68,103 @@ function Shell() {
   const app = useApp()
   const appRef = useRef(app)
   appRef.current = app
-  const [dragHot, setDragHot] = useState(false)
+  const [dragKind, setDragKind] = useState<null | 'ygg' | 'file'>(null)
   const [yggAsk, setYggAsk] = useState<YggPreview | null>(null)
   const activeDl = app.downloads.filter(d => d.status === 'downloading').length
 
   useEffect(() => {
-    const textDrag = (e: DragEvent) => {
+    const isFileDrag = (e: DragEvent) => {
+      const types = Array.from(e.dataTransfer?.types ?? [])
+      return types.includes('Files')
+    }
+    const isTextDrag = (e: DragEvent) => {
       const types = Array.from(e.dataTransfer?.types ?? [])
       return types.some(t => t === 'text/plain' || t === 'text' || t === 'text/uri-list')
     }
     const over = (e: DragEvent) => {
-      if (!textDrag(e)) return
+      const hasFile = isFileDrag(e)
+      const hasText = isTextDrag(e)
+      if (!hasFile && !hasText) return
       e.preventDefault()
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'
-      setDragHot(true)
+      setDragKind(hasFile ? 'file' : 'ygg')
     }
     const leave = (e: DragEvent) => {
-      if (e.relatedTarget == null) setDragHot(false)
+      if (e.relatedTarget == null) setDragKind(null)
     }
     const drop = (e: DragEvent) => {
-      if (!textDrag(e) && !e.dataTransfer?.files?.length) return
+      const hasFile = isFileDrag(e) || Boolean(e.dataTransfer?.files?.length)
+      const hasText = isTextDrag(e)
+      if (!hasFile && !hasText) return
       e.preventDefault()
-      setDragHot(false)
+      setDragKind(null)
       const transfer = e.dataTransfer
-      const read = async () => {
+      const dropTarget = (e.target as HTMLElement | null)?.closest?.('[data-drop-category]') as HTMLElement | null
+      const dropCategory = dropTarget?.dataset?.dropCategory as 'mods' | 'resourcepacks' | 'shaderpacks' | undefined
+      const dropInstance = dropTarget?.dataset?.dropInstance || appRef.current.currentId
+      const files = Array.from(transfer?.files ?? [])
+
+      const handle = async () => {
         let text = transfer?.getData('text/plain') || transfer?.getData('text') || transfer?.getData('text/uri-list') || ''
-        const file = transfer?.files?.[0]
-        if (!text.includes('authlib-injector:yggdrasil-server:') && file && file.size < 256 * 1024) {
-          text = await file.text()
+        const first = files[0]
+        if (!text.includes('authlib-injector:yggdrasil-server:') && first && first.size < 256 * 1024 && !/\.(jar|zip|mrpack)$/i.test(first.name)) {
+          text = await first.text()
         }
-        if (!text.includes('authlib-injector:yggdrasil-server:')) return
-        try {
-          setYggAsk(await previewYggdrasilDrop(text))
-        } catch (err) {
-          appRef.current.toast(String(err), 'warning')
+        if (text.includes('authlib-injector:yggdrasil-server:')) {
+          try {
+            setYggAsk(await previewYggdrasilDrop(text))
+          } catch (err) {
+            appRef.current.toast(String(err), 'warning')
+          }
+          return
+        }
+
+        if (files.length === 0) return
+
+        const t = appRef.current.t
+        let installedCount = 0
+        for (const f of files) {
+          const lower = f.name.toLowerCase()
+          const isPackZip = lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')
+          if (isPackZip) {
+            try {
+              appRef.current.toast(t('shell.dropImportingPack', { name: f.name }), 'info')
+              const bytes = Array.from(new Uint8Array(await f.arrayBuffer()))
+              const summary = await importDroppedModpack(f.name, bytes)
+              appRef.current.toast(summary || t('shell.dropPackSuccess', { name: f.name }), 'success')
+              await appRef.current.reloadInstances()
+            } catch (err) {
+              appRef.current.toast(t('shell.dropFailed', { name: f.name, err: String(err) }), 'danger')
+            }
+            continue
+          }
+
+          if (lower.endsWith('.jar') || (lower.endsWith('.zip') && (dropCategory === 'resourcepacks' || dropCategory === 'shaderpacks'))) {
+            if (!dropInstance) {
+              appRef.current.toast(t('shell.dropNeedInstance'), 'warning')
+              continue
+            }
+            const cat: 'mods' | 'resourcepacks' | 'shaderpacks' = lower.endsWith('.jar')
+              ? 'mods'
+              : (dropCategory === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks')
+            try {
+              const bytes = Array.from(new Uint8Array(await f.arrayBuffer()))
+              await installDroppedContent(dropInstance, cat, f.name, bytes)
+              installedCount++
+            } catch (err) {
+              appRef.current.toast(t('shell.dropFailed', { name: f.name, err: String(err) }), 'danger')
+            }
+          } else {
+            appRef.current.toast(t('shell.dropUnsupported', { name: f.name }), 'warning')
+          }
+        }
+        if (installedCount > 0 && dropInstance) {
+          appRef.current.toast(t('shell.dropInstalledCount', { count: installedCount }), 'success')
+          window.dispatchEvent(new CustomEvent('pomelo:instance-content-changed', { detail: { id: dropInstance } }))
+          await appRef.current.reloadInstances()
         }
       }
-      void read()
+      void handle()
     }
     window.addEventListener('dragover', over, true)
     window.addEventListener('dragleave', leave, true)
@@ -200,6 +261,7 @@ function Shell() {
       </div>
 
       {/* 弹层 */}
+      {app.showOnboarding && <OnboardingWizard />}
       {app.modal?.type === 'add-account' && <AddAccountModal />}
       {app.modal?.type === 'new-instance' && <NewInstanceModal />}
       {app.modal?.type === 'install' && <InstallModal res={app.modal.res} />}
@@ -208,9 +270,11 @@ function Shell() {
       {app.modal?.type === 'preflight' && (
         <PreflightModal inst={app.modal.inst} report={app.modal.report} serverOverride={app.modal.serverOverride} />
       )}
-      {dragHot && (
+      {dragKind && (
         <div className="ygg-drop-overlay" aria-hidden>
-          <div className="ygg-drop-box">{app.t('shell.yggDropHint')}</div>
+          <div className="ygg-drop-box">
+            {dragKind === 'file' ? app.t('shell.fileDropHint') : app.t('shell.yggDropHint')}
+          </div>
         </div>
       )}
       {yggAsk && (

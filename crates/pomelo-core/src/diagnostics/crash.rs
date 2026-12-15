@@ -50,10 +50,65 @@ fn severity_rank(s: &str) -> u8 {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CrashRulesStatus {
+    pub count: usize,
+    pub source: String,
+    pub updated_at: Option<String>,
+}
+
+const REMOTE_RULES_URLS: &[&str] = &[
+    "https://raw.githubusercontent.com/youziawa/PomeloLauncher/main/crates/pomelo-core/assets/crash-rules.toml",
+    "https://cdn.jsdelivr.net/gh/youziawa/PomeloLauncher@main/crates/pomelo-core/assets/crash-rules.toml",
+];
+
+fn remote_rules_path(data_root: &Path) -> PathBuf {
+    data_root.join("rules").join("crash").join("default.toml")
+}
+
+/// 校验崩溃规则 TOML 合法性：格式正确、至少 10 条规则、所有正则可编译。
+pub fn validate_rules_toml(raw: &str) -> Result<Vec<CrashRule>> {
+    let parsed: RulesFile = toml::from_str(raw)
+        .map_err(|e| PomeloError::Verify(format!("崩溃规则 TOML 解析失败：{e}")))?;
+    if parsed.rules.len() < 10 {
+        return Err(PomeloError::Verify(format!(
+            "规则数量异常偏少（仅 {} 条），已拒绝覆盖",
+            parsed.rules.len()
+        )));
+    }
+    for r in &parsed.rules {
+        if r.id.trim().is_empty() || r.title.trim().is_empty() || r.patterns.is_empty() {
+            return Err(PomeloError::Verify(format!(
+                "规则 '{}' 缺少必要字段",
+                r.id
+            )));
+        }
+        for pat in &r.patterns {
+            Regex::new(pat).map_err(|e| {
+                PomeloError::Verify(format!("规则 '{}' 正则无效（{}）：{e}", r.id, pat))
+            })?;
+        }
+    }
+    Ok(parsed.rules)
+}
+
 pub fn load_rules(data_root: Option<&Path>) -> Vec<CrashRule> {
-    let mut rules = Vec::new();
+    let mut rules: Vec<CrashRule> = Vec::new();
+    let mut by_id = std::collections::HashMap::<String, usize>::new();
+    let mut merge = |incoming: Vec<CrashRule>| {
+        for r in incoming {
+            if let Some(&idx) = by_id.get(&r.id) {
+                rules[idx] = r;
+            } else {
+                let idx = rules.len();
+                by_id.insert(r.id.clone(), idx);
+                rules.push(r);
+            }
+        }
+    };
+
     if let Ok(parsed) = toml::from_str::<RulesFile>(BUILTIN_RULES_TOML) {
-        rules.extend(parsed.rules);
+        merge(parsed.rules);
     }
     if let Some(root) = data_root {
         let dir = root.join("rules").join("crash");
@@ -67,13 +122,73 @@ pub fn load_rules(data_root: Option<&Path>) -> Vec<CrashRule> {
             for p in paths {
                 if let Ok(text) = std::fs::read_to_string(&p) {
                     if let Ok(parsed) = toml::from_str::<RulesFile>(&text) {
-                        rules.extend(parsed.rules);
+                        merge(parsed.rules);
                     }
                 }
             }
         }
     }
     rules
+}
+
+/// 返回当前崩溃规则库的条数、来源（内置/本地缓存）与最后更新时间。
+pub fn rules_status(data_root: Option<&Path>) -> CrashRulesStatus {
+    let count = load_rules(data_root).len();
+    let cached = data_root.map(remote_rules_path).filter(|p| p.is_file());
+    if let Some(path) = cached {
+        let updated_at = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs().to_string());
+        CrashRulesStatus {
+            count,
+            source: "remote".into(),
+            updated_at,
+        }
+    } else {
+        CrashRulesStatus {
+            count,
+            source: "builtin".into(),
+            updated_at: None,
+        }
+    }
+}
+
+/// 从远程仓库拉取最新 `crash-rules.toml`，校验通过后原子写入本地缓存目录。
+pub async fn update_remote_rules(data_root: &Path) -> Result<CrashRulesStatus> {
+    let client = crate::http_client(
+        reqwest::Client::builder()
+            .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
+            .timeout(std::time::Duration::from_secs(15)),
+    )
+    .build()
+    .map_err(PomeloError::Http)?;
+
+    let mut last_err = String::from("无法连接远程规则库");
+    for url in REMOTE_RULES_URLS {
+        match client.get(*url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.text().await {
+                    Ok(body) => {
+                        validate_rules_toml(&body)?;
+                        let dst = remote_rules_path(data_root);
+                        if let Some(parent) = dst.parent() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        let tmp = dst.with_extension("toml.tmp");
+                        std::fs::write(&tmp, body.as_bytes())?;
+                        std::fs::rename(&tmp, &dst)?;
+                        return Ok(rules_status(Some(data_root)));
+                    }
+                    Err(e) => last_err = format!("读取远程规则失败：{e}"),
+                }
+            }
+            Ok(resp) => last_err = format!("远程规则返回 HTTP {}", resp.status()),
+            Err(e) => last_err = format!("请求远程规则失败：{e}"),
+        }
+    }
+    Err(PomeloError::Verify(last_err))
 }
 
 /// 根据日志与已安装模组进行规则匹配与肇事模组定位。
@@ -338,5 +453,16 @@ mod tests {
         assert!(!cleaned.contains("192.168.1.50"));
         assert!(cleaned.contains("127.0.0.1"));
         assert!(cleaned.contains("<player>"));
+    }
+
+    #[test]
+    fn builtin_crash_rules_has_50_plus_valid_unique_rules() {
+        let rules = validate_rules_toml(BUILTIN_RULES_TOML).expect("builtin rules must be valid");
+        assert!(rules.len() >= 50, "expected >= 50 rules, got {}", rules.len());
+        let mut ids = std::collections::HashSet::new();
+        for r in &rules {
+            assert!(ids.insert(r.id.clone()), "duplicate rule id: {}", r.id);
+        }
+        assert!(validate_rules_toml("[[rules]]\nid = \"bad\"\ntitle = \"x\"\npatterns = [\"[\"]\ncause = \"c\"\nsuggestion = \"s\"\n").is_err());
     }
 }

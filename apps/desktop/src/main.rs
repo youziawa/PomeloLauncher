@@ -2587,45 +2587,141 @@ async fn install_curse_file(
 #[derive(Serialize)]
 struct ModUpdateInfo {
     name: String,
+    source: String,
     latest_version_id: String,
     latest_version_number: String,
     filename: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curse_mod_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curse_file_id: Option<i64>,
 }
 
 #[tauri::command]
 async fn check_mod_updates(state: State<'_, AppState>, id: String) -> Result<Vec<ModUpdateInfo>, String> {
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
-    let game_dir = store.game_dir_for(&inst.id, &cfg_of(&state));
+    let cfg = cfg_of(&state);
+    let game_dir = store.game_dir_for(&inst.id, &cfg);
     let mods = pomelo_core::content::list_mods(&game_dir);
-    let mut hash_to_name = std::collections::HashMap::new();
-    let mut hashes = Vec::new();
-    for m in mods {
-        if let Ok(Some(h)) = pomelo_core::content::sha1_of_mod(&game_dir, &m.name) {
-            hash_to_name.insert(h.clone(), m.name);
-            hashes.push(h);
-        }
+    if mods.is_empty() {
+        return Ok(Vec::new());
     }
-    let updates = pomelo_core::modrinth::check_updates(&hashes, &inst.mc_version, Some(&inst.loader))
-        .await
-        .map_err(|e| e.to_string())?;
+
+    // 1. 批量计算 SHA-1（用于 Modrinth）
+    let game_dir_sha = game_dir.clone();
+    let mod_names: Vec<String> = mods.iter().map(|m| m.name.clone()).collect();
+    let (hash_to_name, hashes) = tokio::task::spawn_blocking(move || {
+        let mut map = std::collections::HashMap::new();
+        let mut list = Vec::new();
+        for name in mod_names {
+            if let Ok(Some(h)) = pomelo_core::content::sha1_of_mod(&game_dir_sha, &name) {
+                map.insert(h.clone(), name);
+                list.push(h);
+            }
+        }
+        (map, list)
+    })
+    .await
+    .map_err(|e| format!("计算模组哈希失败：{e}"))?;
+
     let mut out = Vec::new();
-    for (hash, ver) in updates {
-        let Some(old_name) = hash_to_name.get(&hash) else { continue };
-        let Some(file) = ver.primary_file() else { continue };
-        let remote_sha1 = file.hashes.get("sha1").map(String::as_str).unwrap_or("");
-        if !remote_sha1.is_empty() && remote_sha1 != hash {
-            out.push(ModUpdateInfo {
-                name: old_name.clone(),
-                latest_version_id: ver.id.clone(),
-                latest_version_number: ver.version_number.clone(),
-                filename: file.filename.clone(),
-            });
+    let mut matched_names = std::collections::HashSet::new();
+
+    if !hashes.is_empty() {
+        if let Ok(updates) = pomelo_core::modrinth::check_updates(&hashes, &inst.mc_version, Some(&inst.loader)).await {
+            for (hash, ver) in updates {
+                let Some(old_name) = hash_to_name.get(&hash) else { continue };
+                matched_names.insert(old_name.clone());
+                let Some(file) = ver.primary_file() else { continue };
+                let remote_sha1 = file.hashes.get("sha1").map(String::as_str).unwrap_or("");
+                if !remote_sha1.is_empty() && remote_sha1 != hash {
+                    out.push(ModUpdateInfo {
+                        name: old_name.clone(),
+                        source: "modrinth".into(),
+                        latest_version_id: ver.id.clone(),
+                        latest_version_number: ver.version_number.clone(),
+                        filename: file.filename.clone(),
+                        curse_mod_id: None,
+                        curse_file_id: None,
+                    });
+                }
+            }
         }
     }
+
+    // 2. 对未在 Modrinth 命中的模组计算 CurseForge MurmurHash2 指纹并查 `/v1/fingerprints/432`
+    let unmatched: Vec<String> = mods
+        .iter()
+        .map(|m| m.name.clone())
+        .filter(|n| !matched_names.contains(n))
+        .collect();
+    if !unmatched.is_empty() {
+        let game_dir_fp = game_dir.clone();
+        let (fp_to_name, fps) = tokio::task::spawn_blocking(move || {
+            let mut map = std::collections::HashMap::new();
+            let mut list = Vec::new();
+            for name in unmatched {
+                if let Ok(Some(fp)) = pomelo_core::content::murmur2_of_mod(&game_dir_fp, &name) {
+                    map.insert(fp, name);
+                    list.push(fp);
+                }
+            }
+            (map, list)
+        })
+        .await
+        .map_err(|e| format!("计算 CurseForge 指纹失败：{e}"))?;
+
+        if !fps.is_empty() {
+            if let Ok(matches) = pomelo_core::curseforge::match_fingerprints(&cfg.curseforge_key, &fps).await {
+                let api_key = cfg.curseforge_key.clone();
+                let mc_ver = inst.mc_version.clone();
+                let loader = inst.loader.clone();
+                let mut join_set = tokio::task::JoinSet::new();
+                for (fp, m) in matches {
+                    let Some(old_name) = fp_to_name.get(&fp).cloned() else { continue };
+                    let key = api_key.clone();
+                    let mv = mc_ver.clone();
+                    let ld = loader.clone();
+                    join_set.spawn(async move {
+                        let latest = pomelo_core::curseforge::find_latest_compatible_file(
+                            &key,
+                            m.mod_id,
+                            &mv,
+                            &ld,
+                            m.file_id,
+                            &m.latest_files,
+                        )
+                        .await;
+                        (old_name, m.mod_id, latest)
+                    });
+                }
+                while let Some(joined) = join_set.join_next().await {
+                    let Ok((old_name, mod_id, latest_opt)) = joined else { continue };
+                    let Some(latest) = latest_opt else { continue };
+                    let ver_label = if latest.display_name.is_empty() {
+                        latest.file_name.clone()
+                    } else {
+                        latest.display_name.clone()
+                    };
+                    out.push(ModUpdateInfo {
+                        name: old_name,
+                        source: "curseforge".into(),
+                        latest_version_id: latest.id.to_string(),
+                        latest_version_number: ver_label,
+                        filename: latest.file_name,
+                        curse_mod_id: Some(mod_id),
+                        curse_file_id: Some(latest.id),
+                    });
+                }
+            }
+        }
+    }
+
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn update_instance_mod(
     app: tauri::AppHandle,
@@ -2633,35 +2729,54 @@ async fn update_instance_mod(
     id: String,
     old_name: String,
     version_id: String,
+    source: Option<String>,
+    curse_mod_id: Option<i64>,
+    curse_file_id: Option<i64>,
     task_id: Option<String>,
 ) -> Result<String, String> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
-    let game_dir = store.game_dir_for(&inst.id, &cfg_of(&state));
+    let cfg = cfg_of(&state);
+    let game_dir = store.game_dir_for(&inst.id, &cfg);
     let was_enabled = pomelo_core::content::list_mods(&game_dir)
         .into_iter()
         .find(|m| m.name == old_name)
         .map(|m| m.enabled)
         .unwrap_or(true);
-    let ver = pomelo_core::modrinth::version_by_id(&version_id).await.map_err(|e| e.to_string())?;
-    let file = ver.primary_file().ok_or_else(|| "新版没有可下载文件".to_string())?;
-    let safe_name = validate_safe_file(&file.filename)?;
+
+    let (dl_url, safe_name, sha1, size) = if source.as_deref() == Some("curseforge") {
+        let mod_id = curse_mod_id.ok_or_else(|| "缺少 CurseForge 模组 ID".to_string())?;
+        let file_id = curse_file_id
+            .or_else(|| version_id.parse::<i64>().ok())
+            .ok_or_else(|| "缺少 CurseForge 文件 ID".to_string())?;
+        let (url, file) = pomelo_core::curseforge::resolve_download(&cfg.curseforge_key, mod_id, file_id)
+            .await
+            .map_err(|e| e.to_string())?;
+        let safe = validate_safe_file(&file.file_name)?;
+        (url, safe, file.sha1, if file.size > 0 { Some(file.size) } else { None })
+    } else {
+        let ver = pomelo_core::modrinth::version_by_id(&version_id).await.map_err(|e| e.to_string())?;
+        let file = ver.primary_file().ok_or_else(|| "新版没有可下载文件".to_string())?;
+        let safe = validate_safe_file(&file.filename)?;
+        (file.url.clone(), safe, file.hashes.get("sha1").cloned(), Some(file.size))
+    };
+
     let target = game_dir.join("mods").join(if was_enabled {
         safe_name.clone()
     } else {
         format!("{safe_name}.disabled")
     });
     let item = DownloadItem {
-        url: file.url.clone(),
+        url: dl_url,
         target,
-        sha1: file.hashes.get("sha1").cloned(),
-        size: Some(file.size),
+        sha1,
+        size,
     };
     let ah = app.clone();
     let tid_cb = tid.clone();
     let fname = safe_name.clone();
-    Downloader::new(true, 4)
+    Downloader::new(cfg.source != "official", cfg.concurrency.max(4))
         .download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
             let tot = total.unwrap_or(0) as usize;
             let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
@@ -2680,6 +2795,62 @@ async fn update_instance_mod(
         let _ = pomelo_core::content::delete_mod(&game_dir, &old_name);
     }
     Ok(safe_name)
+}
+
+#[tauri::command]
+fn install_dropped_content(
+    state: State<AppState>,
+    id: String,
+    category: String,
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    let game_dir = store_of(&state).game_dir_for(&id, &cfg_of(&state));
+    pomelo_core::content::install_dropped_bytes(&game_dir, &category, &file_name, &bytes)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn import_dropped_modpack(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    file_name: String,
+    bytes: Vec<u8>,
+    task_id: Option<String>,
+) -> Result<String, String> {
+    let safe_name = validate_safe_file(&file_name)?;
+    let lower = safe_name.to_ascii_lowercase();
+    if !lower.ends_with(".mrpack") && !lower.ends_with(".zip") {
+        return Err("仅支持拖入 .mrpack 或 .zip 格式的整合包".into());
+    }
+    let cache_dir = state.store.root.join("cache").join("packs");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let tmp_path = cache_dir.join(format!("dropped-{ts}-{safe_name}"));
+    std::fs::write(&tmp_path, &bytes).map_err(|e| format!("写入临时整合包失败：{e}"))?;
+
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
+    let res = match pomelo_core::packs::sniff(&tmp_path).map_err(|e| e.to_string()) {
+        Ok(pomelo_core::packs::PackKind::Mrpack) => {
+            import_modrinth_pack(&app, &state, &tmp_path, None, tid.as_deref(), &ctrl)
+                .await
+                .map(|(_, s, _)| s)
+        }
+        Ok(pomelo_core::packs::PackKind::Curse) => {
+            import_curse_pack(&app, &state, &tmp_path, None, None, tid.as_deref(), &ctrl)
+                .await
+                .map(|(_, s, _)| s)
+        }
+        Ok(pomelo_core::packs::PackKind::MultiMc) => {
+            import_multi_pack(&app, &state, &tmp_path, tid.as_deref(), &ctrl).await
+        }
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&tmp_path);
+    res
 }
 
 #[tauri::command]
@@ -4735,6 +4906,20 @@ async fn preflight_check_instance(state: State<'_, AppState>, id: String) -> Res
 }
 
 #[tauri::command]
+fn get_crash_rules_status(state: State<AppState>) -> pomelo_core::crash::CrashRulesStatus {
+    pomelo_core::crash::rules_status(Some(&state.store.root))
+}
+
+#[tauri::command]
+async fn update_crash_rules(
+    state: State<'_, AppState>,
+) -> Result<pomelo_core::crash::CrashRulesStatus, String> {
+    pomelo_core::crash::update_remote_rules(&state.store.root)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn check_app_update(
     state: State<'_, AppState>,
     channel: Option<String>,
@@ -5231,6 +5416,8 @@ fn main() {
             read_screenshot,
             delete_screenshot,
             pick_and_install_mods,
+            install_dropped_content,
+            import_dropped_modpack,
             check_mod_updates,
             update_instance_mod,
             install_instance,
@@ -5246,6 +5433,8 @@ fn main() {
             check_modpack_update,
             update_modpack,
             preflight_check_instance,
+            get_crash_rules_status,
+            update_crash_rules,
             check_app_update,
             download_and_apply_update,
             delete_save,

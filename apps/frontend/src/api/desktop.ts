@@ -41,6 +41,8 @@ export interface AppConfig {
   curseforge_key: string
   update_channel?: 'stable' | 'beta'
   auto_check_update?: boolean
+  auto_update_crash_rules?: boolean
+  onboarding_completed?: boolean
 }
 
 export interface SystemMemoryStats {
@@ -484,9 +486,12 @@ export interface InstanceContent {
 }
 export interface ModUpdateInfo {
   name: string
+  source: 'modrinth' | 'curseforge' | string
   latest_version_id: string
   latest_version_number: string
   filename: string
+  curse_mod_id?: number
+  curse_file_id?: number
 }
 export const listInstanceContent = (id: string) => invoke<InstanceContent>('list_instance_content', { id })
 export const setModEnabled = (id: string, name: string, enabled: boolean) =>
@@ -503,10 +508,31 @@ export const deleteScreenshot = (id: string, name: string) =>
   invoke<void>('delete_screenshot', { id, name })
 export const pickAndInstallMods = (id: string) =>
   invoke<number>('pick_and_install_mods', { id })
+export const installDroppedContent = (
+  id: string,
+  category: 'mods' | 'resourcepacks' | 'shaderpacks',
+  fileName: string,
+  bytes: number[],
+) => invoke<string>('install_dropped_content', { id, category, fileName, bytes })
+export const importDroppedModpack = (fileName: string, bytes: number[], taskId?: string) =>
+  invoke<string>('import_dropped_modpack', { fileName, bytes, taskId })
 export const checkModUpdates = (id: string) =>
   invoke<ModUpdateInfo[]>('check_mod_updates', { id })
-export const updateInstanceMod = (id: string, oldName: string, versionId: string, taskId?: string) =>
-  invoke<string>('update_instance_mod', { id, oldName, versionId, taskId })
+export const updateInstanceMod = (
+  id: string,
+  oldName: string,
+  versionId: string,
+  opts?: { source?: string; curseModId?: number; curseFileId?: number; taskId?: string },
+) =>
+  invoke<string>('update_instance_mod', {
+    id,
+    oldName,
+    versionId,
+    source: opts?.source,
+    curseModId: opts?.curseModId,
+    curseFileId: opts?.curseFileId,
+    taskId: opts?.taskId,
+  })
 
 export interface LaunchProgressEvent {
   instance_id: string
@@ -576,6 +602,15 @@ export const checkAppUpdate = (channel?: 'stable' | 'beta') =>
   invoke<AppUpdateInfo>('check_app_update', { channel })
 export const downloadAndApplyUpdate = (downloadUrl: string, expectedSha256?: string, taskId?: string) =>
   invoke<void>('download_and_apply_update', { downloadUrl, expectedSha256, taskId })
+
+/* 崩溃规则库远程更新 */
+export interface CrashRulesStatus {
+  count: number
+  source: 'builtin' | 'remote' | string
+  updated_at?: string | null
+}
+export const getCrashRulesStatus = () => invoke<CrashRulesStatus>('get_crash_rules_status')
+export const updateCrashRules = () => invoke<CrashRulesStatus>('update_crash_rules')
 
 /* 整合包差量更新 */
 export interface ModpackUpdateInfo {

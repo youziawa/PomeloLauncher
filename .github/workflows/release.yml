@@ -20,59 +20,146 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
-    name: Build Windows x64 Portable Release
-    runs-on: windows-latest
+  frontend:
+    name: Build Frontend Bundle
+    runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 9
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: pnpm
           cache-dependency-path: apps/frontend/pnpm-lock.yaml
+      - run: pnpm --dir apps/frontend install --frozen-lockfile
+      - run: pnpm --dir apps/frontend typecheck
+      - run: pnpm --dir apps/frontend build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/frontend/dist
 
-      - name: Build Frontend
-        run: |
-          pnpm --dir apps/frontend install --frozen-lockfile
-          pnpm --dir apps/frontend typecheck
-          pnpm --dir apps/frontend build
-
-      - name: Setup Rust (MSVC)
-        uses: dtolnay/rust-toolchain@stable
+  build-windows:
+    name: Build Windows x64 Portable Release
+    needs: frontend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
+          key: release-win
           workspaces: |
             .
             apps/desktop
-
-      - name: Run Core Unit Tests
-        run: cargo test --workspace
-
-      - name: Build MSVC Release Binary
-        run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path apps/desktop/Cargo.toml
-
-      - name: Package Artifacts & SHA256SUMS
+      - run: cargo test --workspace
+      - run: cargo build --release --target x86_64-pc-windows-msvc --manifest-path apps/desktop/Cargo.toml
+      - name: Stage Windows Portable Binary
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist-release | Out-Null
-          $exe = "apps/desktop/target/x86_64-pc-windows-msvc/release/pomelo-launcher.exe"
-          $out = "dist-release/pomelo-launcher-windows-x64.exe"
-          Copy-Item $exe $out -Force
-          $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
-          "$hash  pomelo-launcher-windows-x64.exe" | Out-File -FilePath "dist-release/SHA256SUMS.txt" -Encoding ascii -NoNewline
+          Copy-Item "apps/desktop/target/x86_64-pc-windows-msvc/release/pomelo-launcher.exe" "dist-release/pomelo-launcher-windows-x64.exe" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/*
 
+  build-macos:
+    name: Build macOS Apple Silicon (.dmg)
+    needs: frontend
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+          workspaces: |
+            .
+            apps/desktop
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - run: cargo test --workspace
+      - name: Build macOS Bundle
+        working-directory: apps/desktop
+        run: cargo tauri build --bundles dmg --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Stage macOS DMG
+        run: |
+          mkdir -p dist-release
+          DMG=$(find apps/desktop/target/release/bundle/dmg -name "*.dmg" | head -n 1)
+          cp "$DMG" dist-release/pomelo-launcher-macos-aarch64.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist-release/*
+
+  build-linux:
+    name: Build Linux x64 (.AppImage / .deb)
+    needs: frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/frontend/dist
+      - name: Install Linux WebKit2GTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+          workspaces: |
+            .
+            apps/desktop
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - run: cargo test --workspace
+      - name: Build Linux Bundles
+        working-directory: apps/desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo tauri build --bundles deb,appimage --config '{"build":{"beforeBuildCommand":""}}'
+      - name: Stage Linux Artifacts
+        run: |
+          mkdir -p dist-release
+          DEB=$(find apps/desktop/target/release/bundle/deb -name "*.deb" | head -n 1)
+          APPIMG=$(find apps/desktop/target/release/bundle/appimage -name "*.AppImage" | head -n 1)
+          [ -n "$DEB" ] && cp "$DEB" dist-release/pomelo-launcher-linux-x64.deb
+          [ -n "$APPIMG" ] && cp "$APPIMG" dist-release/pomelo-launcher-linux-x64.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-release/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+      - name: Generate Unified SHA256SUMS
+        working-directory: all-artifacts
+        run: |
+          sha256sum pomelo-launcher-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -80,5 +167,5 @@ jobs:
           prerelease: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) || (github.event_name != 'workflow_dispatch' && contains(github.ref_name, '-')) }}
           generate_release_notes: true
           files: |
-            dist-release/pomelo-launcher-windows-x64.exe
-            dist-release/SHA256SUMS.txt
+            all-artifacts/pomelo-launcher-*
+            all-artifacts/SHA256SUMS.txt

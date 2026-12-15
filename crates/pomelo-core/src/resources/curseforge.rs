@@ -4,7 +4,7 @@
 //! 这样会计入下载次数，而不是直接拼 CDN 链接。
 
 use crate::error::{PomeloError, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const CURSEFORGE_API: &str = "https://api.curseforge.com/v1";
 pub const MINECRAFT_GAME_ID: i32 = 432;
@@ -313,6 +313,189 @@ pub async fn required_projects(api_key: &str, mod_id: i64, file_id: i64) -> Resu
     Ok(out)
 }
 
+#[inline]
+fn is_cf_whitespace(b: u8) -> bool {
+    matches!(b, 0x09 | 0x0A | 0x0D | 0x20)
+}
+
+/// 计算 CurseForge 标准 MurmurHash2 指纹（32-bit，seed=1，忽略 `\t`/`\n`/`\r`/` ` 空白字节）。
+pub fn murmur2_fingerprint(bytes: &[u8]) -> u32 {
+    const M: u32 = 0x5bd1_e995;
+    const R: u32 = 24;
+    const SEED: u32 = 1;
+
+    let filtered_len = bytes.iter().filter(|&&b| !is_cf_whitespace(b)).count() as u32;
+    let mut h: u32 = SEED ^ filtered_len;
+    let mut chunk: u32 = 0;
+    let mut shift: u32 = 0;
+
+    for &b in bytes {
+        if is_cf_whitespace(b) {
+            continue;
+        }
+        chunk |= (b as u32) << shift;
+        shift += 8;
+        if shift == 32 {
+            let mut k = chunk.wrapping_mul(M);
+            k ^= k >> R;
+            k = k.wrapping_mul(M);
+            h = h.wrapping_mul(M);
+            h ^= k;
+            chunk = 0;
+            shift = 0;
+        }
+    }
+
+    if shift > 0 {
+        h ^= chunk;
+        h = h.wrapping_mul(M);
+    }
+
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    h
+}
+
+/// 流式计算本地文件的 CurseForge MurmurHash2 指纹（零大内存分配）。
+pub fn murmur2_fingerprint_file(path: &std::path::Path) -> std::io::Result<u32> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    const M: u32 = 0x5bd1_e995;
+    const R: u32 = 24;
+    const SEED: u32 = 1;
+
+    let mut f = std::fs::File::open(path)?;
+    let mut buf = [0u8; 64 * 1024];
+
+    let mut filtered_len: u32 = 0;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if !is_cf_whitespace(b) {
+                filtered_len = filtered_len.wrapping_add(1);
+            }
+        }
+    }
+
+    f.seek(SeekFrom::Start(0))?;
+    let mut h: u32 = SEED ^ filtered_len;
+    let mut chunk: u32 = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if is_cf_whitespace(b) {
+                continue;
+            }
+            chunk |= (b as u32) << shift;
+            shift += 8;
+            if shift == 32 {
+                let mut k = chunk.wrapping_mul(M);
+                k ^= k >> R;
+                k = k.wrapping_mul(M);
+                h = h.wrapping_mul(M);
+                h ^= k;
+                chunk = 0;
+                shift = 0;
+            }
+        }
+    }
+    if shift > 0 {
+        h ^= chunk;
+        h = h.wrapping_mul(M);
+    }
+    h ^= h >> 13;
+    h = h.wrapping_mul(M);
+    h ^= h >> 15;
+    Ok(h)
+}
+
+#[derive(Debug, Clone)]
+pub struct FingerprintMatch {
+    pub mod_id: i64,
+    pub file_id: i64,
+    pub file_name: String,
+    pub latest_files: Vec<CurseFile>,
+}
+
+/// 批量按 MurmurHash2 指纹查询 CurseForge Minecraft (432) 模组匹配结果。
+pub async fn match_fingerprints(
+    api_key: &str,
+    fingerprints: &[u32],
+) -> Result<std::collections::HashMap<u32, FingerprintMatch>> {
+    let mut out = std::collections::HashMap::new();
+    if fingerprints.is_empty() {
+        return Ok(out);
+    }
+    let url = format!("{CURSEFORGE_API}/fingerprints/{MINECRAFT_GAME_ID}");
+    for chunk in fingerprints.chunks(200) {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            fingerprints: &'a [u32],
+        }
+        let wrapped: ApiOne<CfFingerprintsResult> =
+            post_json(api_key, &url, &Body { fingerprints: chunk }).await?;
+        for m in wrapped.data.exact_matches {
+            let Some(fp) = m.file.file_fingerprint else {
+                continue;
+            };
+            let latest_files = m.latest_files.into_iter().map(CurseFile::from).collect();
+            out.insert(
+                fp,
+                FingerprintMatch {
+                    mod_id: m.id,
+                    file_id: m.file.id,
+                    file_name: m.file.file_name,
+                    latest_files,
+                },
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// 查找指定 CurseForge 模组在目标 MC 版本和加载器下比 `current_file_id` 更新的兼容文件。
+pub async fn find_latest_compatible_file(
+    api_key: &str,
+    mod_id: i64,
+    mc_version: &str,
+    loader: &str,
+    current_file_id: i64,
+    latest_files: &[CurseFile],
+) -> Option<CurseFile> {
+    let want_loader = mod_loader_type(loader).map(|_| loader);
+    let matches_env = |f: &CurseFile| {
+        let ver_ok = mc_version.is_empty() || f.game_versions.iter().any(|v| v == mc_version);
+        let loader_ok = match want_loader {
+            Some(l) => f.loaders.is_empty() || f.loaders.iter().any(|x| x.eq_ignore_ascii_case(l)),
+            None => true,
+        };
+        ver_ok && loader_ok && f.id > current_file_id
+    };
+
+    if let Some(best) = latest_files
+        .iter()
+        .filter(|f| matches_env(f))
+        .max_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)))
+    {
+        return Some(best.clone());
+    }
+
+    // `latestFiles` 只含少量最近文件，未命中时再向 `/mods/{id}/files` 精准查询
+    let files = list_files(api_key, mod_id, Some(mc_version), want_loader).await.ok()?;
+    files
+        .into_iter()
+        .filter(|f| f.id > current_file_id)
+        .max_by(|a, b| a.date.cmp(&b.date).then_with(|| a.id.cmp(&b.id)))
+}
+
 fn client() -> Result<reqwest::Client> {
     crate::http_client(reqwest::Client::builder()
         .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
@@ -348,6 +531,50 @@ async fn get_json<T: serde::de::DeserializeOwned>(
         return Err(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
     }
     Ok(resp.json().await?)
+}
+
+async fn post_json<B: Serialize, T: serde::de::DeserializeOwned>(
+    api_key: &str,
+    url: &str,
+    body: &B,
+) -> Result<T> {
+    let owned = {
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() { BUNDLED_API_KEY.to_string() } else { trimmed.to_string() }
+    };
+    let resp = client()?
+        .post(url)
+        .header("x-api-key", owned.as_str())
+        .header("Accept", "application/json")
+        .json(body)
+        .send()
+        .await?;
+    let status = resp.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err(PomeloError::Auth(
+            "CurseForge 拒绝了当前 API key。可以在设置 → 下载里换成另一把。".into(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
+    }
+    Ok(resp.json().await?)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFingerprintsResult {
+    #[serde(default)]
+    exact_matches: Vec<CfFingerprintMatch>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfFingerprintMatch {
+    id: i64,
+    file: CfFile,
+    #[serde(default)]
+    latest_files: Vec<CfFile>,
 }
 
 #[derive(Deserialize)]
@@ -411,6 +638,8 @@ struct CfFile {
     file_date: String,
     #[serde(default)]
     file_length: u64,
+    #[serde(default)]
+    file_fingerprint: Option<u32>,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]
@@ -586,5 +815,21 @@ mod tests {
         let proj = CurseProject::from(serde_json::from_str::<CfMod>(raw).unwrap());
         assert_eq!(proj.game_versions, vec!["1.21.1", "1.20.1"]);
         assert_eq!(proj.loaders, vec!["Fabric", "NeoForge"]);
+    }
+
+    #[test]
+    fn computes_curseforge_murmur2_fingerprint_ignoring_whitespace() {
+        let a = murmur2_fingerprint(b"hello world\r\n\t!");
+        let b = murmur2_fingerprint(b"helloworld!");
+        assert_eq!(a, b);
+        assert_ne!(a, 0);
+
+        let dir = std::env::temp_dir().join(format!("pomelo-cf-fp-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("sample.jar");
+        std::fs::write(&file, b"hello \t world\r\n!").unwrap();
+        let file_fp = murmur2_fingerprint_file(&file).unwrap();
+        assert_eq!(file_fp, a);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

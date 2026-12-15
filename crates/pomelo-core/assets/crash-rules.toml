@@ -224,3 +224,441 @@ patterns = [
 ]
 cause = "Java 虚拟机在执行本地代码（通常为显卡驱动或 JNI 模组）时触发段错误。"
 suggestion = "导出脱敏求助包（已附带日志与环境信息），并尝试关闭光影或更新显卡驱动。"
+
+[[rules]]
+id = "java-too-high-for-legacy"
+severity = "fatal"
+title = "Java 版本过高（旧版 Minecraft / Forge 不兼容）"
+patterns = [
+  "java\\.base/jdk\\.internal\\.loader\\.ClassLoaders\\$AppClassLoader cannot be cast to class java\\.net\\.URLClassLoader",
+  "Unable to make protected final java\\.lang\\.Class java\\.lang\\.ClassLoader\\.defineClass",
+  "NoSuchFieldException: ucp",
+  "nashorn",
+]
+cause = "旧版 Minecraft（1.16.5 及以下）或老版 Forge/OptiFine 依赖 Java 8 内部类，在 Java 17/21 上运行会触发反射或类加载崩溃。"
+suggestion = "在实例设置 → Java 中切换为 Java 8（或在资源页下载安装 ZuluJDK 8）。"
+
+[[rules]]
+id = "out-of-memory-metaspace"
+severity = "fatal"
+title = "JVM 元空间（Metaspace / PermGen）耗尽"
+patterns = [
+  "java\\.lang\\.OutOfMemoryError: Metaspace",
+  "java\\.lang\\.OutOfMemoryError: PermGen space",
+  "java\\.lang\\.OutOfMemoryError: Compressed class space",
+]
+cause = "大型整合包加载了海量类，超出 JVM 元空间上限。"
+suggestion = "检查自定义 JVM 参数是否人为限制了 `-XX:MaxMetaspaceSize`，建议移除该参数或调大至 512M 以上。"
+
+[[rules]]
+id = "out-of-memory-direct-buffer"
+severity = "fatal"
+title = "JVM 堆外直接内存不足"
+patterns = [
+  "java\\.lang\\.OutOfMemoryError: Direct buffer memory",
+  "OutOfMemoryError: Cannot reserve \\d+ bytes of direct buffer memory",
+]
+cause = "渲染模组（如 Sodium/Iris）或网络缓冲区申请的堆外内存超限，常见于物理内存紧张或人为设置了过小的 `-XX:MaxDirectMemorySize`。"
+suggestion = "移除自定义参数中的 `-XX:MaxDirectMemorySize`，并适当降低最大堆内存给系统和堆外留出余量。"
+
+[[rules]]
+id = "stack-overflow-error"
+severity = "major"
+title = "线程栈溢出（StackOverflowError）"
+patterns = [
+  "java\\.lang\\.StackOverflowError",
+]
+cause = "某个模组发生无限递归调用（常见于红石/流体/实体 AI 或渲染循环），或自定义 `-Xss` 栈大小过小。"
+suggestion = "查看崩溃堆栈中重复出现最多的模组包名，尝试更新或禁用该模组。"
+
+[[rules]]
+id = "invalid-jvm-arguments"
+severity = "fatal"
+title = "JVM 启动参数无效或不兼容"
+patterns = [
+  "Unrecognized VM option",
+  "Improperly specified VM option",
+  "Could not create the Java Virtual Machine",
+  "Error: Could not create the Java Virtual Machine",
+  "Conflicting collector combinations in option list",
+]
+cause = "自定义 JVM 参数中存在当前 Java 版本不支持的选项（如 Java 17+ 移除了 `-XX:+UseConcMarkSweepGC`）或同时指定了两个冲突的垃圾回收器。"
+suggestion = "前往「全局游戏设置」或「实例设置 → 启动」清空自定义 JVM 参数，改用启动器内置的 GC 预设。"
+
+[[rules]]
+id = "heap-cannot-reserve-space"
+severity = "fatal"
+title = "系统剩余内存不足以分配设定堆大小"
+patterns = [
+  "Could not reserve enough space for .* object heap",
+  "There is insufficient memory for the Java Runtime Environment to continue",
+  "Native memory allocation \\(mmap\\) failed to map",
+]
+cause = "分配给游戏的内存超过了当前系统实际可用物理内存和虚拟内存总和。"
+suggestion = "在「全局游戏设置」或「实例设置」中降低分配内存（推荐开启「自动内存分配」），并关闭占用内存较高的后台程序。"
+
+[[rules]]
+id = "duplicate-mod-installed"
+severity = "fatal"
+title = "检测到重复安装的模组"
+patterns = [
+  "Duplicate mods found",
+  "Found duplicate mods",
+  "ModLoadingException: Duplicate mod",
+  "A fatal error has occurred, this call to FML has been aborted.*Duplicate",
+]
+cause = "实例 `mods` 目录中存在同一模组的多个版本 JAR 文件，导致加载器拒绝启动。"
+suggestion = "打开实例「模组」页搜索报错提到的模组 ID，删除旧版本保留唯一一个即可。"
+
+[[rules]]
+id = "forge-missing-mandatory-dep"
+severity = "fatal"
+title = "Forge / NeoForge 缺少必需前置模组或版本过低"
+patterns = [
+  "MissingOrUnsupportedMandatoryDependenciesException",
+  "Mod File .* needs language provider",
+  "requires .* or above",
+  "requires .* to be installed",
+]
+cause = "已安装的 Forge/NeoForge 模组声明了缺失的必需前置模组（如 Kotlin for Forge、GeckoLib、Architectury）或所需版本高于当前已装版本。"
+suggestion = "查看日志中 `requires` 后的模组名与版本范围，前往「资源中心」安装或升级对应前置模组。"
+
+[[rules]]
+id = "fabric-mod-resolution-failed"
+severity = "fatal"
+title = "Fabric / Quilt 模组依赖解析冲突"
+patterns = [
+  "Incompatible mod set!",
+  "ModResolutionException",
+  "Uncaught exception in thread \"main\".*net\\.fabricmc\\.loader\\.impl\\.FormattedException",
+  "Replace mod '.*' .* with any version that is compatible",
+]
+cause = "Fabric/Quilt 加载器检测到模组与当前游戏版本、Fabric Loader 或其他模组存在版本约束冲突。"
+suggestion = "根据日志提示升级/降级冲突的模组或 Fabric Loader 版本，或禁用不兼容的模组。"
+
+[[rules]]
+id = "mod-loading-exception"
+severity = "fatal"
+title = "模组初始化阶段崩溃（ModLoadingException）"
+patterns = [
+  "net\\.minecraftforge\\.fml\\.ModLoadingException",
+  "net\\.neoforged\\.fml\\.ModLoadingException",
+  "EntrypointException: Exception while loading entries for entrypoint",
+]
+cause = "模组在构造或注册阶段抛出未捕获异常，常见于模组版本与当前游戏小版本不匹配或前置库接口变更。"
+suggestion = "尝试禁用日志中定位到的罪魁模组，或前往模组页检查该模组是否有适配当前 MC 版本的新版。"
+
+[[rules]]
+id = "invalid-or-corrupt-mod-jar"
+severity = "fatal"
+title = "模组 JAR 文件损坏或非有效归档"
+patterns = [
+  "InvalidModFileException",
+  "java\\.util\\.zip\\.ZipException: zip END header not found",
+  "java\\.util\\.zip\\.ZipException: error in opening zip file",
+  "ZipError: zip END header not found",
+]
+cause = "某个模组 `.jar` 文件下载不完整、被意外截断或并不是有效的压缩包。"
+suggestion = "删除受损的模组 `.jar` 并重新下载安装。"
+
+[[rules]]
+id = "optifine-conflict"
+severity = "major"
+title = "OptiFine 与现代渲染 / 模组冲突"
+patterns = [
+  "optifine\\.OptiFineTransformationService",
+  "net\\.optifine\\.",
+  "Incompatible with OptiFine",
+  "OptiFine is not supported",
+]
+cause = "OptiFine 对渲染管线的侵入式修改与 Sodium、Iris、Create 或大量现代 Forge/Fabric 模组不兼容。"
+suggestion = "建议移除 OptiFine，改用 Sodium + Iris（Fabric/NeoForge）或 Embeddium + Oculus（Forge）。"
+
+[[rules]]
+id = "sodium-indium-missing"
+severity = "major"
+title = "Sodium 缺少 Indium（Fabric 渲染 API 兼容层）"
+patterns = [
+  "net\\.fabricmc\\.fabric\\.api\\.renderer\\.v1\\.RendererAccess",
+  "Sodium.*Indium",
+  "Fabric Rendering API.*not available",
+]
+cause = "使用旧版 Sodium（0.5 及以下）时，依赖 Fabric Rendering API 的模组需要安装 Indium 才能正常渲染。"
+suggestion = "前往「资源中心」安装 Indium，或将 Sodium 升级至 0.6+ 版本。"
+
+[[rules]]
+id = "iris-sodium-version-mismatch"
+severity = "fatal"
+title = "Iris / Oculus 与 Sodium / Embeddium 版本不匹配"
+patterns = [
+  "net\\.irisshaders\\.iris\\..*NoSuchMethodError",
+  "net\\.coderbot\\.iris\\..*NoSuchMethodError",
+  "me\\.jellysquid\\.mods\\.sodium\\..*NoSuchMethodError",
+  "net\\.caffeinemc\\.mods\\.sodium\\..*NoSuchMethodError",
+]
+cause = "光影模组（Iris/Oculus）与性能优化模组（Sodium/Embeddium）的小版本不配套，导致方法签名不匹配。"
+suggestion = "在实例「模组」页点击「检查更新」，将 Sodium 与 Iris（或 Embeddium 与 Oculus）同步更新到互相兼容的版本。"
+
+[[rules]]
+id = "create-flywheel-conflict"
+severity = "major"
+title = "机械动力（Create）与 Flywheel 渲染引擎冲突"
+patterns = [
+  "com\\.jozufozu\\.flywheel\\.",
+  "dev\\.engine_room\\.flywheel\\.",
+  "com\\.simibubi\\.create\\..*Mixin",
+]
+cause = "机械动力内置的 Flywheel 渲染后端与光影或显卡驱动存在兼容性问题。"
+suggestion = "尝试更新 Create 与光影兼容补丁（如 Iris Flywheel Compat），或在游戏内执行 `/flywheel backend off`。"
+
+[[rules]]
+id = "mixin-target-not-found"
+severity = "fatal"
+title = "Mixin 注入目标方法或类缺失"
+patterns = [
+  "InvalidInjectionException",
+  "Critical injection failure",
+  "Could not locate target",
+  "InjectionError: Critical injection failure",
+]
+cause = "模组尝试向 Minecraft 或其他模组的指定方法注入代码，但目标方法在新版本中已改名或被另一模组修改。"
+suggestion = "确认报错模组是否严格匹配当前 MC 小版本，或尝试禁用最近新增的模组进行二分排查。"
+
+[[rules]]
+id = "amd-driver-crash"
+severity = "fatal"
+title = "AMD 显卡 OpenGL 驱动崩溃（atio6axx.dll）"
+patterns = [
+  "atio6axx\\.dll",
+  "atig6pxx\\.dll",
+  "amdvlk64\\.dll",
+]
+cause = "AMD 显卡驱动的 OpenGL 模块发生崩溃，常见于旧版驱动或特定光影/视距设置。"
+suggestion = "前往 AMD 官网升级最新 Adrenalin 显卡驱动，或在显卡设置中将 Java 强制指定使用独立显卡。"
+
+[[rules]]
+id = "nvidia-driver-crash"
+severity = "fatal"
+title = "NVIDIA 显卡 OpenGL 驱动崩溃（nvoglv64.dll）"
+patterns = [
+  "nvoglv64\\.dll",
+  "nvwgf2umx\\.dll",
+]
+cause = "NVIDIA 显卡驱动在渲染阶段触发异常，常见于驱动过旧、超频不稳定或光影模组触发驱动 Bug。"
+suggestion = "更新 NVIDIA Game Ready 驱动，并尝试在 NVIDIA 控制面板中关闭「线程优化」或暂时停用光影。"
+
+[[rules]]
+id = "intel-driver-crash"
+severity = "fatal"
+title = "Intel 核显 OpenGL 驱动崩溃（ig75icd64 / igxelpicd64）"
+patterns = [
+  "ig75icd64\\.dll",
+  "ig9icd64\\.dll",
+  "ig11icd64\\.dll",
+  "igxelpicd64\\.dll",
+  "igdgmm64\\.dll",
+]
+cause = "Intel 集成显卡驱动不支持当前 OpenGL 特性或存在已知渲染缺陷。"
+suggestion = "前往 Intel 官网更新核显驱动；若电脑配有独立显卡，请在 Windows 图形设置中将 `javaw.exe` 设为高性能独立显卡。"
+
+[[rules]]
+id = "glfw-no-opengl-context"
+severity = "fatal"
+title = "GLFW 无法创建窗口或 OpenGL 上下文"
+patterns = [
+  "GLFW error 65542",
+  "GLFW error 65543",
+  "WGL: The driver does not appear to support OpenGL",
+  "GLX: Failed to create context",
+]
+cause = "当前系统缺少支持 OpenGL 3.2+ 的显卡驱动（常见于远程桌面 RDP、虚拟机或刚重装系统未装显卡驱动）。"
+suggestion = "安装正式版显卡驱动，避免通过不支持 OpenGL 硬件加速的远程桌面直接启动游戏。"
+
+[[rules]]
+id = "corrupted-nightconfig-toml"
+severity = "major"
+title = "模组 TOML 配置文件损坏（NightConfig）"
+patterns = [
+  "com\\.electronwill\\.nightconfig\\.core\\.io\\.ParsingException",
+  "Not enough data available",
+  "Failed loading config file .* of type",
+]
+cause = "实例 `config/` 或存档 `serverconfig/` 下的某个 `.toml` 配置文件因上次异常断电/强杀变成空文件或乱码。"
+suggestion = "打开实例「config」目录，删除日志里提到的损坏 `.toml` 文件，重启游戏将自动重新生成默认配置。"
+
+[[rules]]
+id = "corrupted-json-config"
+severity = "major"
+title = "JSON 配置文件语法损坏"
+patterns = [
+  "com\\.google\\.gson\\.JsonSyntaxException",
+  "MalformedJsonException",
+  "End of input at line 1 column 1",
+]
+cause = "某个模组或游戏本体的 `.json` 配置文件为空或格式损坏。"
+suggestion = "根据堆栈路径找到对应的损坏 `.json` 文件并删除或还原备份，重启游戏后将重建。"
+
+[[rules]]
+id = "corrupted-options-txt"
+severity = "minor"
+title = "游戏设置文件 options.txt 异常"
+patterns = [
+  "Failed to load options",
+  "options\\.txt.*NumberFormatException",
+]
+cause = "不同版本的 Minecraft 共用同一游戏目录时，`options.txt` 中的键位或画质选项格式发生冲突。"
+suggestion = "建议为实例开启「完全隔离」版本隔离模式，或删除旧的 `options.txt` 让游戏重新生成。"
+
+[[rules]]
+id = "openal-audio-error"
+severity = "minor"
+title = "OpenAL 音频设备初始化失败"
+patterns = [
+  "OpenAL initialized.*failed",
+  "Error starting SoundSystem",
+  "AL lib: .*Failed to open",
+  "org\\.lwjgl\\.openal\\.ALC10",
+]
+cause = "系统音频服务异常、未连接播放设备或旧版音频驱动与 OpenAL 冲突。"
+suggestion = "检查系统扬声器/耳机连接并重启 Windows Audio 服务；游戏内可按 F3+T 重载声音引擎。"
+
+[[rules]]
+id = "disk-space-full"
+severity = "fatal"
+title = "磁盘剩余空间不足"
+patterns = [
+  "There is not enough space on the disk",
+  "No space left on device",
+  "磁盘空间不足",
+]
+cause = "游戏所在磁盘分区已满，导致存档保存、日志写入或解压依赖失败。"
+suggestion = "清理磁盘空间（可在「设置 → 存储」清理启动器临时缓存）或将实例迁移至空间充足的磁盘。"
+
+[[rules]]
+id = "non-ascii-or-special-path"
+severity = "major"
+title = "游戏或 Java 路径包含非法/特殊字符（如感叹号 `!`）"
+patterns = [
+  "java\\.net\\.URISyntaxException",
+  "Illegal character in path",
+  "!/.*FileNotFoundException",
+]
+cause = "Java 类加载器将路径中的 `!` 视为 JAR 内部分隔符，若游戏目录路径包含 `!`、`#`、`%` 等特殊符号会导致资源定位失败。"
+suggestion = "将启动器或游戏目录移动到纯英文且不含 `!`、`#`、`%` 的路径（例如 `D:\\Games\\Minecraft`）。"
+
+[[rules]]
+id = "ticking-entity-crash"
+severity = "major"
+title = "世界实体更新崩溃（Ticking entity）"
+patterns = [
+  "Ticking entity",
+  "Exception ticking world",
+]
+cause = "存档中某个生物或掉落物实体在更新逻辑时触发模组 Bug，导致每次进入该存档都崩溃。"
+suggestion = "先在实例「存档」页备份存档，尝试更新相关模组，或使用支持自动移除错误实体的修复模组（如 Neruina）。"
+
+[[rules]]
+id = "ticking-block-entity-crash"
+severity = "major"
+title = "世界方块实体更新崩溃（Ticking block entity）"
+patterns = [
+  "Ticking block entity",
+  "Ticking tile entity",
+]
+cause = "存档中某个机器、箱子等方块实体在每刻更新时抛出异常，常见于模组版本升级或联动 Bug。"
+suggestion = "先备份存档，记录崩溃报告中的方块坐标与所属模组，尝试更新模组或使用修复工具移除异常方块实体。"
+
+[[rules]]
+id = "rendering-entity-or-block-crash"
+severity = "major"
+title = "渲染实体或方块时崩溃"
+patterns = [
+  "Rendering entity in world",
+  "Rendering Block Entity",
+  "Rendering screen",
+  "Tesselating block in world",
+]
+cause = "客户端在渲染特定实体、方块或界面时发生异常，通常与渲染优化模组、光影或自定义模型资源包有关。"
+suggestion = "尝试关闭光影、停用高分辨率/自定义模型资源包，或更新对应渲染模组。"
+
+[[rules]]
+id = "out-of-video-memory"
+severity = "major"
+title = "显存不足（GL_OUT_OF_MEMORY）"
+patterns = [
+  "GL_OUT_OF_MEMORY",
+  "Out of video memory",
+  "OpenGL Error: 1285",
+]
+cause = "高分辨率材质包、大型光影或过高视距耗尽了显卡显存。"
+suggestion = "降低游戏视距/模拟距离，关闭高分辨率材质包或切换更轻量的光影包。"
+
+[[rules]]
+id = "authlib-injector-failed"
+severity = "major"
+title = "外置登录注入器（authlib-injector）加载失败"
+patterns = [
+  "moe\\.yushi\\.authlibinjector",
+  "Failed to fetch yggdrasil metadata",
+  "authlib-injector.*Exception",
+]
+cause = "外置皮肤站地址不可达、SSL 证书无效或本地 `authlib-injector.jar` 下载不完整。"
+suggestion = "检查皮肤站网络连接，在「账户」页重新登录该外置账号，或在「设置 → 下载」调整代理。"
+
+[[rules]]
+id = "class-version-or-asm-unsupported"
+severity = "fatal"
+title = "ASM 字节码工具不支持当前 Java 版本"
+patterns = [
+  "Unsupported class file major version",
+  "java\\.lang\\.IllegalArgumentException: Unsupported class file major version",
+]
+cause = "当前加载器（Forge/Fabric/ModLauncher）内置的 ASM 库版本过旧，无法解析更高版本 Java 的类文件。"
+suggestion = "在实例设置中更换为该 Minecraft 版本官方推荐的 Java 版本（1.20.5+ 用 Java 21，1.18–1.20.4 用 Java 17，1.16.5 及以下用 Java 8）。"
+
+[[rules]]
+id = "nosuchmethod-or-nosuchfield"
+severity = "major"
+title = "模组间接口不兼容（NoSuchMethodError / NoSuchFieldError）"
+patterns = [
+  "java\\.lang\\.NoSuchMethodError",
+  "java\\.lang\\.NoSuchFieldError",
+  "java\\.lang\\.AbstractMethodError",
+]
+cause = "某个模组调用了另一个模组或库中已删除/改名的方法，通常是附属模组与主模组版本不匹配。"
+suggestion = "查看报错类名对应的模组，将主模组与附属模组同步更新至相同版本周期。"
+
+[[rules]]
+id = "incompatible-class-change"
+severity = "major"
+title = "类定义不兼容变更（IncompatibleClassChangeError）"
+patterns = [
+  "java\\.lang\\.IncompatibleClassChangeError",
+  "java\\.lang\\.VerifyError",
+]
+cause = "模组编译时依赖的接口或类结构与运行时加载的版本不一致，常见于混装不兼容的前置库或旧版模组。"
+suggestion = "检查最近更新或新增的模组及其前置库版本，确保全部匹配当前 MC 版本。"
+
+[[rules]]
+id = "server-tick-watchdog"
+severity = "major"
+title = "内置服务端卡死超时（Server Watchdog）"
+patterns = [
+  "A single server tick took .* seconds",
+  "Considering it to be crashed, server will forcibly shutdown",
+]
+cause = "单人世界或局域网主机的单刻计算耗时过长（常见于快速跑图生成地形、大量实体卡顿或死循环模组）。"
+suggestion = "降低视距与模拟距离，排查占用高刻时的模组，或给游戏分配合理的内存（通常 4–8 GiB 即可，切忌过大导致 GC 卡顿）。"
+
+[[rules]]
+id = "antivirus-or-security-blocked"
+severity = "major"
+title = "安全软件拦截或权限不足"
+patterns = [
+  "java\\.lang\\.SecurityException",
+  "AccessControlException",
+  "Operation not permitted",
+  "拒绝访问",
+]
+cause = "杀毒软件拦截了运行库解压或游戏目录写入，或游戏目录位于需要管理员权限的系统受保护路径。"
+suggestion = "将游戏目录移出 `Program Files` 等受保护路径，并把启动器与游戏目录加入安全软件白名单。"

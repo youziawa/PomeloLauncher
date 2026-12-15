@@ -853,6 +853,54 @@ pub fn sha1_of_mod(game_dir: &Path, name: &str) -> std::io::Result<Option<String
     Ok(Some(hex::encode(h.finalize())))
 }
 
+/// 计算实例内模组的 CurseForge MurmurHash2 指纹。
+pub fn murmur2_of_mod(game_dir: &Path, name: &str) -> std::io::Result<Option<u32>> {
+    let Some(file) = safe_file_name(name) else { return Ok(None) };
+    let mods = game_dir.join("mods");
+    let path = [mods.join(file), mods.join(format!("{file}.disabled"))]
+        .into_iter()
+        .find(|p| p.is_file());
+    let Some(path) = path else { return Ok(None) };
+    crate::resources::curseforge::murmur2_fingerprint_file(&path).map(Some)
+}
+
+/// 将拖拽上传的二进制文件内容安全写入实例对应内容子目录（mods / resourcepacks / shaderpacks）。
+pub fn install_dropped_bytes(
+    game_dir: &Path,
+    category: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<String> {
+    let Some(safe) = safe_file_name(file_name) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "文件名不合法",
+        ));
+    };
+    let lower = safe.to_ascii_lowercase();
+    let (subdir, ok_ext) = match category {
+        "mods" => ("mods", lower.ends_with(".jar")),
+        "resourcepacks" => ("resourcepacks", lower.ends_with(".zip")),
+        "shaderpacks" => ("shaderpacks", lower.ends_with(".zip")),
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "不支持的目标分类",
+            ));
+        }
+    };
+    if !ok_ext {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("文件格式与目标分类不匹配：{safe}"),
+        ));
+    }
+    let dir = game_dir.join(subdir);
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(safe), bytes)?;
+    Ok(safe.to_string())
+}
+
 pub fn list_named_files(dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else { return out };

@@ -511,6 +511,14 @@ function useContent(id: string) {
     listInstanceContent(id).then(d => { setData(d); setErr('') }).catch(e => setErr(String(e)))
   }
   useEffect(() => { reload() }, [id])
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ id?: string }>).detail
+      if (!detail?.id || detail.id === id) reload()
+    }
+    window.addEventListener('pomelo:instance-content-changed', onChanged)
+    return () => window.removeEventListener('pomelo:instance-content-changed', onChanged)
+  }, [id])
   return { data, err, reload }
 }
 
@@ -523,6 +531,7 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
   const [updates, setUpdates] = useState<Record<string, ModUpdateInfo>>({})
   const [checking, setChecking] = useState(false)
   const [updatingName, setUpdatingName] = useState<string | null>(null)
+  const [updatingAll, setUpdatingAll] = useState(false)
   const [confirmMod, setConfirmMod] = useState<DesktopModFile | null>(null)
 
   const allMods = data?.mods ?? []
@@ -558,7 +567,11 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
   }
   const applyUpdate = (m: DesktopModFile, u: ModUpdateInfo) => {
     setUpdatingName(m.name)
-    updateInstanceMod(id, m.name, u.latest_version_id)
+    updateInstanceMod(id, m.name, u.latest_version_id, {
+      source: u.source,
+      curseModId: u.curse_mod_id,
+      curseFileId: u.curse_file_id,
+    })
       .then(fn => {
         app.toast(t('mods.updatedToast', { name: fn }), 'success')
         setUpdates(prev => { const n = { ...prev }; delete n[m.name]; return n })
@@ -566,6 +579,35 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
       })
       .catch(e => app.toast(t('mods.updateFailed', { err: String(e) }), 'danger'))
       .finally(() => setUpdatingName(null))
+  }
+  const updateList = Object.values(updates)
+  const applyAllUpdates = async () => {
+    if (updatingAll || updateList.length === 0) return
+    setUpdatingAll(true)
+    let ok = 0
+    let fail = 0
+    for (const u of updateList) {
+      setUpdatingName(u.name)
+      try {
+        await updateInstanceMod(id, u.name, u.latest_version_id, {
+          source: u.source,
+          curseModId: u.curse_mod_id,
+          curseFileId: u.curse_file_id,
+        })
+        ok++
+        setUpdates(prev => { const n = { ...prev }; delete n[u.name]; return n })
+      } catch {
+        fail++
+      }
+    }
+    setUpdatingName(null)
+    setUpdatingAll(false)
+    reload()
+    if (fail === 0) {
+      app.toast(t('mods.updatedAllToast', { count: ok }), 'success')
+    } else {
+      app.toast(t('mods.updatedPartialToast', { ok, fail }), 'warning')
+    }
   }
   const confirmDelete = () => {
     if (!confirmMod) return
@@ -577,7 +619,7 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
   }
 
   return (
-    <div>
+    <div data-drop-category="mods" data-drop-instance={id}>
       <div className="toolbar">
         <span className="muted small num">{t('mods.enabledCount', { enabled, total: allMods.length })}</span>
         <span className="search-wrap">
@@ -588,7 +630,12 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
         <button className="btn ghost sm" onClick={() => setAll(true)} disabled={allMods.length === 0}>{t('mods.enableAll')}</button>
         <button className="btn ghost sm" onClick={() => setAll(false)} disabled={allMods.length === 0}>{t('mods.disableAll')}</button>
         <button className="btn soft sm" onClick={importLocal}><Icon name="plus" size={13} />{t('mods.importJar')}</button>
-        <button className="btn ghost sm" onClick={checkUpdates} disabled={checking || allMods.length === 0}>
+        {updateList.length > 0 && (
+          <button className="btn primary sm" onClick={applyAllUpdates} disabled={updatingAll || updatingName !== null}>
+            <Icon name="download" size={13} />{updatingAll ? t('mods.updating') : t('mods.updateAllBtn', { count: updateList.length })}
+          </button>
+        )}
+        <button className="btn ghost sm" onClick={checkUpdates} disabled={checking || updatingAll || allMods.length === 0}>
           <Icon name="refresh" size={13} />{checking ? t('mods.checking') : t('mods.checkUpdates')}
         </button>
         <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />{t('common.refresh')}</button>
@@ -622,7 +669,12 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
                       <span key={l} className="chip">{l}</span>
                     ))}
                     {mismatch && <span className="chip accent">{t('mods.mismatch')}</span>}
-                    {u && <span className="chip accent">{t('mods.updatable', { ver: u.latest_version_number })}</span>}
+                    {u && (
+                      <span className="chip accent">
+                        {u.source === 'curseforge' ? 'CF · ' : 'MR · '}
+                        {t('mods.updatable', { ver: u.latest_version_number })}
+                      </span>
+                    )}
                   </div>
                   <div className="mod-meta">
                     <span className="num">{(m.bytes / 1024 / 1024).toFixed(2)} MB</span>
@@ -688,7 +740,7 @@ function RealResourcePacks({ id }: { id: string }) {
   }
 
   return (
-    <div>
+    <div data-drop-category="resourcepacks" data-drop-instance={id}>
       <div className="toolbar">
         <span className="muted small num">{t('rp.countHint', { enabled: packs.filter(p => p.enabled).length, total: packs.length })}</span>
         <span className="grow" />
@@ -728,7 +780,7 @@ function RealShaders({ id }: { id: string }) {
       .catch(e => app.toast(String(e), 'danger'))
   }
   return (
-    <div>
+    <div data-drop-category="shaderpacks" data-drop-instance={id}>
       <div className="toolbar">
         <span className="muted small num">{t('shader.countHint', { count: shaders.length })}</span>
         <span className="grow" />

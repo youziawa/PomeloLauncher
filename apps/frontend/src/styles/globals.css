@@ -1104,6 +1104,43 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
   background: var(--primary-soft);
 }
 
+/* 首次运行向导 */
+.onboarding-backdrop {
+  position: fixed; inset: var(--titlebar-h) 0 0 0; z-index: 60;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(12px);
+  animation: pageIn 220ms var(--ease);
+}
+.onboarding-card {
+  width: min(560px, 100%); max-height: 90%; display: flex; flex-direction: column;
+  background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: 18px; box-shadow: var(--shadow-lg); overflow: hidden;
+}
+.onboarding-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 20px 24px 14px; border-bottom: 1px solid var(--border);
+}
+.onboarding-brand { display: flex; align-items: center; gap: 12px; }
+.onboarding-brand h2 { margin: 0; font-size: 1.15rem; }
+.onboarding-brand p { margin: 2px 0 0; }
+.onboarding-steps { display: flex; align-items: center; gap: 6px; }
+.onboarding-dot {
+  width: 8px; height: 8px; border-radius: 99px;
+  background: var(--border-strong); transition: width 180ms var(--ease), background 180ms var(--ease);
+}
+.onboarding-dot.active { width: 22px; background: var(--primary); }
+.onboarding-dot.done { background: color-mix(in srgb, var(--primary) 55%, transparent); }
+.onboarding-body { padding: 20px 24px; overflow-y: auto; flex: 1; }
+.onboarding-pane { display: flex; flex-direction: column; gap: 16px; }
+.onboarding-section { display: flex; flex-direction: column; gap: 8px; }
+.onboarding-label { font-size: 0.85rem; font-weight: 600; color: var(--fg); }
+.onboarding-foot {
+  display: flex; align-items: center; gap: 10px;
+  padding: 14px 24px; border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+}
+
 [data-motion="off"] *, [data-motion="off"] *::before, [data-motion="off"] *::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;

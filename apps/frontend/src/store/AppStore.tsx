@@ -28,6 +28,7 @@ import {
   pauseDownloadTask, resumeDownloadTask, cancelDownloadTask,
   installZuluJava as installDesktopZuluJava, ZuluPackageInfo,
   checkAppUpdate, downloadAndApplyUpdate, AppUpdateInfo,
+  getCrashRulesStatus, updateCrashRules,
   updateModpack as updateDesktopModpack, ModpackUpdateInfo,
   preflightCheckInstance, PreflightReport,
   DesktopInstance, DesktopAccount, VerifyReport,
@@ -72,6 +73,8 @@ export interface Settings {
   autoServer: string
   updateChannel: 'stable' | 'beta'
   autoCheckUpdate: boolean
+  autoUpdateCrashRules: boolean
+  onboardingCompleted: boolean
 }
 
 const defaultSettings: Settings = {
@@ -82,7 +85,7 @@ const defaultSettings: Settings = {
   source: 'bmclapi', customMirror: '', concurrency: 32, proxy: 'system', proxyUrl: '',
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', customGameDir: '', defaultGc: 'g1',
   javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
-  updateChannel: 'stable', autoCheckUpdate: true,
+  updateChannel: 'stable', autoCheckUpdate: true, autoUpdateCrashRules: true, onboardingCompleted: true,
 }
 
 export function fromAppConfig(c: AppConfig): Settings {
@@ -128,6 +131,8 @@ export function fromAppConfig(c: AppConfig): Settings {
     autoServer: c.auto_server || '',
     updateChannel: c.update_channel === 'beta' ? 'beta' : 'stable',
     autoCheckUpdate: c.auto_check_update !== false,
+    autoUpdateCrashRules: c.auto_update_crash_rules !== false,
+    onboardingCompleted: !!c.onboarding_completed,
   }
 }
 
@@ -166,6 +171,8 @@ function toAppConfig(s: Settings): AppConfig {
     curseforge_key: s.curseforgeKey,
     update_channel: s.updateChannel,
     auto_check_update: s.autoCheckUpdate,
+    auto_update_crash_rules: s.autoUpdateCrashRules,
+    onboarding_completed: s.onboardingCompleted,
   }
 }
 
@@ -253,6 +260,9 @@ interface Ctx {
   openNetworkSettings: () => void
   appVersion: string
   appUpdate: AppUpdateInfo | null
+  showOnboarding: boolean
+  openOnboarding: () => void
+  completeOnboarding: () => void
   checkingUpdate: boolean
   applyingUpdate: boolean
   checkForUpdate: (silent?: boolean, channelOverride?: 'stable' | 'beta') => Promise<AppUpdateInfo | null>
@@ -377,6 +387,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [pendingResCat, setPendingResCat] = useState<string | null>(null)
   const [appVersion, setAppVersion] = useState('0.1.0')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
+  const [showOnboarding, setShowOnboarding] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [applyingUpdate, setApplyingUpdate] = useState(false)
   const preflightingRef = useRef(false)
@@ -453,10 +464,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const mapped = fromAppConfig(cfg)
         setSettingsState(mapped)
         setConfigLoaded(true)
+        if (!mapped.onboardingCompleted) {
+          setShowOnboarding(true)
+        }
         if (mapped.autoCheckUpdate) {
           checkAppUpdate(mapped.updateChannel)
             .then(info => {
               if (alive && info.has_update) setAppUpdate(info)
+            })
+            .catch(() => {})
+        }
+        if (mapped.autoUpdateCrashRules) {
+          getCrashRulesStatus()
+            .then(st => {
+              const nowSec = Math.floor(Date.now() / 1000)
+              const lastSec = st.updated_at ? Number(st.updated_at) : 0
+              if (!lastSec || nowSec - lastSec > 86400) {
+                return updateCrashRules().catch(() => undefined)
+              }
             })
             .catch(() => {})
         }
@@ -1537,6 +1562,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     },
     dLaunch, crashReport, refreshAccounts, reloadInstances, dropInstance, liveLogs,
+    showOnboarding,
+    openOnboarding: () => setShowOnboarding(true),
+    completeOnboarding: () => {
+      setShowOnboarding(false)
+      setSettingsState(prev => {
+        const next = { ...prev, onboardingCompleted: true }
+        void saveConfig(toAppConfig(next)).catch(() => {})
+        return next
+      })
+    },
     updateInstance: (id, patch) => {
       updateDesktopInstance(id, {
         usesGlobal: patch.usesGlobal,

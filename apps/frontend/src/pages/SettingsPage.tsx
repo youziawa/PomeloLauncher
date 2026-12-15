@@ -8,7 +8,8 @@ import { LocaleSetting } from '../i18n'
 import {
   getSystemInfo, listJava, rescanJava, openDataDir,
   getCacheStats, clearCache, exportConfig, importConfig, pickGameFolder,
-  SystemInfo, JavaInfo, CacheStats,
+  getCrashRulesStatus, updateCrashRules,
+  SystemInfo, JavaInfo, CacheStats, CrashRulesStatus,
 } from '../api/desktop'
 
 const matchQ = (q: string, t: string, hint = '') => q === '' || (t + hint).toLowerCase().includes(q.toLowerCase())
@@ -72,6 +73,8 @@ export default function Settings() {
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
   const [javas, setJavas] = useState<JavaInfo[]>([])
   const [cache, setCache] = useState<CacheStats | null>(null)
+  const [crashRules, setCrashRules] = useState<CrashRulesStatus | null>(null)
+  const [updatingRules, setUpdatingRules] = useState(false)
   const [coreErr, setCoreErr] = useState<string | null>(null)
   const [scanningJava, setScanningJava] = useState(false)
   const [gJvmArgs, setGJvmArgs] = useState(s.jvmArgs)
@@ -102,6 +105,7 @@ export default function Settings() {
     getSystemInfo().then(setSysInfo).catch(e => setCoreErr(String(e)))
     listJava().then(setJavas).catch(e => setCoreErr(String(e)))
     getCacheStats().then(setCache).catch(() => {})
+    getCrashRulesStatus().then(setCrashRules).catch(() => {})
   }
   useEffect(() => {
     refreshCore()
@@ -336,6 +340,11 @@ export default function Settings() {
                         <input type="range" min={85} max={115} step={5} value={s.fontScale} onChange={e => app.setSettings({ fontScale: Number(e.target.value) })} />
                         <span className="num small">{s.fontScale}%</span>
                       </span>
+                    } />
+                    <Row q={q} t={t('set.reopenWizard')} hint={t('set.reopenWizardHint')} ctl={
+                      <button type="button" className="btn soft sm" onClick={() => app.openOnboarding()}>
+                        <Icon name="sparkles" size={13} />{t('set.reopenWizardBtn')}
+                      </button>
                     } />
                   </Group>
                 </>
@@ -636,6 +645,30 @@ export default function Settings() {
                     } />
                     <Row q={q} t={t('set.redact')} hint={t('set.redactHint')} ctl={
                       <Toggle checked={s.redact} onChange={v => app.setSettings({ redact: v })} label={t('set.redact')} />
+                    } />
+                    <Row q={q} t={t('set.crashRulesAuto')} hint={t('set.crashRulesAutoHint')} ctl={
+                      <Toggle checked={s.autoUpdateCrashRules} onChange={v => app.setSettings({ autoUpdateCrashRules: v })} label={t('set.crashRulesAuto')} />
+                    } />
+                    <Row q={q} t={t('set.crashRulesTitle')} hint={
+                      crashRules
+                        ? t('set.crashRulesStatus', {
+                            count: crashRules.count,
+                            source: crashRules.source === 'remote' ? t('set.crashRulesRemote') : t('set.crashRulesBuiltin'),
+                          })
+                        : t('set.crashRulesLoading')
+                    } ctl={
+                      <button type="button" className="btn soft sm" disabled={updatingRules} onClick={() => {
+                        setUpdatingRules(true)
+                        updateCrashRules()
+                          .then(st => {
+                            setCrashRules(st)
+                            app.toast(t('set.crashRulesUpdated', { count: st.count }), 'success')
+                          })
+                          .catch(e => app.toast(t('set.crashRulesUpdateFailed', { err: String(e) }), 'danger'))
+                          .finally(() => setUpdatingRules(false))
+                      }}>
+                        <Icon name="refresh" size={13} />{updatingRules ? t('set.crashRulesUpdating') : t('set.crashRulesUpdateBtn')}
+                      </button>
                     } />
                   </Group>
                   {matchQ(q, t('set.domainsTitle'), 'mojang bmclapi modrinth curseforge microsoft') && (
