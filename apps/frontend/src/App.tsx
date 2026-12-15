@@ -176,6 +176,48 @@ function Shell() {
     }
   }, [])
 
+  /* 屏蔽 WebView2/浏览器默认快捷键与非输入区右键菜单，保持原生桌面应用体验 */
+  useEffect(() => {
+    const blockedCtrlKeys = new Set([
+      'f', 'g', 'p', 's', 'r', 'u', 'o', 'h', 'j', 'd', 'w', 't', 'n', 'k', 'l', 'e',
+      '+', '-', '=', '0',
+    ])
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'F3' || e.key === 'F5' || e.key === 'F7' || e.key === 'F12') {
+        e.preventDefault()
+        return
+      }
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault()
+        return
+      }
+      if (e.ctrlKey || e.metaKey) {
+        const k = e.key.toLowerCase()
+        if (e.shiftKey && (k === 'i' || k === 'j' || k === 'c' || k === 'r')) {
+          e.preventDefault()
+          return
+        }
+        if (blockedCtrlKeys.has(k)) {
+          e.preventDefault()
+        }
+      }
+    }
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      const editable = target?.closest('input, textarea, [contenteditable="true"]')
+      const hasSelection = (window.getSelection()?.toString() ?? '').length > 0
+      if (!editable && !hasSelection) {
+        e.preventDefault()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    window.addEventListener('contextmenu', onContextMenu, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true)
+      window.removeEventListener('contextmenu', onContextMenu, true)
+    }
+  }, [])
+
   const pages: Record<Page, React.ReactNode> = {
     home: <Home />, instances: <Instances />, resources: <Resources />,
     downloads: <Downloads />, accounts: <Accounts />, settings: <Settings />, about: <About />,
