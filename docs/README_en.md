@@ -9,6 +9,7 @@
 [简体中文](../README.md) · [English](README_en.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../LICENSE)
+[![Co-authored](https://img.shields.io/badge/Built%20with-youziawa%20%26%20Gemini-8E75B2?logo=googlegemini&logoColor=white)](https://github.com/youziawa/PomeloLauncher)
 [![Tauri](https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)](https://react.dev/)
@@ -19,7 +20,7 @@
 
 ## Overview
 
-**PomeloLauncher** is an open-source Minecraft launcher built with **Tauri 2 + Rust + React**, implemented independently (clean-room) under the **MIT** license.
+**PomeloLauncher** is an open-source Minecraft launcher co-created by **youziawa** and **Gemini**, built with **Tauri 2 + Rust + React** and implemented independently (clean-room) under the **MIT** license.
 
 All core launcher logic lives in a UI-agnostic Rust workspace, paired with a native WebView2 desktop shell packaged as a single standalone executable.
 
@@ -80,4 +81,4 @@ PomeloLauncher/
 
 PomeloLauncher follows SemVer 2.0.0; see [Versioning & Release Policy](VERSIONING.md) for details.
 
-Licensed under the [MIT License](../LICENSE).
+Co-created by **youziawa** and **Gemini**. Licensed under the [MIT License](../LICENSE).
