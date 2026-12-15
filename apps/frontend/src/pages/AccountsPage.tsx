@@ -5,7 +5,7 @@ import { Icon, Modal, PlayerHead, Skin3D, invalidateAccountSkin, useAccountSkin 
 import {
   listYggdrasilServers, msBrowserLogin, saveAccount, yggdrasilLogin, YggServer,
   getMsProfileAssets, uploadMsSkin, resetMsSkin, setMsCape, MsProfileAssets,
-  diagnoseMsaNetwork, MsaNetworkDiagnosis,
+  diagnoseMsaNetwork, MsaNetworkDiagnosis, openExternalUrl,
 } from '../api/desktop'
 import { Account, uid } from '../types'
 import { ClassicFace, type ClassicSkin } from '../components/SkinAssets'
@@ -61,7 +61,14 @@ export default function Accounts() {
       </div>
       <p className="muted small" style={{ marginTop: 16 }}>
         {t('acc.offlineNote')}
-        <a href="https://www.minecraft.net/zh-hans/store/minecraft-java-bedrock-edition-pc" target="_blank" rel="noreferrer"> {t('acc.buyMc')}</a>
+        <button
+          type="button"
+          className="btn quiet sm"
+          style={{ display: 'inline', padding: '0 4px', height: 'auto', textDecoration: 'underline', verticalAlign: 'baseline' }}
+          onClick={() => void openExternalUrl('https://www.minecraft.net/store/minecraft-java-bedrock-edition-pc').catch(e => app.toast(String(e), 'danger'))}
+        >
+          {t('acc.buyMc')}
+        </button>
       </p>
       {skinAcc && <SkinCapeModal account={skinAcc} onClose={() => setSkinAcc(null)} />}
     </div>
@@ -208,7 +215,7 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
                       padding: 8,
                       borderRadius: 10,
                       border: `1px solid ${c.active ? 'var(--primary)' : 'var(--border)'}`,
-                      background: 'var(--bg-soft)',
+                      background: 'var(--surface-soft)',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
@@ -358,7 +365,7 @@ export function AddAccountModal() {
           </button>
           {phase === 'waiting' && <p className="small muted" style={{ marginTop: 10 }}>{t('acc.msWaitHint')}</p>}
           {phase === 'error' && (
-            <div style={{ marginTop: 10, padding: 10, borderRadius: 10, border: '1px solid var(--danger)', background: 'var(--bg-soft)' }}>
+            <div style={{ marginTop: 10, padding: 10, borderRadius: 10, border: '1px solid var(--danger)', background: 'var(--surface-soft)' }}>
               <p className="small" style={{ color: 'var(--danger)', margin: 0 }}>{msg}</p>
               {msErrorHint && <p className="small muted" style={{ margin: '6px 0 0' }}>{msErrorHint}</p>}
             </div>
@@ -372,7 +379,7 @@ export function AddAccountModal() {
             </button>
           </div>
           {diagRes && (
-            <div style={{ marginTop: 10, padding: 10, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--bg-soft)' }}>
+            <div style={{ marginTop: 10, padding: 10, borderRadius: 10, border: '1px solid var(--border)', background: 'var(--surface-soft)' }}>
               <div className="small" style={{ fontWeight: 700, color: diagRes.ok ? 'var(--primary)' : 'var(--warning)' }}>
                 {diagRes.summary}
               </div>

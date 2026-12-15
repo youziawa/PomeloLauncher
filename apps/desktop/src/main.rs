@@ -3881,11 +3881,9 @@ async fn launch_instance(
 
     emit_launch_progress(&app, &id, 5, 84, "auth", "正在验证账户会话与登录凭据…");
     let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
-    for item in &mut accounts {
-        credentials::hydrate(item);
-    }
     let mut stored = accounts.iter().find(|a| a.uuid == account_uuid).cloned();
     if let Some(ref mut acc) = stored {
+        credentials::hydrate(acc);
         if acc.kind == "microsoft" {
             if let Some(rt) = acc.refresh_token.clone().filter(|s| !s.is_empty() && s != "keyring") {
                 emit_launch_progress(&app, &id, 5, 88, "auth", "正在刷新 Microsoft 正版登录令牌…");
@@ -4295,6 +4293,9 @@ fn add_offline_account(state: State<AppState>, name: String, skin: Option<String
 #[tauri::command]
 fn remove_account(state: State<AppState>, uuid: String) -> Result<Vec<StoredAccount>, String> {
     let mut accounts = load_accounts(&state.store.root).map_err(|e| e.to_string())?;
+    if accounts.iter().any(|a| a.uuid == uuid && a.kind == "microsoft") {
+        credentials::remove(&uuid);
+    }
     accounts.retain(|a| a.uuid != uuid);
     save_accounts(&state.store.root, &accounts).map_err(|e| e.to_string())?;
     Ok(accounts)
@@ -5239,7 +5240,7 @@ fn create_desktop_shortcut(state: State<AppState>, id: String) -> Result<String,
         let lnk = desktop.join(format!("{safe_title}.lnk"));
         let esc = |s: &str| s.replace('\'', "''");
         let ps = format!(
-            "$ws=New-Object -ComObject WScript.Shell;$s=$ws.CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='--launch {}';$s.WorkingDirectory='{}';$s.Save()",
+            "$ws=New-Object -ComObject WScript.Shell;$s=$ws.CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='--launch \"{}\"';$s.WorkingDirectory='{}';$s.Save()",
             esc(&lnk.display().to_string()),
             esc(&exe.display().to_string()),
             esc(&inst.id),

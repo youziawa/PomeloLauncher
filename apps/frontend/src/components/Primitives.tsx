@@ -68,6 +68,7 @@ const P: Record<string, React.ReactNode> = {
   gamepad: <><path d="M6.8 6h10.4a3.8 3.8 0 0 1 3.7 3.1l1 5.6a3.3 3.3 0 0 1-5.8 2.6l-1.5-1.9a1.8 1.8 0 0 0-1.4-.7h-2.4a1.8 1.8 0 0 0-1.4.7l-1.5 1.9a3.3 3.3 0 0 1-5.8-2.6l1-5.6A3.8 3.8 0 0 1 6.8 6Z" /><path d="M8 9.4v3.2M6.4 11h3.2" /><circle cx="15.2" cy="10.2" r="0.95" fill="currentColor" stroke="none" /><circle cx="17.4" cy="11.8" r="0.95" fill="currentColor" stroke="none" /></>,
   heart: <path d="M12 20.5s-7.5-4.7-9.5-9.2C1.1 8 3 4.5 6.6 4.5c2.1 0 3.9 1.1 5.4 3 1.5-1.9 3.3-3 5.4-3C21 4.5 22.9 8 21.5 11.3c-2 4.5-9.5 9.2-9.5 9.2Z" />,
   code: <><path d="m8 7-5 5 5 5" /><path d="m16 7 5 5-5 5" /><path d="m14 4-4 16" /></>,
+  sparkles: <><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z" /><path d="M19 3v3M20.5 4.5h-3M5 17v3M6.5 18.5h-3" /></>,
 }
 
 export function Icon({ name, size, className }: { name: string; size?: number; className?: string }) {
@@ -101,14 +102,28 @@ export function Toggle({ checked, onChange, disabled, label }: { checked: boolea
 }
 
 /* ---------------- 弹层 ---------------- */
+const modalStack: symbol[] = []
+
 export function Modal({ title, onClose, children, footer, wide, className }: {
   title: React.ReactNode; onClose: () => void; children: React.ReactNode; footer?: React.ReactNode; wide?: boolean; className?: string
 }) {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    const token = Symbol('modal')
+    modalStack.push(token)
+    const h = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && modalStack[modalStack.length - 1] === token) {
+        onCloseRef.current()
+      }
+    }
     window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [onClose])
+    return () => {
+      window.removeEventListener('keydown', h)
+      const idx = modalStack.lastIndexOf(token)
+      if (idx >= 0) modalStack.splice(idx, 1)
+    }
+  }, [])
   return createPortal(
     <div className="scrim" onClick={e => e.stopPropagation()} onMouseDown={e => { if (e.target === e.currentTarget) onClose() }}>
       <div className={`modal${wide ? ' wide' : ''}${className ? ' ' + className : ''}`} role="dialog" aria-modal="true" onClick={e => e.stopPropagation()}>
@@ -305,7 +320,7 @@ export function PlayerHead({ name, skin, texture, size = 52 }: { name?: string; 
   if (!src || failed) {
     return <ClassicFace skin={skin} size={size} />
   }
-  return <img className="acc-head" style={{ width: size, height: size }} src={src} alt={`${name} 的头像`} onError={() => setFailed(true)} />
+  return <img className="acc-head" style={{ width: size, height: size }} src={src} alt={name || t('ui.skinHeadAria')} onError={() => setFailed(true)} />
 }
 
 /* ---------------- 资源缩略图：优先 Modrinth/CurseForge 官方 LOGO，失败回退类别图标 ---------------- */

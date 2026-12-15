@@ -34,6 +34,11 @@ pub fn hydrate(account: &mut StoredAccount) {
     }
 }
 
+pub fn remove(uuid: &str) {
+    delete_secret(&format!("PomeloLauncher:{uuid}"));
+    delete_secret(&format!("PomeloLauncher:{uuid}:refresh"));
+}
+
 #[cfg(windows)]
 #[repr(C)]
 struct CredentialW {
@@ -62,6 +67,7 @@ const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 extern "system" {
     fn CredWriteW(credential: *const CredentialW, flags: u32) -> i32;
     fn CredReadW(target: *const u16, kind: u32, flags: u32, credential: *mut *mut CredentialW) -> i32;
+    fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
     fn CredFree(buffer: *mut std::ffi::c_void);
 }
 
@@ -101,10 +107,23 @@ fn read_secret(target: &str) -> Option<String> {
         return None;
     }
     let cred = unsafe { &*out };
+    if cred.blob.is_null() || cred.blob_size == 0 {
+        unsafe { CredFree(out.cast()) };
+        return None;
+    }
     let slice = unsafe { std::slice::from_raw_parts(cred.blob, cred.blob_size as usize) };
     let text = String::from_utf8(slice.to_vec()).ok();
     unsafe { CredFree(out.cast()) };
     text.filter(|s| !s.is_empty())
+}
+
+#[cfg(windows)]
+fn delete_secret(target: &str) {
+    use std::os::windows::ffi::OsStrExt;
+    let name: Vec<u16> = std::ffi::OsStr::new(target).encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = CredDeleteW(name.as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
 }
 
 #[cfg(not(windows))]
@@ -112,3 +131,6 @@ fn write_secret(_target: &str, _secret: &str) -> bool { false }
 
 #[cfg(not(windows))]
 fn read_secret(_target: &str) -> Option<String> { None }
+
+#[cfg(not(windows))]
+fn delete_secret(_target: &str) {}

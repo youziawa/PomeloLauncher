@@ -76,6 +76,8 @@ PomeloLauncher/
 └── README.md
 ```
 
-## License
+## Versioning & License
+
+PomeloLauncher follows SemVer 2.0.0; see [Versioning & Release Policy](VERSIONING.md) for details.
 
 Licensed under the [GNU General Public License v3.0 (GPL-3.0-only)](../LICENSE).

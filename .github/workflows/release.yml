@@ -25,6 +25,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify Tag Matches Manifest Versions
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          echo "Checking release tag '$TAG' -> version '$VER'"
+          CARGO_ROOT=$(grep -m1 '^version = ' Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          CARGO_APP=$(grep -m1 '^version = ' apps/desktop/Cargo.toml | sed 's/version = "\(.*\)"/\1/')
+          TAURI_VER=$(node -p "require('./apps/desktop/tauri.conf.json').version")
+          PKG_VER=$(node -p "require('./apps/frontend/package.json').version")
+          echo "Cargo.toml=$CARGO_ROOT | desktop=$CARGO_APP | tauri=$TAURI_VER | frontend=$PKG_VER"
+          if [ "$VER" != "$CARGO_ROOT" ] || [ "$VER" != "$CARGO_APP" ] || [ "$VER" != "$TAURI_VER" ] || [ "$VER" != "$PKG_VER" ]; then
+            echo "::error::Tag version ($VER) does not match all manifest versions!"
+            exit 1
+          fi
       - uses: pnpm/action-setup@v4
         with:
           version: 9
@@ -118,7 +133,7 @@ jobs:
       - name: Install Linux WebKit2GTK dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev libssl-dev libxdo-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -153,6 +168,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: all-artifacts
           merge-multiple: true
       - name: Generate Unified SHA256SUMS

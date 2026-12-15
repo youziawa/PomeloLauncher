@@ -171,7 +171,10 @@ pub async fn update_remote_rules(data_root: &Path) -> Result<CrashRulesStatus> {
             Ok(resp) if resp.status().is_success() => {
                 match resp.text().await {
                     Ok(body) => {
-                        validate_rules_toml(&body)?;
+                        if let Err(e) = validate_rules_toml(&body) {
+                            last_err = format!("远程规则校验失败：{e}");
+                            continue;
+                        }
                         let dst = remote_rules_path(data_root);
                         if let Some(parent) = dst.parent() {
                             std::fs::create_dir_all(parent)?;

@@ -26,6 +26,7 @@ export const zhHans = {
   'common.save': '保存',
   'common.apply': '应用',
   'common.close': '关闭',
+  'common.pageError': '页面渲染遇到异常',
   'common.delete': '删除',
   'common.refresh': '刷新',
   'common.add': '添加',
@@ -831,6 +832,7 @@ export const zhHans = {
   'crash.copyMd': '复制 AI 诊断摘要 (Markdown)',
   'crash.copiedMd': '已复制 AI 诊断摘要 (Markdown)',
   'crash.copyFail': '复制失败，请手动查看详情',
+  'crash.fallbackSuggestion': '导出脱敏求助包（.zip）发到社区或交给 AI 分析。',
 
   'newInst.title': '新建实例',
   'newInst.kindRelease': '正式版',

@@ -70,7 +70,7 @@ export function CrashModal() {
             <Icon name="play" />{t('crash.disableAndLaunch', { mod: real.culpritMod })}
           </button>
         )}
-        <button className="btn soft block" onClick={app.exportHelp}><Icon name="download" />{t('crash.exportHelp')}</button>
+        <button className="btn soft block" onClick={() => app.exportHelp()}><Icon name="download" />{t('crash.exportHelp')}</button>
         <button className="btn ghost block" onClick={copySummary}><Icon name="copy" />{t('crash.copyMd')}</button>
       </div>
       {showDetail && <pre className="crash-detail">{real.log}</pre>}
@@ -498,6 +498,7 @@ export function ExportPackModal({ inst }: { inst: Instance }) {
   const submit = () => {
     setBusy(true)
     app.exportPack(inst.id, { includeMods, includeConfig, includeResourcepacks, includeShaderpacks })
+      .catch(() => {})
       .finally(() => { setBusy(false); app.closeModal() })
   }
 
@@ -610,7 +611,7 @@ export function PreflightModal({
                   padding: '8px 12px',
                   borderRadius: 10,
                   border: '1px solid var(--border)',
-                  background: 'var(--bg-soft)',
+                  background: 'var(--surface-soft)',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 4,

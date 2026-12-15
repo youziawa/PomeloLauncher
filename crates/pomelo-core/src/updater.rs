@@ -206,9 +206,13 @@ fn default_platform_asset_name() -> Option<&'static str> {
     {
         Some("pomelo-launcher-windows-x64.exe")
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
-        None
+        Some("pomelo-launcher-macos-aarch64.dmg")
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Some("pomelo-launcher-linux-x64.AppImage")
     }
 }
 

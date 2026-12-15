@@ -298,6 +298,29 @@ pub fn sha1_file(path: &Path) -> DlResult<String> {
     Ok(hex::encode(h.finalize()))
 }
 
+static MIRROR_FAIL_STREAK: AtomicU64 = AtomicU64::new(0);
+static MIRROR_COOLDOWN_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+fn unix_secs_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn mirror_in_cooldown() -> bool {
+    unix_secs_now() < MIRROR_COOLDOWN_UNTIL.load(Ordering::Relaxed)
+}
+
+fn record_mirror_outcome(ok: bool) {
+    if ok {
+        MIRROR_FAIL_STREAK.store(0, Ordering::Relaxed);
+    } else if MIRROR_FAIL_STREAK.fetch_add(1, Ordering::Relaxed) + 1 >= 6 {
+        MIRROR_FAIL_STREAK.store(0, Ordering::Relaxed);
+        MIRROR_COOLDOWN_UNTIL.store(unix_secs_now().saturating_add(45), Ordering::Relaxed);
+    }
+}
+
 pub struct Downloader {
     client: reqwest::Client,
     pub prefer_mirror: bool,
@@ -403,7 +426,9 @@ impl Downloader {
                     return false;
                 }
                 match expected_sha1 {
-                    Some(expected) => sha1_file(&target).map(|h| h == expected).unwrap_or(false),
+                    Some(expected) => sha1_file(&target)
+                        .map(|h| h.eq_ignore_ascii_case(&expected))
+                        .unwrap_or(false),
                     None if requires_zip_check(&target) => is_valid_zip_archive(&target),
                     None => std::fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false),
                 }
@@ -426,16 +451,18 @@ impl Downloader {
         }
         let primary = item.url.clone();
         let mirror = mirror_url(&item.url);
-        // 交错轮询源顺序：[主源, 备用源, 主源, 备用源]，单节点抽风第一次失败立刻毫秒级切换备用源
+        // 交错轮询源顺序：[主源, 备用源, 主源, 备用源]，单节点抽风第一次失败立刻毫秒级切换备用源；
+        // 若镜像连续失败触发短时熔断冷却，则优先官方源并将镜像降级为备源，避免批量小文件逐一超时。
         let mut schedule: Vec<String> = if mirror != primary {
-            let (first, second) = if self.prefer_mirror {
-                (mirror, primary)
+            let use_mirror_first = self.prefer_mirror && !mirror_in_cooldown();
+            let (first, second) = if use_mirror_first {
+                (mirror.clone(), primary.clone())
             } else {
-                (primary, mirror)
+                (primary.clone(), mirror.clone())
             };
             vec![first.clone(), second.clone(), first, second]
         } else {
-            vec![primary.clone(), primary]
+            vec![primary.clone(), primary.clone()]
         };
 
         let mut last_err: Option<DlError> = None;
@@ -443,14 +470,23 @@ impl Downloader {
         while idx < schedule.len() {
             ctrl.wait_if_paused().await?;
             let url = schedule[idx].clone();
+            let is_mirror_attempt = mirror != primary && url == mirror;
             let was_paused = std::sync::atomic::AtomicBool::new(false);
             match self
                 .fetch_one(&url, item, counted, ctrl, on_bytes, &was_paused, probe_unknown_size)
                 .await
             {
-                Ok(()) => return Ok(true),
+                Ok(()) => {
+                    if is_mirror_attempt {
+                        record_mirror_outcome(true);
+                    }
+                    return Ok(true);
+                }
                 Err(DlError::Cancelled) => return Err(DlError::Cancelled),
                 Err(e) => {
+                    if is_mirror_attempt && !was_paused.load(Ordering::Relaxed) {
+                        record_mirror_outcome(false);
+                    }
                     if was_paused.load(Ordering::Relaxed) && schedule.len() < 8 {
                         schedule.push(url.clone());
                     }
@@ -947,7 +983,7 @@ impl Downloader {
                     Some(h) => h,
                     None => sha1_file(&part)?,
                 };
-                if actual != *expected {
+                if !actual.eq_ignore_ascii_case(expected) {
                     let _ = std::fs::remove_file(&part);
                     return Err(DlError::Verify(format!(
                         "{} 校验失败：期望 {}，实际 {}",

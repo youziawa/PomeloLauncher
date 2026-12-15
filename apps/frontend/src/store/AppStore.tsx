@@ -238,7 +238,7 @@ interface Ctx {
   dismissLaunchError: () => void
   repairAndRelaunch: (id: string) => void
   launchProgress: LaunchProgressState | null
-  exportHelp: () => void
+  exportHelp: (targetId?: string) => void
   disableCulpritAndRelaunch: () => void
   crashReport: CrashReport | null
   refreshAccounts: () => void
@@ -364,6 +364,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [page, setPage] = useState<Page>('home')
   const [detailId, setDetailId] = useState<string | null>(null)
   const [instances, setInstances] = useState<Instance[]>([])
+  const instancesRef = useRef<Instance[]>(instances)
+  instancesRef.current = instances
   const [loadingInstances, setLoadingInstances] = useState(true)
   const [currentId, setCurrentId] = useState('')
   const [accounts, setAccounts] = useState<Account[]>([])
@@ -575,12 +577,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   /* 启动多阶段进度事件 */
   useEffect(() => {
     let un: (() => void) | undefined
+    let disposed = false
     onLaunchProgress(p => {
+      if (disposed) return
       setLaunchProgress(prev => {
         if (prev && prev.instanceId !== p.instance_id && prev.active) return prev
         const instName = prev?.instanceId === p.instance_id
           ? prev.instanceName
-          : (instances.find(i => i.id === p.instance_id)?.name ?? p.instance_id)
+          : (instancesRef.current.find(i => i.id === p.instance_id)?.name ?? p.instance_id)
         return {
           active: true,
           instanceId: p.instance_id,
@@ -592,9 +596,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           message: p.message,
         }
       })
-    }).then(u => { un = u }).catch(() => {})
-    return () => { un?.() }
-  }, [instances])
+    }).then(u => {
+      if (disposed) u()
+      else un = u
+    }).catch(() => {})
+    return () => {
+      disposed = true
+      un?.()
+    }
+  }, [])
 
   /* 游戏退出事件：更新时间统计 + 非零退出码走 Rust TOML 崩溃规则诊断 */
   useEffect(() => {
@@ -619,9 +629,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               log,
               ruleId: diag?.rule_id ?? 'unknown',
               severity: diag?.severity ?? 'major',
-              title: diag?.title ?? '游戏崩溃',
-              cause: diag?.cause ?? `进程以退出码 ${n} 异常结束。`,
-              suggestion: diag?.suggestion ?? '导出脱敏求助包（.zip）发到社区或交给 AI 分析。',
+              title: diag?.title ?? translate('crash.title'),
+              cause: diag?.cause ?? translate('crash.exitCode', { code: n }),
+              suggestion: diag?.suggestion ?? translate('crash.fallbackSuggestion'),
               culpritMod: diag?.culprit_mod,
             })
             setModal({ type: 'crash' })
@@ -633,9 +643,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               log: '',
               ruleId: 'unknown',
               severity: 'major',
-              title: '游戏崩溃',
-              cause: `进程退出码 ${n}`,
-              suggestion: '导出求助包发到社区分析。',
+              title: translate('crash.title'),
+              cause: translate('crash.exitCode', { code: n }),
+              suggestion: translate('crash.fallbackSuggestion'),
             })
             setModal({ type: 'crash' })
           })
@@ -923,11 +933,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       .catch(e => toast(translate('toast.disableModFail', { err: String(e) }), 'danger'))
   }, [crashReport, startLaunch, toast])
 
-  const exportHelp = useCallback(() => {
-    const id = crashReport?.instanceId ?? dLaunchRef.current.instanceId ?? currentId
+  const exportHelp = useCallback((targetId?: string) => {
+    const id = targetId || crashReport?.instanceId || dLaunchRef.current.instanceId || currentId
     exportHelpPack(id)
       .then(path => toast(translate('toast.helpExported', { path }), 'success'))
-      .catch(e => toast(String(e), 'danger'))
+      .catch(e => {
+        if (String(e) !== '已取消') toast(String(e), 'danger')
+      })
   }, [toast, currentId, crashReport])
 
   const dropInstance = useCallback((id: string) => {
@@ -1280,6 +1292,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       void repairDesktopInstance(id)
         .then(() => reloadInstances())
         .then(() => {
+          launchProgressRef.current = null
           setLaunchProgress(null)
           startLaunchRef.current(id)
         })
@@ -1581,7 +1594,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         isolation: patch.isolation,
         customGameDir: patch.customGameDir,
         favorite: patch.favorite,
-        tag: patch.tag,
+        tag: Object.prototype.hasOwnProperty.call(patch, 'tag') ? (patch.tag ?? '') : undefined,
         gc: patch.gc,
         jvmArgs: patch.jvmArgs,
         windowWidth: patch.windowWidth,
@@ -1597,17 +1610,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         .catch(e => toast(String(e), 'danger'))
     },
     renameInstance: async (id, name) => {
-      const d = await renameDesktopInstance(id, name)
-      const mapped = mapDesktopInstance(d)
-      setInstances(list => list.map(i => i.id === id ? mapped : i))
-      if (currentId === id) setCurrentId(mapped.id)
-      if (detailId === id) setDetailId(mapped.id)
-      toast(translate('toast.renamed', { name: mapped.name }), 'success')
+      try {
+        const d = await renameDesktopInstance(id, name)
+        const mapped = mapDesktopInstance(d)
+        setInstances(list => list.map(i => i.id === id ? mapped : i))
+        if (currentId === id) setCurrentId(mapped.id)
+        if (detailId === id) setDetailId(mapped.id)
+        toast(translate('toast.renamed', { name: mapped.name }), 'success')
+      } catch (e) {
+        toast(String(e), 'danger')
+      }
     },
     cloneInstance: async (id, name, includeSaves = false) => {
-      await cloneDesktopInstance(id, name, includeSaves)
-      await reloadInstances()
-      toast(translate('toast.cloned', { name }), 'success')
+      try {
+        await cloneDesktopInstance(id, name, includeSaves)
+        await reloadInstances()
+        toast(translate('toast.cloned', { name }), 'success')
+      } catch (e) {
+        toast(String(e), 'danger')
+      }
     },
     verifyAndRepair: async id => verifyDesktopInstance(id),
     runRepair: async id => {
@@ -1648,13 +1669,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     },
     exportScript: async id => {
-      const acc = accounts.find(a => a.id === currentAccId)?.id ?? ''
-      const out = await exportLaunchScript(id, acc)
-      toast(translate('toast.scriptExported', { path: out }), 'success')
+      try {
+        const acc = accounts.find(a => a.id === currentAccId)?.id ?? ''
+        const out = await exportLaunchScript(id, acc)
+        toast(translate('toast.scriptExported', { path: out }), 'success')
+      } catch (e) {
+        if (String(e) !== '已取消') toast(String(e), 'danger')
+      }
     },
     exportPack: async (id, opts) => {
-      const out = await exportMrpack(id, opts)
-      toast(translate('toast.packExported', { path: out }), 'success')
+      try {
+        const out = await exportMrpack(id, opts)
+        toast(translate('toast.packExported', { path: out }), 'success')
+      } catch (e) {
+        if (String(e) !== '已取消') toast(String(e), 'danger')
+      }
     },
   }
 

@@ -357,9 +357,14 @@ pub fn resolve_chain(chain: &[VersionJson]) -> Result<ResolvedVersion> {
         }
     }
 
+    let jar_id = chain
+        .iter()
+        .find_map(|v| v.jar.clone().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| root.id.clone());
+
     Ok(ResolvedVersion {
         id: first.id.clone(),
-        jar_id: root.id.clone(),
+        jar_id,
         main_class,
         assets,
         asset_index,

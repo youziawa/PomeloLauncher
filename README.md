@@ -108,6 +108,6 @@ PomeloLauncher/
 
 ## 参与贡献与开源协议
 
-欢迎通过 [Issues](https://github.com/youziawa/PomeloLauncher/issues) 反馈问题（请尽量附带运行目录下的 `logs/launcher.log` 与 `logs/latest.log`）。提交 PR 前请确保 `pnpm --dir apps/frontend typecheck`、`pnpm --dir apps/frontend build` 与 `cargo test --workspace` 全部通过。
+欢迎通过 [Issues](https://github.com/youziawa/PomeloLauncher/issues) 反馈问题（请尽量附带运行目录下的 `logs/launcher.log` 与 `logs/latest.log`）。提交 PR 前请确保 `pnpm --dir apps/frontend typecheck`、`pnpm --dir apps/frontend build` 与 `cargo test --workspace` 全部通过；版本号与发版流程详见 [版本号与发布规范](docs/VERSIONING.md)。
 
 本项目基于 [GNU General Public License v3.0 (GPL-3.0-only)](LICENSE) 开源，严格遵循 Clean-room 独立实现规范。

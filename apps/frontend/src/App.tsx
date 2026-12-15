@@ -249,7 +249,7 @@ function Shell() {
               <div className="page-enter" key={app.page + (app.detailId ?? '')}>
                 <PageErrorBoundary
                   resetKey={app.page + (app.detailId ?? '')}
-                  failTitle={app.t('res.searchFail')}
+                  failTitle={app.t('common.pageError')}
                   retryLabel={app.t('dl.retry')}
                 >
                   {pages[app.page]}

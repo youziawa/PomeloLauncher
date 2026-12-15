@@ -295,3 +295,49 @@ fn instance_store_roundtrip() {
     assert!(!is_installed(&store, &inst));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn instance_case_only_rename_preserves_version_json() {
+    let root = std::env::temp_dir().join(format!("pomelo-case-rename-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let store = InstanceStore::new(&root);
+    let inst = store.create("mypack", "1.21.4", "vanilla", "full").unwrap();
+    let vdir = store.versions_dir().join(&inst.id);
+    std::fs::create_dir_all(&vdir).unwrap();
+    let json_path = vdir.join(format!("{}.json", inst.id));
+    std::fs::write(&json_path, r#"{"id":"mypack","type":"release","mainClass":"net.minecraft.client.main.Main"}"#).unwrap();
+
+    let renamed = store.rename(&inst.id, "MyPack").unwrap();
+    assert_eq!(renamed.id, "MyPack");
+    let new_json = store.versions_dir().join("MyPack").join("MyPack.json");
+    assert!(new_json.is_file(), "大小写重命名后 MyPack.json 必须仍然存在");
+    let text = std::fs::read_to_string(&new_json).unwrap();
+    assert!(text.contains("\"MyPack\""), "版本 JSON 内 id 字段应已同步更新");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mod_dep_alias_matches_hyphenated_mod_id() {
+    use std::io::Write;
+    let root = std::env::temp_dir().join(format!("pomelo-mod-alias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mods_dir = root.join("mods");
+    std::fs::create_dir_all(&mods_dir).unwrap();
+
+    let write_fabric_jar = |file: &str, json: &str| {
+        let f = std::fs::File::create(mods_dir.join(file)).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("fabric.mod.json", opts).unwrap();
+        z.write_all(json.as_bytes()).unwrap();
+        z.finish().unwrap();
+    };
+
+    // cloth-config 提供 cloth-config，consumer 依赖 cloth-config2（别名表应命中）
+    write_fabric_jar("cloth.jar", r#"{"schemaVersion":1,"id":"cloth-config","version":"15.0.0"}"#);
+    write_fabric_jar("consumer.jar", r#"{"schemaVersion":1,"id":"my-mod","version":"1.0.0","depends":{"cloth-config2":">=15.0"}}"#);
+
+    let missing = pomelo_core::instance::content::check_missing_mod_deps(&root, "fabric");
+    assert!(missing.is_empty(), "cloth-config 应满足 cloth-config2 别名依赖，但误报: {missing:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}

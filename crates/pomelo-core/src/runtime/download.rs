@@ -133,6 +133,11 @@ async fn download_mojang(dir: &Path, component: &str) -> Result<()> {
         }
         let bytes = http.get(url).send().await?.error_for_status()?.bytes().await?;
         std::fs::write(&dest, &bytes)?;
+        #[cfg(unix)]
+        if meta.get("executable").and_then(|v| v.as_bool()).unwrap_or(false) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+        }
     }
     Ok(())
 }
@@ -212,6 +217,8 @@ async fn download_foojay(dir: &Path, major: u32) -> Result<()> {
         }
         let mut out = std::fs::File::create(&dest)?;
         std::io::copy(&mut entry, &mut out)?;
+        #[cfg(unix)]
+        apply_unix_zip_mode(&dest, &name, entry.unix_mode());
     }
     Ok(())
 }
@@ -399,6 +406,8 @@ pub fn extract_zulu_zip(zip_path: &Path, target_dir: &Path) -> Result<PathBuf> {
         }
         let mut out = std::fs::File::create(&dest)?;
         std::io::copy(&mut entry, &mut out)?;
+        #[cfg(unix)]
+        apply_unix_zip_mode(&dest, final_rel, entry.unix_mode());
     }
 
     find_java(target_dir)
@@ -411,6 +420,20 @@ pub fn uninstall_zulu(root: &Path, major: u32, package_type: &str) -> Result<()>
         std::fs::remove_dir_all(&dir)?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn apply_unix_zip_mode(dest: &Path, rel: &str, unix_mode: Option<u32>) {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = rel.contains("/bin/")
+        || rel.starts_with("bin/")
+        || rel.ends_with("/jspawnhelper");
+    let mode = match unix_mode.map(|m| m & 0o777) {
+        Some(m) if m != 0 => if is_exec { m | 0o755 } else { m },
+        _ if is_exec => 0o755,
+        _ => return,
+    };
+    let _ = std::fs::set_permissions(dest, std::fs::Permissions::from_mode(mode));
 }
 
 #[cfg(test)]

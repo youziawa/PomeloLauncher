@@ -169,7 +169,7 @@ export default function About() {
         </div>
         {app.appUpdate && (
           app.appUpdate.has_update ? (
-            <div style={{ padding: 12, borderRadius: 12, border: '1px solid var(--primary)', background: 'var(--bg-soft)' }}>
+            <div style={{ padding: 12, borderRadius: 12, border: '1px solid var(--primary)', background: 'var(--surface-soft)' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
                 <b>{t('upd.foundTitle', { ver: app.appUpdate.latest_version })}</b>
                 {app.appUpdate.prerelease && <span className="chip accent">{t('upd.prerelease')}</span>}

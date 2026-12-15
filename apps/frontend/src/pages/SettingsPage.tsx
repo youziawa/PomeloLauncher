@@ -53,9 +53,9 @@ export default function Settings() {
     { id: 'look', label: t('set.catLook'), icon: 'palette', blurb: t('set.catLookBlurb'), index: 'language 主题模式 主题色 壁纸 模糊 透明度 界面动效 字号缩放 浅色 深色 系统 wallpaper blur opacity theme accent' },
     { id: 'game', label: t('set.catGame'), icon: 'gamepad', blurb: t('set.catGameBlurb'), index: '全局游戏设置 版本隔离 游戏目录 自定义目录 内存 自动分配 java 运行时 jvm 参数 分辨率 全屏 直连服务器 gc global game isolation directory memory resolution server' },
     { id: 'launch', label: t('set.catLaunch'), icon: 'play', blurb: t('set.catLaunchBlurb'), index: '启动器可见性 托盘 启动前检查 preflight visibility' },
-    { id: 'env', label: t('set.catEnv'), icon: 'cpu', blurb: t('set.catEnvBlurb'), index: 'java 运行时 数据目录 扫描 缓存 清理 导出 导入 配置 cache backup' },
+    { id: 'env', label: t('set.catEnv'), icon: 'cpu', blurb: t('set.catEnvBlurb'), index: 'java zulu jdk jre 运行时 数据目录 扫描 缓存 清理 导出 导入 配置 cache backup' },
     { id: 'download', label: t('set.catDownload'), icon: 'download', blurb: t('set.catDownloadBlurb'), index: '下载源 bmclapi mojang 自定义镜像 并发 curseforge api key 代理 socks5 http proxy mirror' },
-    { id: 'privacy', label: t('set.catPrivacy'), icon: 'shield', blurb: t('set.catPrivacyBlurb'), index: '使用情况统计 崩溃报告 脱敏 联网域名 透明 privacy telemetry redact' },
+    { id: 'privacy', label: t('set.catPrivacy'), icon: 'shield', blurb: t('set.catPrivacyBlurb'), index: '使用情况统计 崩溃报告 崩溃规则 规则库 更新 脱敏 联网域名 透明 privacy telemetry redact crash rules' },
   ]
 
   const [q, setQ] = useState('')

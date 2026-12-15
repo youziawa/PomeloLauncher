@@ -29,22 +29,26 @@ export default function Home() {
     setInstTick(n => n + 1)
     app.setCurrentId(next.id)
   }
+  const cycleInstanceRef = useRef(cycleInstance)
+  cycleInstanceRef.current = cycleInstance
+  const instancesCountRef = useRef(app.instances.length)
+  instancesCountRef.current = app.instances.length
   useEffect(() => {
     const el = instWheelRef.current
     if (!el) return
     let lockedUntil = 0
     const onWheel = (e: WheelEvent) => {
-      if (app.instances.length < 2) return
+      if (instancesCountRef.current < 2) return
       if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
       e.preventDefault()
       const now = Date.now()
       if (now < lockedUntil) return
       lockedUntil = now + 260
-      cycleInstance(e.deltaY > 0 ? 1 : -1)
+      cycleInstanceRef.current(e.deltaY > 0 ? 1 : -1)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  })
+  }, [!!inst])
   const cycleAccount = (dir: number) => {
     if (app.accounts.length < 2) return
     const idx = app.accounts.findIndex(a => a.id === acc?.id)
@@ -271,7 +275,7 @@ export default function Home() {
       <div className="home-bottom">
         <section className="card dl-mini">
           <div className="mini-head">
-            <h4>{t('home.dlActiveTitle')} {activeDls.length > 0 && <span className="num muted small">（{activeDls.length}）</span>}</h4>
+            <h4>{t('home.dlActiveTitle')} {activeDls.length > 0 && <span className="num muted small">({activeDls.length})</span>}</h4>
             <button className="btn quiet sm" onClick={() => app.go('downloads')}>{t('home.openDownloads')} <Icon name="chevron-right" size={13} /></button>
           </div>
           {activeDls.length === 0 ? (

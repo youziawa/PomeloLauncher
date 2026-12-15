@@ -26,6 +26,7 @@ export const en: Record<I18nKey, string> = {
   'common.save': 'Save',
   'common.apply': 'Apply',
   'common.close': 'Close',
+  'common.pageError': 'Page rendering error',
   'common.delete': 'Delete',
   'common.refresh': 'Refresh',
   'common.add': 'Add',
@@ -812,6 +813,7 @@ export const en: Record<I18nKey, string> = {
   'crash.copyMd': 'Copy AI Diagnosis Summary (Markdown)',
   'crash.copiedMd': 'Copied AI diagnosis summary (Markdown)',
   'crash.copyFail': 'Copy failed; please view details manually',
+  'crash.fallbackSuggestion': 'Export a redacted help bundle (.zip) for community or AI troubleshooting.',
 
   'newInst.title': 'New Instance',
   'newInst.kindRelease': 'Releases',

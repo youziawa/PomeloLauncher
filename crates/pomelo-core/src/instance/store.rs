@@ -448,11 +448,35 @@ impl InstanceStore {
         self.shared_override.is_some()
     }
 
-    /// 启动器所在目录。游戏文件夹 `.minecraft` 建在这个目录旁边。`POMELO_ROOT` 只给测试覆盖用。
+    /// 启动器数据根目录。
+    /// - `POMELO_ROOT` 环境变量优先（仅供测试隔离覆盖）。
+    /// - Windows 便携单文件默认使用 exe 所在目录（原地管理 `.minecraft`）。
+    /// - macOS / Linux 打包安装目录通常只读，改用系统标准应用数据目录。
     pub fn default_root() -> PathBuf {
         if let Ok(root) = std::env::var("POMELO_ROOT") {
             if !root.trim().is_empty() {
                 return PathBuf::from(root);
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Application Support")
+                    .join("PomeloLauncher");
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+                return PathBuf::from(xdg).join("PomeloLauncher");
+            }
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("PomeloLauncher");
             }
         }
         if let Ok(exe) = std::env::current_exe() {
@@ -865,8 +889,13 @@ impl InstanceStore {
                                 }
                             }
                             if let Ok(bytes) = serde_json::to_vec_pretty(&val) {
-                                std::fs::write(&new_json, bytes)?;
-                                let _ = std::fs::remove_file(&old_json);
+                                if case_only {
+                                    let _ = std::fs::rename(&old_json, &new_json);
+                                    std::fs::write(&new_json, bytes)?;
+                                } else {
+                                    std::fs::write(&new_json, bytes)?;
+                                    let _ = std::fs::remove_file(&old_json);
+                                }
                             }
                         } else {
                             let _ = std::fs::rename(&old_json, &new_json);

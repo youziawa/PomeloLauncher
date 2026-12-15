@@ -26,6 +26,7 @@ export const zhHant: Record<I18nKey, string> = {
   'common.save': '儲存',
   'common.apply': '套用',
   'common.close': '關閉',
+  'common.pageError': '頁面渲染遇到異常',
   'common.delete': '刪除',
   'common.refresh': '重新整理',
   'common.add': '新增',
@@ -812,6 +813,7 @@ export const zhHant: Record<I18nKey, string> = {
   'crash.copyMd': '複製 AI 診斷摘要 (Markdown)',
   'crash.copiedMd': '已複製 AI 診斷摘要 (Markdown)',
   'crash.copyFail': '複製失敗，請手動檢視詳情',
+  'crash.fallbackSuggestion': '匯出脫敏求助包（.zip）發到社群或交給 AI 分析。',
 
   'newInst.title': '新增實例',
   'newInst.kindRelease': '正式版',

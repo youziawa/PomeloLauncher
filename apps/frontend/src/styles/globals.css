@@ -378,13 +378,21 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .empty .t { font-weight: 600; color: var(--text); }
 
 /* 弹层 */
-.ygg-drop {
+.ygg-drop,
+.ygg-drop-overlay {
   position: fixed; inset: 12px; z-index: 70; pointer-events: none;
   border: 2px dashed var(--primary); border-radius: 18px;
   background: color-mix(in srgb, var(--surface) 86%, transparent);
+  backdrop-filter: blur(8px);
   display: grid; place-items: center; text-align: center;
 }
-.ygg-drop strong { display: block; font-size: 1.15rem; margin-bottom: 6px; }
+.ygg-drop strong,
+.ygg-drop-box {
+  display: block; font-size: 1.05rem; font-weight: 600; color: var(--text);
+  padding: 16px 24px; border-radius: 14px;
+  background: var(--surface); border: 1px solid var(--border);
+  box-shadow: var(--shadow-pop);
+}
 
 .scrim {
   position: fixed; inset: 0; z-index: 60;
@@ -428,7 +436,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
   border-radius: 10px;
   background: color-mix(in srgb, var(--danger-soft) 72%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 22%, transparent);
-  color: var(--text-2);
+  color: var(--muted);
   font-size: 0.82rem;
   line-height: 1.55;
 }
@@ -1118,7 +1126,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 
 /* 首次运行向导 */
 .onboarding-backdrop {
-  position: fixed; inset: var(--titlebar-h) 0 0 0; z-index: 60;
+  position: fixed; inset: var(--titlebar-h) 0 0 0; z-index: 55;
   display: flex; align-items: center; justify-content: center; padding: 24px;
   background: color-mix(in srgb, var(--bg) 72%, transparent);
   backdrop-filter: blur(12px);
@@ -1127,7 +1135,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .onboarding-card {
   width: min(560px, 100%); max-height: 90%; display: flex; flex-direction: column;
   background: var(--surface); border: 1px solid var(--border-strong);
-  border-radius: 18px; box-shadow: var(--shadow-lg); overflow: hidden;
+  border-radius: 18px; box-shadow: var(--shadow-pop); overflow: hidden;
 }
 .onboarding-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -1146,7 +1154,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 .onboarding-body { padding: 20px 24px; overflow-y: auto; flex: 1; }
 .onboarding-pane { display: flex; flex-direction: column; gap: 16px; }
 .onboarding-section { display: flex; flex-direction: column; gap: 8px; }
-.onboarding-label { font-size: 0.85rem; font-weight: 600; color: var(--fg); }
+.onboarding-label { font-size: 0.85rem; font-weight: 600; color: var(--text); }
 .onboarding-foot {
   display: flex; align-items: center; gap: 10px;
   padding: 14px 24px; border-top: 1px solid var(--border);

@@ -684,16 +684,18 @@ pub fn check_missing_mod_deps(game_dir: &Path, instance_loader: &str) -> Vec<Mis
         let meta = inspect_mod_jar(&path);
         let mut tokens = Vec::new();
         if let Some(ref mid) = meta.mod_id {
+            let norm = norm_mod_token(mid);
             tokens.push(mid.to_ascii_lowercase());
-            tokens.push(norm_mod_token(mid));
-            for alias in expand_mod_aliases(mid) {
+            tokens.push(norm.clone());
+            for alias in expand_mod_aliases(&norm) {
                 tokens.push(alias);
             }
         }
         for p in &meta.provides {
+            let norm = norm_mod_token(p);
             tokens.push(p.to_ascii_lowercase());
-            tokens.push(norm_mod_token(p));
-            for alias in expand_mod_aliases(p) {
+            tokens.push(norm.clone());
+            for alias in expand_mod_aliases(&norm) {
                 tokens.push(alias);
             }
         }
@@ -737,7 +739,7 @@ pub fn check_missing_mod_deps(game_dir: &Path, instance_loader: &str) -> Vec<Mis
             }
             let lower = dep.to_ascii_lowercase();
             let norm = norm_mod_token(&dep);
-            let aliases = expand_mod_aliases(&dep);
+            let aliases = expand_mod_aliases(&norm);
             if enabled_ids.contains(&lower)
                 || enabled_ids.contains(&norm)
                 || aliases.iter().any(|a| enabled_ids.contains(a))

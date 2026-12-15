@@ -336,10 +336,10 @@ function List() {
               <div className="card">
                 <Empty
                   icon="grid"
-                  title={q || filter !== 'all' ? t('inst.noMatchTitle') : t('home.emptyTitle')}
-                  hint={q || filter !== 'all' ? t('inst.noMatchHint') : t('inst.emptyHint')}
-                  action={q || filter !== 'all'
-                    ? <button className="btn soft sm" onClick={() => { setQ(''); setFilter('all') }}>{t('inst.clearFilter')}</button>
+                  title={q || filter !== 'all' || loaderFilter !== 'all' ? t('inst.noMatchTitle') : t('home.emptyTitle')}
+                  hint={q || filter !== 'all' || loaderFilter !== 'all' ? t('inst.noMatchHint') : t('inst.emptyHint')}
+                  action={q || filter !== 'all' || loaderFilter !== 'all'
+                    ? <button className="btn soft sm" onClick={() => { setQ(''); setFilter('all'); setLoaderFilter('all') }}>{t('inst.clearFilter')}</button>
                     : <button className="btn primary sm" onClick={() => app.openModal({ type: 'new-instance' })}><Icon name="plus" size={13} />{t('inst.newInstance')}</button>}
                 />
               </div>
@@ -535,7 +535,13 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
   const [confirmMod, setConfirmMod] = useState<DesktopModFile | null>(null)
 
   const allMods = data?.mods ?? []
-  const mods = allMods.filter(m => q === '' || m.name.toLowerCase().includes(q.toLowerCase()))
+  const lq = q.trim().toLowerCase()
+  const mods = allMods.filter(m =>
+    lq === ''
+    || m.name.toLowerCase().includes(lq)
+    || (m.display_name?.toLowerCase().includes(lq) ?? false)
+    || (m.mod_id?.toLowerCase().includes(lq) ?? false),
+  )
   const enabled = allMods.filter(m => m.enabled).length
 
   const toggle = (m: DesktopModFile) => {
@@ -685,7 +691,7 @@ function RealMods({ id, inst, onGoSettings }: { id: string; inst: Instance; onGo
                   </div>
                 </div>
                 {u && (
-                  <button className="btn soft sm" disabled={updatingName === m.name} onClick={() => applyUpdate(m, u)}>
+                  <button className="btn soft sm" disabled={updatingAll || updatingName === m.name} onClick={() => applyUpdate(m, u)}>
                     <Icon name="download" size={13} />{updatingName === m.name ? t('mods.updating') : t('mods.updateBtn')}
                   </button>
                 )}
@@ -966,7 +972,23 @@ function RealScreenshots({ id }: { id: string }) {
         <div className="screenshot-grid">
           {names.map(name => (
             <div key={name} className="shot-card">
-              <button type="button" className="shot" style={{ border: 0 }} onClick={() => thumbs[name] && setPreview({ name, src: thumbs[name] })}>
+              <button
+                type="button"
+                className="shot"
+                style={{ border: 0 }}
+                onClick={() => {
+                  if (thumbs[name]) {
+                    setPreview({ name, src: thumbs[name] })
+                  } else {
+                    readScreenshot(id, name)
+                      .then(src => {
+                        setThumbs(prev => ({ ...prev, [name]: src }))
+                        setPreview({ name, src })
+                      })
+                      .catch(e => app.toast(String(e), 'danger'))
+                  }
+                }}
+              >
                 {thumbs[name]
                   ? <img className="shot-thumb" src={thumbs[name]} alt={name} />
                   : <div className="shot-thumb" style={{ display: 'grid', placeItems: 'center', color: 'var(--muted)', fontSize: '0.78rem' }}>{t('common.loading')}</div>}
@@ -1071,7 +1093,7 @@ function RealLogs({ id }: { id: string }) {
         <span className="grow" />
         <button className="btn ghost sm" onClick={load}><Icon name="refresh" size={13} />{t('common.refresh')}</button>
         <button className="btn ghost sm" onClick={() => { navigator.clipboard?.writeText(shown.join('\n')); app.toast(t('log.copied'), 'success') }}><Icon name="copy" size={13} />{t('log.copy')}</button>
-        <button className="btn soft sm" onClick={app.exportHelp}><Icon name="download" size={13} />{t('log.exportHelp')}</button>
+        <button className="btn soft sm" onClick={() => app.exportHelp(id)}><Icon name="download" size={13} />{t('log.exportHelp')}</button>
       </div>
       {err ? <div className="card pad muted small">{err}</div> : (
         <div className="logview" ref={boxRef}>

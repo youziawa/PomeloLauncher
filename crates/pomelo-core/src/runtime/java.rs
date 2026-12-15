@@ -70,13 +70,18 @@ pub fn probe_java(path: &Path) -> Option<JavaRuntime> {
     } else {
         path.to_path_buf()
     };
+    let error_file = if cfg!(windows) {
+        "-XX:ErrorFile=NUL"
+    } else {
+        "-XX:ErrorFile=/dev/null"
+    };
     // 小堆 + 串行 GC：只读版本号，避免每个 java 都预留约 512MB，连点时把内存打爆并写出 hs_err。
     let out = hidden(&probe_bin)
         .args([
             "-Xms8m",
             "-Xmx32m",
             "-XX:+UseSerialGC",
-            "-XX:ErrorFile=NUL",
+            error_file,
             "-XshowSettings:properties",
             "-version",
         ])
