@@ -19,7 +19,7 @@
 
 ## 简介
 
-**PomeloLauncher（柚子启动器）** 是一款遵循 **GNU GPL-3.0-only** 协议、采用 **Clean-room** 独立实现的开源 Minecraft 启动器。基于 **Tauri 2 + Rust + React 18** 构建，Windows 下编译为 **约 22 MB 的单个便携可执行文件**，兼具原生性能、低内存占用与清新的 **Pomelo Garden** 视觉风格。
+**PomeloLauncher（柚子启动器）** 是一款遵循 **GNU GPL-3.0-only** 协议、采用 **Clean-room** 独立实现的开源 Minecraft 启动器。基于 **Tauri 2 + Rust + React 18** 构建，Windows 下编译为 **约 7.3 MB 的单个便携可执行文件**，兼具原生性能、低内存占用与清新的 **Pomelo Garden** 视觉风格。
 
 ---
 
