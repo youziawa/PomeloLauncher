@@ -3,16 +3,28 @@
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 
 pub const BMCLAPI: &str = "https://bmclapi2.bangbang93.com";
 pub const ASSET_BASE: &str = "https://resources.download.minecraft.net";
 const CHUNK_THRESHOLD: u64 = 4 * 1024 * 1024;
-const CHUNK_PARTS: u64 = 4;
+const WRITE_BUF_SIZE: usize = 256 * 1024;
+const PROGRESS_THROTTLE_MS: u64 = 80;
+
+fn chunk_parts_for(total: u64) -> u64 {
+    if total >= 64 * 1024 * 1024 {
+        8
+    } else if total >= 16 * 1024 * 1024 {
+        6
+    } else {
+        4
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum DlError {
@@ -279,18 +291,52 @@ pub struct Downloader {
     pub concurrency: usize,
 }
 
+struct CachedClient {
+    proxy_mode: String,
+    proxy_url: String,
+    client: reqwest::Client,
+}
+
+fn shared_client_lock() -> &'static RwLock<Option<CachedClient>> {
+    static CLIENT: OnceLock<RwLock<Option<CachedClient>>> = OnceLock::new();
+    CLIENT.get_or_init(|| RwLock::new(None))
+}
+
+/// 获取按代理配置复用的共享 HTTP 客户端（保持 TCP/TLS 连接池与 HTTP/2 自适应窗口）。
+fn shared_http_client() -> reqwest::Client {
+    let cfg = net_lock().read().map(|g| g.clone()).unwrap_or_default();
+    if let Ok(guard) = shared_client_lock().read() {
+        if let Some(c) = guard.as_ref() {
+            if c.proxy_mode == cfg.proxy_mode && c.proxy_url == cfg.proxy_url {
+                return c.client.clone();
+            }
+        }
+    }
+    let client = configure_client(
+        reqwest::Client::builder()
+            .user_agent("PomeloLauncher/0.1")
+            .pool_max_idle_per_host(32)
+            .pool_idle_timeout(Duration::from_secs(60))
+            .tcp_nodelay(true)
+            .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(60)),
+    )
+    .build()
+    .expect("http client");
+    if let Ok(mut guard) = shared_client_lock().write() {
+        *guard = Some(CachedClient {
+            proxy_mode: cfg.proxy_mode,
+            proxy_url: cfg.proxy_url,
+            client: client.clone(),
+        });
+    }
+    client
+}
+
 impl Downloader {
     pub fn new(prefer_mirror: bool, concurrency: usize) -> Self {
-        let client = configure_client(
-            reqwest::Client::builder()
-                .user_agent("PomeloLauncher/0.1")
-                .connect_timeout(std::time::Duration::from_secs(20))
-                .read_timeout(std::time::Duration::from_secs(60)),
-        )
-        .build()
-        .expect("http client");
         Downloader {
-            client,
+            client: shared_http_client(),
             prefer_mirror,
             concurrency: concurrency.clamp(1, 64),
         }
@@ -302,7 +348,7 @@ impl Downloader {
     }
 
     pub async fn download_controlled(&self, item: &DownloadItem, ctrl: &DownloadControl) -> DlResult<bool> {
-        self.download_into(item, &AtomicU64::new(0), ctrl, None).await
+        self.download_into(item, &AtomicU64::new(0), ctrl, None, true).await
     }
 
     pub async fn download_controlled_with_progress<F>(
@@ -318,7 +364,7 @@ impl Downloader {
             let total = item.size;
             move |b| on_bytes(b, total)
         });
-        self.download_into(item, &AtomicU64::new(0), ctrl, Some(&cb)).await
+        self.download_into(item, &AtomicU64::new(0), ctrl, Some(&cb), true).await
     }
 
     async fn download_into(
@@ -327,24 +373,29 @@ impl Downloader {
         counted: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
+        probe_unknown_size: bool,
     ) -> DlResult<bool> {
         ctrl.wait_if_paused().await?;
         if item.target.exists() {
-            let size_ok = match item.size {
-                Some(expected_size) => std::fs::metadata(&item.target)
-                    .map(|m| m.len() == expected_size)
-                    .unwrap_or(false),
-                None => true,
-            };
-            let content_ok = if size_ok {
-                match &item.sha1 {
-                    Some(expected) => sha1_file(&item.target).map(|h| h == *expected).unwrap_or(false),
-                    None if requires_zip_check(&item.target) => is_valid_zip_archive(&item.target),
-                    None => std::fs::metadata(&item.target).map(|m| m.len() > 0).unwrap_or(false),
+            let target = item.target.clone();
+            let expected_size = item.size;
+            let expected_sha1 = item.sha1.clone();
+            let content_ok = tokio::task::spawn_blocking(move || {
+                let size_ok = match expected_size {
+                    Some(exp) => std::fs::metadata(&target).map(|m| m.len() == exp).unwrap_or(false),
+                    None => true,
+                };
+                if !size_ok {
+                    return false;
                 }
-            } else {
-                false
-            };
+                match expected_sha1 {
+                    Some(expected) => sha1_file(&target).map(|h| h == expected).unwrap_or(false),
+                    None if requires_zip_check(&target) => is_valid_zip_archive(&target),
+                    None => std::fs::metadata(&target).map(|m| m.len() > 0).unwrap_or(false),
+                }
+            })
+            .await
+            .unwrap_or(false);
             if content_ok {
                 return Ok(false);
             }
@@ -370,7 +421,10 @@ impl Downloader {
             while attempt < max_attempts {
                 ctrl.wait_if_paused().await?;
                 let was_paused = std::sync::atomic::AtomicBool::new(false);
-                match self.fetch_one(url, item, counted, ctrl, on_bytes, &was_paused).await {
+                match self
+                    .fetch_one(url, item, counted, ctrl, on_bytes, &was_paused, probe_unknown_size)
+                    .await
+                {
                     Ok(()) => return Ok(true),
                     Err(DlError::Cancelled) => return Err(DlError::Cancelled),
                     Err(e) => {
@@ -383,7 +437,7 @@ impl Downloader {
                             tokio::select! {
                                 biased;
                                 _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                                _ = tokio::time::sleep(std::time::Duration::from_millis(350)) => {}
+                                _ = tokio::time::sleep(Duration::from_millis(350)) => {}
                             }
                         }
                     }
@@ -401,17 +455,21 @@ impl Downloader {
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
         saw_pause: &std::sync::atomic::AtomicBool,
+        probe_unknown_size: bool,
     ) -> DlResult<()> {
         ctrl.wait_if_paused().await?;
         let part = part_path(&item.target);
         let have = if part.is_file() { std::fs::metadata(&part)?.len() } else { 0 };
 
-        // 无续传残片且已知为大文件时，尝试 Range 多线程分片下载
-        if have == 0 && item.size.is_some_and(|s| s >= CHUNK_THRESHOLD) {
-            if let Ok(total) = self.probe_range_size(url).await {
+        // 无续传残片且为已知大文件（或单文件未知大小经 HEAD 探测 >= 4MB）时，启用原地并行分片下载
+        let should_try_chunked = have == 0
+            && (item.size.is_some_and(|s| s >= CHUNK_THRESHOLD)
+                || (item.size.is_none() && probe_unknown_size));
+        if should_try_chunked {
+            if let Ok(total) = self.probe_range_size(url, ctrl).await {
                 if total >= CHUNK_THRESHOLD {
-                    match self.fetch_chunked(url, &part, total, item, bytes_done, ctrl, on_bytes).await {
-                        Ok(()) => return self.finish_part(&part, item),
+                    match self.fetch_chunked_inplace(url, &part, total, bytes_done, ctrl, on_bytes).await {
+                        Ok(()) => return self.finish_part_async(&part, item, None).await,
                         Err(DlError::Cancelled) => {
                             let _ = std::fs::remove_file(&part);
                             return Err(DlError::Cancelled);
@@ -441,23 +499,41 @@ impl Downloader {
                 _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
                 r = self.client.get(url).send() => r?,
             };
-        if !again.status().is_success() {
+            if !again.status().is_success() {
                 return Err(DlError::Verify(format!("HTTP {}", again.status().as_u16())));
             }
-            self.stream_to_file(again, &part, false, 0, bytes_done, ctrl, on_bytes, saw_pause).await?;
-            return self.finish_part(&part, item);
+            let sha1 = self
+                .stream_to_file(again, &part, false, 0, item.sha1.is_some(), bytes_done, ctrl, on_bytes, saw_pause)
+                .await?;
+            return self.finish_part_async(&part, item, sha1).await;
         }
         if !status.is_success() {
             return Err(DlError::Verify(format!("HTTP {}", status.as_u16())));
         }
         let append = have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT;
         let expected_existing = if append { have } else { 0 };
-        self.stream_to_file(resp, &part, append, expected_existing, bytes_done, ctrl, on_bytes, saw_pause).await?;
-        self.finish_part(&part, item)
+        let sha1 = self
+            .stream_to_file(
+                resp,
+                &part,
+                append,
+                expected_existing,
+                item.sha1.is_some(),
+                bytes_done,
+                ctrl,
+                on_bytes,
+                saw_pause,
+            )
+            .await?;
+        self.finish_part_async(&part, item, sha1).await
     }
 
-    async fn probe_range_size(&self, url: &str) -> DlResult<u64> {
-        let resp = self.client.head(url).send().await?;
+    async fn probe_range_size(&self, url: &str, ctrl: &DownloadControl) -> DlResult<u64> {
+        let resp = tokio::select! {
+            biased;
+            _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
+            r = self.client.head(url).send() => r?,
+        };
         if !resp.status().is_success() {
             return Err(DlError::Verify("HEAD failed".into()));
         }
@@ -479,33 +555,39 @@ impl Downloader {
         }
     }
 
-    async fn fetch_chunked(
+    /// 预分配目标 `.part` 文件，各分片通过独立句柄 `Seek` 原地并行写入，彻底消除临时分片与合并拷贝 IO。
+    async fn fetch_chunked_inplace(
         &self,
         url: &str,
         part: &Path,
         total: u64,
-        item: &DownloadItem,
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
     ) -> DlResult<()> {
-        let chunk_size = total.div_ceil(CHUNK_PARTS);
-        let mut ranges = Vec::new();
-        let mut start = 0u64;
-        let mut idx = 0usize;
-        while start < total {
-            let end = (start + chunk_size - 1).min(total - 1);
-            let seg = item.target.with_extension(format!("seg{idx}.part"));
-            ranges.push((idx, start, end, seg));
-            start = end + 1;
-            idx += 1;
+        {
+            let f = std::fs::File::create(part)?;
+            f.set_len(total)?;
         }
 
-        let results: Vec<DlResult<()>> = futures::future::join_all(ranges.iter().map(|(_, s, e, seg)| {
+        let parts = chunk_parts_for(total);
+        let chunk_size = total.div_ceil(parts);
+        let mut ranges = Vec::with_capacity(parts as usize);
+        let mut start = 0u64;
+        while start < total {
+            let end = (start + chunk_size - 1).min(total - 1);
+            ranges.push((start, end));
+            start = end + 1;
+        }
+
+        let part_buf = part.to_path_buf();
+        let results: Vec<DlResult<()>> = futures::future::join_all(ranges.iter().map(|(s, e)| {
             let client = self.client.clone();
             let url = url.to_string();
-            let seg = seg.clone();
-            let expected = (*e - *s) + 1;
+            let part_path = part_buf.clone();
+            let s = *s;
+            let e = *e;
+            let expected = (e - s) + 1;
             let ctrl = ctrl.clone();
             let on_bytes = on_bytes.cloned();
             async move {
@@ -521,43 +603,43 @@ impl Downloader {
                 if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                     return Err(DlError::Verify("missing 206".into()));
                 }
-                let mut file = std::fs::File::create(&seg)?;
+                let mut raw_file = std::fs::OpenOptions::new().write(true).open(&part_path)?;
+                raw_file.seek(SeekFrom::Start(s))?;
+                let mut writer = BufWriter::with_capacity(WRITE_BUF_SIZE, raw_file);
                 let mut written = 0u64;
                 let mut pending = 0u64;
                 let mut stream = resp.bytes_stream();
                 loop {
                     if ctrl.is_cancelled() {
-                        drop(file);
-                        let _ = std::fs::remove_file(&seg);
                         return Err(DlError::Cancelled);
                     }
                     if ctrl.is_paused() {
-                        file.flush()?;
+                        writer.flush()?;
                         ctrl.wait_if_paused().await?;
                     }
                     let next = tokio::select! {
                         biased;
-                        _ = ctrl.wait_cancelled() => {
-                            drop(file);
-                            let _ = std::fs::remove_file(&seg);
-                            return Err(DlError::Cancelled);
-                        }
+                        _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
                         item = stream.next() => item,
                     };
                     let Some(chunk) = next else { break };
                     let bytes = chunk?;
-                    file.write_all(&bytes)?;
                     let len = bytes.len() as u64;
+                    if written + len > expected {
+                        return Err(DlError::Verify("segment overflow".into()));
+                    }
+                    writer.write_all(&bytes)?;
                     written += len;
                     let total_now = bytes_done.fetch_add(len, Ordering::Relaxed) + len;
                     pending += len;
                     if let Some(cb) = &on_bytes {
-                        if pending >= 65_536 {
+                        if pending >= 131_072 {
                             pending = 0;
                             cb(total_now);
                         }
                     }
                 }
+                writer.flush()?;
                 if let Some(cb) = &on_bytes {
                     if pending > 0 {
                         cb(bytes_done.load(Ordering::Relaxed));
@@ -574,37 +656,29 @@ impl Downloader {
         let cancelled = results.iter().any(|r| matches!(r, Err(DlError::Cancelled)));
         let ok = results.iter().all(|r| r.is_ok());
         if !ok {
-            for (_, _, _, seg) in &ranges {
-                let _ = std::fs::remove_file(seg);
-            }
+            let _ = std::fs::remove_file(part);
             if cancelled {
                 return Err(DlError::Cancelled);
             }
             return Err(DlError::Verify("chunked download failed".into()));
         }
-
-        let mut merged = std::fs::File::create(part)?;
-        for (_, _, _, seg) in &ranges {
-            let mut seg_file = std::fs::File::open(seg)?;
-            std::io::copy(&mut seg_file, &mut merged)?;
-            drop(seg_file);
-            let _ = std::fs::remove_file(seg);
-        }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stream_to_file(
         &self,
         resp: reqwest::Response,
         part: &Path,
         append: bool,
         expected_existing: u64,
+        compute_sha1: bool,
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
         saw_pause: &std::sync::atomic::AtomicBool,
-    ) -> DlResult<()> {
-        let mut file = if append {
+    ) -> DlResult<Option<String>> {
+        let raw_file = if append {
             let f = match std::fs::OpenOptions::new().write(true).append(true).open(part) {
                 Ok(f) => f,
                 Err(_) => {
@@ -621,21 +695,27 @@ impl Downloader {
         } else {
             std::fs::File::create(part)?
         };
+        let mut writer = BufWriter::with_capacity(WRITE_BUF_SIZE, raw_file);
+        let mut hasher = if !append && compute_sha1 {
+            Some(Sha1::new())
+        } else {
+            None
+        };
         let expected_chunk_len = resp.content_length();
         let mut written = 0u64;
         let mut stream = resp.bytes_stream();
         let mut pending = 0u64;
         loop {
             if ctrl.is_cancelled() {
-                drop(file);
+                drop(writer);
                 let _ = std::fs::remove_file(part);
                 return Err(DlError::Cancelled);
             }
             if ctrl.is_paused() {
                 saw_pause.store(true, Ordering::Relaxed);
-                file.flush()?;
+                writer.flush()?;
                 if let Err(e) = ctrl.wait_if_paused().await {
-                    drop(file);
+                    drop(writer);
                     let _ = std::fs::remove_file(part);
                     return Err(e);
                 }
@@ -643,7 +723,7 @@ impl Downloader {
             let next = tokio::select! {
                 biased;
                 _ = ctrl.wait_cancelled() => {
-                    drop(file);
+                    drop(writer);
                     let _ = std::fs::remove_file(part);
                     return Err(DlError::Cancelled);
                 }
@@ -651,13 +731,16 @@ impl Downloader {
             };
             let Some(chunk) = next else { break };
             let bytes = chunk?;
-            file.write_all(&bytes)?;
+            if let Some(h) = hasher.as_mut() {
+                h.update(&bytes);
+            }
+            writer.write_all(&bytes)?;
             let len = bytes.len() as u64;
             written += len;
             let total_now = bytes_done.fetch_add(len, Ordering::Relaxed) + len;
             pending += len;
             if let Some(cb) = on_bytes {
-                if pending >= 65_536 {
+                if pending >= 131_072 {
                     pending = 0;
                     cb(total_now);
                 }
@@ -668,55 +751,71 @@ impl Downloader {
                 cb(bytes_done.load(Ordering::Relaxed));
             }
         }
-        file.flush()?;
+        writer.flush()?;
+        drop(writer);
         if let Some(exp) = expected_chunk_len {
             if written != exp {
-                drop(file);
                 if !append {
                     let _ = std::fs::remove_file(part);
                 }
                 return Err(DlError::Verify(format!("响应流提前中断：{written}/{exp} 字节")));
             }
         }
-        Ok(())
+        Ok(hasher.map(|h| hex::encode(h.finalize())))
     }
 
-    fn finish_part(&self, part: &Path, item: &DownloadItem) -> DlResult<()> {
-        if let Some(expected_size) = item.size {
-            let actual_size = std::fs::metadata(part)?.len();
-            if actual_size != expected_size {
-                let _ = std::fs::remove_file(part);
+    async fn finish_part_async(
+        &self,
+        part: &Path,
+        item: &DownloadItem,
+        precomputed_sha1: Option<String>,
+    ) -> DlResult<()> {
+        let part = part.to_path_buf();
+        let target = item.target.clone();
+        let expected_size = item.size;
+        let expected_sha1 = item.sha1.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(expected_size) = expected_size {
+                let actual_size = std::fs::metadata(&part)?.len();
+                if actual_size != expected_size {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(DlError::Verify(format!(
+                        "{} 文件大小不匹配：期望 {}，实际 {}",
+                        target.display(),
+                        expected_size,
+                        actual_size
+                    )));
+                }
+            }
+            if let Some(expected) = &expected_sha1 {
+                let actual = match precomputed_sha1 {
+                    Some(h) => h,
+                    None => sha1_file(&part)?,
+                };
+                if actual != *expected {
+                    let _ = std::fs::remove_file(&part);
+                    return Err(DlError::Verify(format!(
+                        "{} 校验失败：期望 {}，实际 {}",
+                        target.display(),
+                        expected,
+                        actual
+                    )));
+                }
+            } else if requires_zip_check(&target) && !is_valid_zip_archive(&part) {
+                let _ = std::fs::remove_file(&part);
                 return Err(DlError::Verify(format!(
-                    "{} 文件大小不匹配：期望 {}，实际 {}",
-                    item.target.display(),
-                    expected_size,
-                    actual_size
+                    "{} 归档结构损坏（非合法 JAR/ZIP）",
+                    target.display()
                 )));
             }
-        }
-        if let Some(expected) = &item.sha1 {
-            let actual = sha1_file(part)?;
-            if actual != *expected {
-                let _ = std::fs::remove_file(part);
-                return Err(DlError::Verify(format!(
-                    "{} 校验失败：期望 {}，实际 {}",
-                    item.target.display(),
-                    expected,
-                    actual
-                )));
+            if target.exists() {
+                let _ = std::fs::remove_file(&target);
             }
-        } else if requires_zip_check(&item.target) && !is_valid_zip_archive(part) {
-            let _ = std::fs::remove_file(part);
-            return Err(DlError::Verify(format!(
-                "{} 归档结构损坏（非合法 JAR/ZIP）",
-                item.target.display()
-            )));
-        }
-        if item.target.exists() {
-            let _ = std::fs::remove_file(&item.target);
-        }
-        std::fs::rename(part, &item.target)?;
-        Ok(())
+            std::fs::rename(&part, &target)?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| DlError::Verify(format!("校验任务异常：{e}")))?
     }
 
     /// 批量下载（带并发），返回汇总
@@ -737,7 +836,7 @@ impl Downloader {
         self.download_all_controlled_with_progress(items, &ctrl, on_progress).await
     }
 
-    /// 批量下载 + 暂停/恢复/取消控制 + 进度回调
+    /// 批量下载 + 暂停/恢复/取消控制 + 进度回调（LPT 大文件优先调度 + 80ms 节流降 CPU）
     pub async fn download_all_controlled_with_progress<F>(
         &self,
         items: Vec<DownloadItem>,
@@ -748,45 +847,63 @@ impl Downloader {
         F: Fn(usize, usize, u64) + Send + Sync + 'static,
     {
         let mut seen_targets = std::collections::HashSet::new();
-        let unique_items: Vec<DownloadItem> = items
+        let mut unique_items: Vec<DownloadItem> = items
             .into_iter()
             .filter(|item| seen_targets.insert(item.target.clone()))
             .collect();
+        // LPT 调度：大文件优先启动，小文件填缝，消除尾部单个大文件长尾等待
+        unique_items.sort_by(|a, b| b.size.unwrap_or(0).cmp(&a.size.unwrap_or(0)));
         let total = unique_items.len();
+        let probe_unknown = total <= 4;
         let done = Arc::new(AtomicUsize::new(0));
         let bytes = Arc::new(AtomicU64::new(0));
-        let last_reported = Arc::new(AtomicU64::new(0));
+        let started = Instant::now();
+        let last_emit_ms = Arc::new(AtomicU64::new(0));
         let cb: Arc<F> = Arc::new(on_progress);
-        let byte_cb: Arc<dyn Fn(u64) + Send + Sync> = Arc::new({
-            let done = done.clone();
-            let last_reported = last_reported.clone();
+        let emit_throttled = {
+            let last_emit_ms = last_emit_ms.clone();
             let cb = cb.clone();
-            move |b: u64| {
-                let prev = last_reported.load(Ordering::Relaxed);
-                if b.saturating_sub(prev) >= 262_144
-                    && last_reported
-                        .compare_exchange(prev, b, Ordering::Relaxed, Ordering::Relaxed)
+            Arc::new(move |n: usize, b: u64, force: bool| {
+                let now_ms = started.elapsed().as_millis() as u64;
+                if force {
+                    last_emit_ms.store(now_ms, Ordering::Relaxed);
+                    cb(n, total, b);
+                    return;
+                }
+                let prev = last_emit_ms.load(Ordering::Relaxed);
+                if now_ms.saturating_sub(prev) >= PROGRESS_THROTTLE_MS
+                    && last_emit_ms
+                        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
                         .is_ok()
                 {
-                    cb(done.load(Ordering::Relaxed), total, b);
+                    cb(n, total, b);
                 }
+            })
+        };
+        let byte_cb: Arc<dyn Fn(u64) + Send + Sync> = Arc::new({
+            let done = done.clone();
+            let emit_throttled = emit_throttled.clone();
+            move |b: u64| {
+                emit_throttled(done.load(Ordering::Relaxed), b, false);
             }
         });
         let results: Vec<DlResult<bool>> = stream::iter(unique_items)
             .map(|item| {
                 let done = done.clone();
                 let bytes = bytes.clone();
-                let cb = cb.clone();
                 let ctrl = ctrl.clone();
                 let byte_cb = byte_cb.clone();
+                let emit_throttled = emit_throttled.clone();
                 async move {
                     if ctrl.is_cancelled() {
                         return Err(DlError::Cancelled);
                     }
-                    let result = self.download_into(&item, &bytes, &ctrl, Some(&byte_cb)).await;
+                    let result = self
+                        .download_into(&item, &bytes, &ctrl, Some(&byte_cb), probe_unknown)
+                        .await;
                     if !matches!(result, Err(DlError::Cancelled)) {
                         let n = done.fetch_add(1, Ordering::SeqCst) + 1;
-                        cb(n, total, bytes.load(Ordering::Relaxed));
+                        emit_throttled(n, bytes.load(Ordering::Relaxed), n == total);
                     }
                     result
                 }
@@ -1028,5 +1145,81 @@ mod tests {
             ),
             "https://bmclapi2.bangbang93.com/maven/net/minecraftforge/forge/1.21.1-52.1.21/forge-1.21.1-52.1.21.jar"
         );
+    }
+
+    #[tokio::test]
+    async fn chunked_inplace_download_with_unknown_size_verifies_sha1() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        set_net_config("direct", "", None);
+        // 4.5 MiB 合成负载，确保触发 Range 原地并行分片且无需预先提供 item.size
+        let total_len = (4 * 1024 * 1024 + 512 * 1024) as usize;
+        let payload: Arc<Vec<u8>> = Arc::new((0..total_len).map(|i| ((i * 31 + 7) & 0xff) as u8).collect());
+        let expected_sha1 = sha1_hex(&payload);
+        let range_hits = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let range_hits_srv = range_hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let data = payload_srv.clone();
+                let hits = range_hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("HEAD ") {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    if let Some(line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range: bytes=")) {
+                        let spec = line.split('=').nth(1).unwrap_or("").trim();
+                        let mut parts = spec.split('-');
+                        let s = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
+                        let e = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(data.len() - 1);
+                        let slice = &data[s..=e];
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len(),
+                            slice.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                    }
+                });
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("pomelo-dl-chunked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let target = root.join("large.bin");
+        let item = DownloadItem {
+            url: format!("http://{addr}/large.bin"),
+            target: target.clone(),
+            sha1: Some(expected_sha1),
+            size: None,
+        };
+        let dl = Downloader::new(false, 4);
+        let res = dl.download(&item).await.unwrap();
+        assert!(res);
+        assert_eq!(range_hits.load(Ordering::Relaxed), 4, "4.5MiB 应触发 4 分片原地并行下载");
+        assert_eq!(std::fs::read(&target).unwrap(), *payload);
+        // 确认无残留临时文件
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(leftovers, vec!["large.bin"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

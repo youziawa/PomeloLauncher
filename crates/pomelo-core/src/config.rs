@@ -86,7 +86,7 @@ impl Default for AppConfig {
             auto_server: String::new(),
             source: "bmclapi".into(),
             custom_mirror: String::new(),
-            concurrency: 8,
+            concurrency: 16,
             proxy: "system".into(),
             proxy_url: String::new(),
             telemetry: false,
