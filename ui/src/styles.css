@@ -870,7 +870,10 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border-radius
 }
 .about-credit-card.clickable { cursor: pointer; }
 .about-credit-card.clickable:hover { border-color: var(--primary); background: var(--primary-soft); transform: translateY(-1px); }
-.about-credit-icon { width: 36px; height: 36px; border-radius: 10px; background: var(--primary-soft); color: var(--primary); display: flex; align-items: center; justify-content: center; flex: none; }
+.about-credit-icon { width: 40px; height: 40px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); color: var(--primary); display: flex; align-items: center; justify-content: center; flex: none; overflow: hidden; }
+.about-credit-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.about-credit-icon.contain { padding: 4px; background: #ffffff; }
+.about-credit-icon.contain img { object-fit: contain; }
 .about-credit-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .about-credit-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .about-credit-name { font-weight: 600; font-size: 0.92rem; }

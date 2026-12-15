@@ -3,12 +3,18 @@ import React, { useEffect, useState } from 'react'
 import { useApp } from '../store'
 import { Icon, Logo, Select, Toggle } from '../ui'
 import { getSystemInfo, openExternalUrl, SystemInfo } from '../desktop'
+import bangbangAvatar from '../assets/credits/bangbang93.png'
+import mcmodLogo from '../assets/credits/mcmod.png'
+import contributorsLogo from '../assets/credits/contributors.png'
+import qutcraftLogo from '../assets/credits/qutcraft.png'
 
 interface CreditItem {
   titleKey: 'about.creditBangTitle' | 'about.creditMcmodTitle' | 'about.creditContribTitle' | 'about.creditQlutTitle'
   descKey: 'about.creditBangDesc' | 'about.creditMcmodDesc' | 'about.creditContribDesc' | 'about.creditQlutDesc'
   badgeKey: 'about.creditBangBadge' | 'about.creditMcmodBadge' | 'about.creditContribBadge' | 'about.creditQlutBadge'
   icon: string
+  avatar: string
+  contain?: boolean
   url?: string
 }
 
@@ -18,6 +24,7 @@ const CREDITS: CreditItem[] = [
     descKey: 'about.creditBangDesc',
     badgeKey: 'about.creditBangBadge',
     icon: 'zap',
+    avatar: bangbangAvatar,
     url: 'https://bmclapidoc.bangbang93.com/',
   },
   {
@@ -25,6 +32,8 @@ const CREDITS: CreditItem[] = [
     descKey: 'about.creditMcmodDesc',
     badgeKey: 'about.creditMcmodBadge',
     icon: 'book',
+    avatar: mcmodLogo,
+    contain: true,
     url: 'https://www.mcmod.cn/',
   },
   {
@@ -32,6 +41,7 @@ const CREDITS: CreditItem[] = [
     descKey: 'about.creditContribDesc',
     badgeKey: 'about.creditContribBadge',
     icon: 'heart',
+    avatar: contributorsLogo,
     url: 'https://github.com/youziawa/PomeloLauncher/graphs/contributors',
   },
   {
@@ -39,6 +49,7 @@ const CREDITS: CreditItem[] = [
     descKey: 'about.creditQlutDesc',
     badgeKey: 'about.creditQlutBadge',
     icon: 'palette',
+    avatar: qutcraftLogo,
     url: 'https://blog.qutcraft.cn',
   },
 ]
@@ -206,8 +217,8 @@ export default function About() {
           {CREDITS.map(item => {
             const inner = (
               <>
-                <div className="about-credit-icon">
-                  <Icon name={item.icon} size={18} />
+                <div className={`about-credit-icon${item.contain ? ' contain' : ''}`}>
+                  <img src={item.avatar} alt={t(item.titleKey)} draggable={false} />
                 </div>
                 <div className="about-credit-body">
                   <div className="about-credit-top">
