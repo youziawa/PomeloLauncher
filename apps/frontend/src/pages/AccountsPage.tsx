@@ -24,7 +24,6 @@ export default function Accounts() {
     <div>
       <div className="page-head">
         <h1>{t('acc.title')}</h1>
-        <span className="muted small">{t('acc.subtitle')}</span>
         <span className="spacer" />
         <button className="btn primary" onClick={() => app.openModal({ type: 'add-account' })}><Icon name="plus" />{t('acc.addBtn')}</button>
       </div>

@@ -19,7 +19,6 @@ export default function Downloads() {
     <div>
       <div className="page-head">
         <h1>{app.t('dl.title')}</h1>
-        <span className="muted small">{app.t('dl.subtitle')}</span>
       </div>
       <div className="card dl-summary">
         <div className="stat"><b className="num">{active.length}</b><span>{app.t('dl.active')}</span></div>

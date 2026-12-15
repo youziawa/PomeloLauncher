@@ -286,7 +286,6 @@ function List() {
     <div>
       <div className="page-head">
         <h1>{t('inst.title')}</h1>
-        <span className="muted small num">{t('inst.subtitle', { count: app.instances.length })}</span>
         <span className="spacer" />
         <button className="btn ghost" onClick={() => app.importPack()}><Icon name="layers" />{t('inst.importPack')}</button>
         <button className="btn primary" onClick={() => app.openModal({ type: 'new-instance' })}><Icon name="plus" />{t('inst.newInstance')}</button>

@@ -257,7 +257,6 @@ export default function Settings() {
             <div key={`${cat}-${paneTick}`} className={`set-pane-body ${paneTick ? (paneDir > 0 ? 'swap-next' : 'swap-prev') : ''}`}>
               <header className="set-pane-head">
                 <h2>{current.label}</h2>
-                <p>{current.blurb}</p>
               </header>
 
               {cat === 'look' && (

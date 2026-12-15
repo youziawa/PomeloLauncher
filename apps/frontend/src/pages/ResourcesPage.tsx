@@ -239,13 +239,6 @@ export default function Resources() {
       </div>
       {cat === 'java' ? (
         <>
-          <div className="zulu-bar">
-            <Icon name="cpu" size={14} />
-            <span className="muted small" style={{ flex: 1 }}>{t('zulu.subtitle')}</span>
-            {zuluList[0] && (
-              <span className="chip outline num">{zuluList[0].os} · {zuluList[0].arch}</span>
-            )}
-          </div>
           {zuluLoading && <p className="muted small">{t('zulu.loading')}</p>}
           {zuluErr && (
             <div className="card">

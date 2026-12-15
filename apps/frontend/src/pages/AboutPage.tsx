@@ -80,10 +80,7 @@ export default function About() {
   return (
     <div className="page about-page">
       <div className="page-head">
-        <div>
-          <h1>{t('about.title')}</h1>
-          <p className="muted">{t('about.subtitle')}</p>
-        </div>
+        <h1>{t('about.title')}</h1>
       </div>
 
       {/* 顶部品牌、作者与快捷链接 */}
