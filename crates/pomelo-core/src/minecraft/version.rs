@@ -497,30 +497,116 @@ pub fn native_artifacts<'a>(resolved: &'a ResolvedVersion, env: &Env) -> Vec<(St
 /* ---------------- 网络 ---------------- */
 
 fn client() -> Result<reqwest::Client> {
-    crate::http_client(
-        reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-            .timeout(std::time::Duration::from_secs(30)),
-    )
-    .build()
-    .map_err(PomeloError::Http)
+    crate::shared_http_client()
+}
+
+fn manifest_mem_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, VersionManifest)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(std::time::Instant, VersionManifest)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+async fn fetch_manifest_with_timeout(url: &str, timeout: std::time::Duration) -> Result<(VersionManifest, String)> {
+    let resp = client()?.get(url).timeout(timeout).send().await?.error_for_status()?;
+    let raw = resp.text().await?;
+    let parsed = serde_json::from_str::<VersionManifest>(&raw)?;
+    Ok((parsed, raw))
 }
 
 pub async fn fetch_manifest(url: &str) -> Result<VersionManifest> {
-    let resp = client()?.get(url).send().await?.error_for_status()?;
-    Ok(resp.json::<VersionManifest>().await?)
+    let (parsed, _) = fetch_manifest_with_timeout(url, std::time::Duration::from_secs(15)).await?;
+    Ok(parsed)
 }
 
 /// 清单获取：按顺序尝试多个源（如 BMCLAPI → 官方），任一成功即返回。
 pub async fn fetch_manifest_fallback(urls: &[&str]) -> Result<VersionManifest> {
+    let per_url = if urls.len() > 1 {
+        std::time::Duration::from_secs(8)
+    } else {
+        std::time::Duration::from_secs(15)
+    };
     let mut last: Option<PomeloError> = None;
     for url in urls {
-        match fetch_manifest(url).await {
-            Ok(m) => return Ok(m),
+        match fetch_manifest_with_timeout(url, per_url).await {
+            Ok((m, _)) => return Ok(m),
             Err(e) => {
                 tracing::warn!("清单源 {url} 不可用：{e}");
                 last = Some(e);
             }
+        }
+    }
+    Err(last.unwrap_or_else(|| PomeloError::NotFound("没有可用的版本清单源".into())))
+}
+
+/// 带内存（10 分钟 TTL）与磁盘（`cache/meta/version_manifest_v2.json`，24 小时 TTL + 断网兜底）的两级清单查询。
+pub async fn fetch_manifest_cached(
+    data_root: &Path,
+    urls: &[&str],
+    force_refresh: bool,
+) -> Result<VersionManifest> {
+    const MEM_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    const DISK_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+    let cache_path = data_root.join("cache").join("meta").join("version_manifest_v2.json");
+
+    if !force_refresh {
+        if let Ok(guard) = manifest_mem_cache().lock() {
+            if let Some((ts, ref cached)) = *guard {
+                if ts.elapsed() < MEM_TTL {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        if let Ok(meta) = std::fs::metadata(&cache_path) {
+            let fresh = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|e| e < DISK_TTL);
+            if fresh {
+                if let Ok(raw) = std::fs::read(&cache_path) {
+                    if let Ok(parsed) = serde_json::from_slice::<VersionManifest>(&raw) {
+                        if let Ok(mut guard) = manifest_mem_cache().lock() {
+                            *guard = Some((std::time::Instant::now(), parsed.clone()));
+                        }
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+    }
+
+    let per_url = if urls.len() > 1 {
+        std::time::Duration::from_secs(8)
+    } else {
+        std::time::Duration::from_secs(15)
+    };
+    let mut last: Option<PomeloError> = None;
+    for url in urls {
+        match fetch_manifest_with_timeout(url, per_url).await {
+            Ok((parsed, raw)) => {
+                if let Some(parent) = cache_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let tmp = cache_path.with_extension("json.tmp");
+                if std::fs::write(&tmp, raw.as_bytes()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &cache_path);
+                }
+                if let Ok(mut guard) = manifest_mem_cache().lock() {
+                    *guard = Some((std::time::Instant::now(), parsed.clone()));
+                }
+                return Ok(parsed);
+            }
+            Err(e) => {
+                tracing::warn!("清单源 {url} 不可用：{e}");
+                last = Some(e);
+            }
+        }
+    }
+
+    if let Ok(raw) = std::fs::read(&cache_path) {
+        if let Ok(parsed) = serde_json::from_slice::<VersionManifest>(&raw) {
+            tracing::warn!("版本清单联网失败，回退使用本地过期缓存");
+            return Ok(parsed);
         }
     }
     Err(last.unwrap_or_else(|| PomeloError::NotFound("没有可用的版本清单源".into())))
@@ -740,5 +826,22 @@ mod tests {
         assert_eq!(merged.patches[1].id, "fabric");
         assert_eq!(merged.patches[1].version.as_deref(), Some("0.20.1"));
         assert_eq!(merged.libraries.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn manifest_disk_cache_hits_without_network() {
+        let dir = std::env::temp_dir().join(format!("pomelo-manifest-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let meta_dir = dir.join("cache").join("meta");
+        std::fs::create_dir_all(&meta_dir).unwrap();
+        let sample = r#"{"latest":{"release":"1.21.4","snapshot":"25w02a"},"versions":[{"id":"1.21.4","type":"release","url":"https://example.invalid/1.21.4.json","releaseTime":"2024-12-03T00:00:00+00:00"}]}"#;
+        std::fs::write(meta_dir.join("version_manifest_v2.json"), sample).unwrap();
+
+        let manifest = fetch_manifest_cached(&dir, &["http://127.0.0.1:9/unreachable"], false)
+            .await
+            .unwrap();
+        assert_eq!(manifest.latest.release, "1.21.4");
+        assert_eq!(manifest.versions.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

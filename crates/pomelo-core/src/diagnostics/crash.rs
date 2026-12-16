@@ -157,17 +157,16 @@ pub fn rules_status(data_root: Option<&Path>) -> CrashRulesStatus {
 
 /// 从远程仓库拉取最新 `crash-rules.toml`，校验通过后原子写入本地缓存目录。
 pub async fn update_remote_rules(data_root: &Path) -> Result<CrashRulesStatus> {
-    let client = crate::http_client(
-        reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-            .timeout(std::time::Duration::from_secs(15)),
-    )
-    .build()
-    .map_err(PomeloError::Http)?;
+    let client = crate::shared_http_client()?;
 
     let mut last_err = String::from("无法连接远程规则库");
     for url in REMOTE_RULES_URLS {
-        match client.get(*url).send().await {
+        match client
+            .get(*url)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+        {
             Ok(resp) if resp.status().is_success() => {
                 match resp.text().await {
                     Ok(body) => {

@@ -497,11 +497,7 @@ pub async fn find_latest_compatible_file(
 }
 
 fn client() -> Result<reqwest::Client> {
-    crate::http_client(reqwest::Client::builder()
-        .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-        .timeout(std::time::Duration::from_secs(30)))
-        .build()
-        .map_err(PomeloError::Http)
+    crate::shared_http_client()
 }
 
 async fn get_json<T: serde::de::DeserializeOwned>(
@@ -519,6 +515,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
         .header("x-api-key", api_key)
         .header("Accept", "application/json")
         .query(query)
+        .timeout(std::time::Duration::from_secs(15))
         .send()
         .await?;
     let status = resp.status();

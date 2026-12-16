@@ -199,6 +199,7 @@ pub(crate) fn apply_net_from_cfg(cfg: &AppConfig) {
         None
     };
     pomelo_core::set_net_config(&cfg.proxy, &cfg.proxy_url, mirror);
+    pomelo_core::set_prefer_mirror(cfg.source != "official");
     pomelo_downloader::set_net_config(&cfg.proxy, &cfg.proxy_url, mirror);
 }
 

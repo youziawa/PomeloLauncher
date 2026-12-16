@@ -32,13 +32,14 @@ struct BmclRow {
 }
 
 fn client() -> Result<reqwest::Client> {
-    crate::http_client(
-        reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1")
-            .timeout(std::time::Duration::from_secs(30)),
-    )
-    .build()
-    .map_err(PomeloError::Http)
+    crate::shared_http_client()
+}
+
+fn loader_mem_cache() -> &'static std::sync::Mutex<std::collections::HashMap<(String, String), (std::time::Instant, Vec<LoaderBuild>)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, String), (std::time::Instant, Vec<LoaderBuild>)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
 /// 数字段优先比较，用于把 Forge / NeoForge 版本从新到旧排。
@@ -73,7 +74,11 @@ pub fn choose_loader(list: &[LoaderBuild], want: Option<&str>) -> Result<String>
 pub async fn list_meta_loaders(base: &str, game_version: &str) -> Result<Vec<LoaderBuild>> {
     let c = client()?;
     let url = format!("{}/versions/loader/{}", base.trim_end_matches('/'), game_version);
-    let resp = c.get(url).send().await?;
+    let resp = c
+        .get(url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(Vec::new());
     }
@@ -83,6 +88,20 @@ pub async fn list_meta_loaders(base: &str, game_version: &str) -> Result<Vec<Loa
         .into_iter()
         .map(|e| LoaderBuild { version: e.loader.version, stable: e.loader.stable })
         .collect())
+}
+
+async fn list_meta_loaders_fallback(bases: &[String], game_version: &str) -> Result<Vec<LoaderBuild>> {
+    let mut last: Option<PomeloError> = None;
+    for base in bases {
+        match list_meta_loaders(base, game_version).await {
+            Ok(list) => return Ok(list),
+            Err(e) => {
+                tracing::warn!("加载器元数据源 {base} 不可用：{e}");
+                last = Some(e);
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| PomeloError::NotFound("没有可用的加载器元数据源".into())))
 }
 
 pub async fn meta_profile(base: &str, game_version: &str, want: Option<&str>) -> Result<(String, VersionJson)> {
@@ -102,7 +121,8 @@ pub async fn meta_profile(base: &str, game_version: &str, want: Option<&str>) ->
 
 pub async fn list_bmcl_forge(game_version: &str) -> Result<Vec<LoaderBuild>> {
     list_bmcl(&format!(
-        "https://bmclapi2.bangbang93.com/forge/minecraft/{}",
+        "{}/forge/minecraft/{}",
+        crate::mirror_base(),
         game_version
     ))
     .await
@@ -110,7 +130,8 @@ pub async fn list_bmcl_forge(game_version: &str) -> Result<Vec<LoaderBuild>> {
 
 pub async fn list_bmcl_neoforge(game_version: &str) -> Result<Vec<LoaderBuild>> {
     list_bmcl(&format!(
-        "https://bmclapi2.bangbang93.com/neoforge/list/{}",
+        "{}/neoforge/list/{}",
+        crate::mirror_base(),
         game_version
     ))
     .await
@@ -118,7 +139,11 @@ pub async fn list_bmcl_neoforge(game_version: &str) -> Result<Vec<LoaderBuild>> 
 
 async fn list_bmcl(url: &str) -> Result<Vec<LoaderBuild>> {
     let c = client()?;
-    let resp = c.get(url).send().await?;
+    let resp = c
+        .get(url)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(Vec::new());
     }
@@ -169,13 +194,47 @@ pub fn installed_version_ids(loader: &str, mc: &str, loader_version: &str) -> Ve
 }
 
 pub async fn list_for(loader: &str, game_version: &str) -> Result<Vec<LoaderBuild>> {
-    match loader {
-        "fabric" => list_meta_loaders(FABRIC_META, game_version).await,
-        "quilt" => list_meta_loaders(QUILT_META, game_version).await,
-        "forge" => list_bmcl_forge(game_version).await,
-        "neoforge" => list_bmcl_neoforge(game_version).await,
-        _ => Ok(Vec::new()),
+    const TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+    let key = (loader.to_string(), game_version.to_string());
+    if let Ok(guard) = loader_mem_cache().lock() {
+        if let Some((ts, ref list)) = guard.get(&key) {
+            if ts.elapsed() < TTL {
+                return Ok(list.clone());
+            }
+        }
     }
+
+    let prefer_mirror = crate::net_config().prefer_mirror;
+    let mirror = crate::mirror_base();
+    let res = match loader {
+        "fabric" => {
+            let bases = if prefer_mirror {
+                vec![format!("{mirror}/fabric-meta/v2"), FABRIC_META.to_string()]
+            } else {
+                vec![FABRIC_META.to_string()]
+            };
+            list_meta_loaders_fallback(&bases, game_version).await?
+        }
+        "quilt" => {
+            let bases = if prefer_mirror {
+                vec![format!("{mirror}/quilt-meta/v3"), QUILT_META.to_string()]
+            } else {
+                vec![QUILT_META.to_string()]
+            };
+            list_meta_loaders_fallback(&bases, game_version).await?
+        }
+        "forge" => list_bmcl_forge(game_version).await?,
+        "neoforge" => list_bmcl_neoforge(game_version).await?,
+        _ => return Ok(Vec::new()),
+    };
+
+    if let Ok(mut guard) = loader_mem_cache().lock() {
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(key, (std::time::Instant::now(), res.clone()));
+    }
+    Ok(res)
 }
 
 /// 从 Forge / NeoForge 官方安装器 JAR 内的 `install_profile.json` 与 `version.json` 提取依赖库列表并去重。

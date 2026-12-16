@@ -192,13 +192,7 @@ pub fn pick_release_for_channel(
 }
 
 fn http_client() -> Result<reqwest::Client> {
-    crate::http_client(
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .user_agent(format!("PomeloLauncher/{}", env!("CARGO_PKG_VERSION"))),
-    )
-    .build()
-    .map_err(PomeloError::Http)
+    crate::shared_http_client()
 }
 
 fn default_platform_asset_name() -> Option<&'static str> {
@@ -267,7 +261,12 @@ fn up_to_date_info(current_version: &str) -> UpdateInfo {
 }
 
 async fn check_update_via_atom(client: &reqwest::Client, current_version: &str, channel: &str) -> Result<UpdateInfo> {
-    let resp = client.get(RELEASES_ATOM_URL).send().await.map_err(PomeloError::Http)?;
+    let resp = client
+        .get(RELEASES_ATOM_URL)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .map_err(PomeloError::Http)?;
     if resp.status().as_u16() == 404 {
         return Ok(up_to_date_info(current_version));
     }
@@ -301,21 +300,37 @@ async fn check_update_via_atom(client: &reqwest::Client, current_version: &str, 
     if has_update {
         if let Some(ref fname) = asset_name {
             let sums_url = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/SHA256SUMS.txt");
-            if let Ok(r) = client.get(&sums_url).send().await {
-                if r.status().is_success() {
-                    if let Ok(text) = r.text().await {
-                        sha256 = parse_sha256sums(&text, fname);
+            let sums_fut = async {
+                let r = client
+                    .get(&sums_url)
+                    .timeout(std::time::Duration::from_secs(6))
+                    .send()
+                    .await
+                    .ok()?;
+                if !r.status().is_success() {
+                    return None;
+                }
+                let text = r.text().await.ok()?;
+                parse_sha256sums(&text, fname)
+            };
+            let head_fut = async {
+                if let Some(ref durl) = download_url {
+                    if let Ok(hr) = client
+                        .head(durl)
+                        .timeout(std::time::Duration::from_secs(6))
+                        .send()
+                        .await
+                    {
+                        return hr.status().as_u16() == 404;
                     }
                 }
-            }
-            // 若确认下载链接不存在则清空 download_url，引导用户前往发布页
-            if let Some(ref durl) = download_url {
-                if let Ok(hr) = client.head(durl).send().await {
-                    if hr.status().as_u16() == 404 {
-                        asset_name = None;
-                        download_url = None;
-                    }
-                }
+                false
+            };
+            let (parsed_sha, not_found) = futures::join!(sums_fut, head_fut);
+            sha256 = parsed_sha;
+            if not_found {
+                asset_name = None;
+                download_url = None;
             }
         }
     }
@@ -343,6 +358,7 @@ pub async fn check_update(current_version: &str, channel: &str) -> Result<Update
         .get(RELEASES_API_URL)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(std::time::Duration::from_secs(8))
         .send()
         .await;
 
@@ -377,7 +393,12 @@ pub async fn check_update(current_version: &str, channel: &str) -> Result<Update
     };
 
     if let (Some(url), Some(asset_name)) = (sums_url, info.asset_name.as_deref()) {
-        if let Ok(r) = client.get(&url).send().await {
+        if let Ok(r) = client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+            .await
+        {
             if r.status().is_success() {
                 if let Ok(text) = r.text().await {
                     info.sha256 = parse_sha256sums(&text, asset_name);

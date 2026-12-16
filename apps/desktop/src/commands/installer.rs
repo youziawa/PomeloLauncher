@@ -71,13 +71,21 @@ pub(crate) async fn change_instance_loader(
 }
 
 #[tauri::command]
-pub(crate) async fn list_versions(kind: Option<String>, limit: Option<usize>) -> Result<Vec<VersionInfo>, String> {
-    let manifest = pomelo_core::meta::fetch_manifest_fallback(&[
-        pomelo_core::meta::BMCLAPI_MANIFEST,
-        pomelo_core::meta::OFFICIAL_MANIFEST,
-    ])
-    .await
-    .map_err(|e| e.to_string())?;
+pub(crate) async fn list_versions(
+    state: State<'_, AppState>,
+    kind: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<VersionInfo>, String> {
+    let cfg = cfg_of(&state);
+    let mirror_manifest = format!("{}/mc/game/version_manifest_v2.json", pomelo_core::mirror_base());
+    let urls: [&str; 2] = if cfg.source == "official" {
+        [pomelo_core::meta::OFFICIAL_MANIFEST, mirror_manifest.as_str()]
+    } else {
+        [mirror_manifest.as_str(), pomelo_core::meta::OFFICIAL_MANIFEST]
+    };
+    let manifest = pomelo_core::meta::fetch_manifest_cached(&state.data_root, &urls, false)
+        .await
+        .map_err(|e| e.to_string())?;
     let filter = kind.unwrap_or_else(|| "release".into());
     let cap = limit.unwrap_or(40);
     let latest_release = manifest.latest.release.clone();

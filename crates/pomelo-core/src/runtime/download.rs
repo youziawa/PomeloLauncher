@@ -39,13 +39,7 @@ fn foojay_arch() -> &'static str {
 }
 
 fn client() -> Result<reqwest::Client> {
-    crate::http_client(
-        reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-            .timeout(Duration::from_secs(180)),
-    )
-    .build()
-    .map_err(PomeloError::Http)
+    crate::shared_download_client()
 }
 
 pub fn find_java(dir: &Path) -> Option<PathBuf> {

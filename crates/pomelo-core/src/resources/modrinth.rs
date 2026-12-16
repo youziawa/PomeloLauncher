@@ -53,11 +53,7 @@ impl ModrinthVersion {
 }
 
 fn client() -> Result<reqwest::Client> {
-    crate::http_client(reqwest::Client::builder()
-        .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-        .timeout(std::time::Duration::from_secs(30)))
-        .build()
-        .map_err(PomeloError::Http)
+    crate::shared_http_client()
 }
 
 /// 列出项目版本。`game_version` / `loader` 为空则不过滤。最多返回 80 条，新的在前。
@@ -238,7 +234,7 @@ pub async fn search_projects_filtered(params: &ModrinthSearchParams<'_>) -> Resu
     ) {
         req = req.query(&[("facets", facets)]);
     }
-    let resp = req.send().await?.error_for_status()?;
+    let resp = req.timeout(std::time::Duration::from_secs(15)).send().await?.error_for_status()?;
     let body: SearchBody = resp.json().await?;
     Ok(body.hits.into_iter().map(ModrinthHit::from).collect())
 }

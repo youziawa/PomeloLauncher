@@ -218,45 +218,6 @@ pub(crate) async fn mojang_skin(uuid: String) -> Result<YggSkinDto, String> {
     Ok(YggSkinDto { model: skin.model, data_url: skin.data_url })
 }
 
-pub(crate) fn encode_base64(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-pub(crate) async fn fetch_png_data_url(url: &str) -> Option<String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return None;
-    }
-    let client = pomelo_core::http_client(
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(12))
-            .user_agent("PomeloLauncher/0.1"),
-    )
-    .build()
-    .ok()?;
-    let bytes = client.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
-    Some(format!("data:image/png;base64,{}", encode_base64(&bytes)))
-}
-
 #[derive(Serialize)]
 pub(crate) struct MsCapeDto {
     id: String,
@@ -315,7 +276,10 @@ pub(crate) async fn refresh_ms_token_in_store(root: &Path, uuid: &str, refresh_t
     Ok(session.access_token)
 }
 
-pub(crate) async fn build_ms_profile_assets_dto(profile: pomelo_core::auth::McFullProfile) -> MsProfileAssetsDto {
+pub(crate) async fn build_ms_profile_assets_dto(
+    data_root: &Path,
+    profile: pomelo_core::auth::McFullProfile,
+) -> MsProfileAssetsDto {
     let active_skin = profile
         .skins
         .iter()
@@ -324,21 +288,33 @@ pub(crate) async fn build_ms_profile_assets_dto(profile: pomelo_core::auth::McFu
     let skin_variant = active_skin
         .map(|s| if s.variant.eq_ignore_ascii_case("SLIM") { "slim".to_string() } else { "classic".to_string() })
         .unwrap_or_else(|| "classic".to_string());
-    let skin_data_url = match active_skin {
-        Some(s) => fetch_png_data_url(&s.url).await,
-        None => None,
+
+    let mut urls: Vec<String> = Vec::with_capacity(1 + profile.capes.len());
+    if let Some(s) = active_skin {
+        urls.push(s.url.clone());
+    }
+    for c in &profile.capes {
+        urls.push(c.url.clone());
+    }
+    let mut fetched = pomelo_core::auth::fetch_png_data_urls_concurrent(data_root, &urls).await;
+    let skin_data_url = if active_skin.is_some() && !fetched.is_empty() {
+        fetched.remove(0)
+    } else {
+        None
     };
-    let mut capes = Vec::with_capacity(profile.capes.len());
-    for c in profile.capes {
-        let data_url = fetch_png_data_url(&c.url).await;
-        capes.push(MsCapeDto {
+
+    let capes = profile
+        .capes
+        .into_iter()
+        .zip(fetched.into_iter())
+        .map(|(c, data_url)| MsCapeDto {
             id: c.id,
             alias: c.alias,
             active: c.state.eq_ignore_ascii_case("ACTIVE"),
             url: c.url,
             data_url,
-        });
-    }
+        })
+        .collect();
     MsProfileAssetsDto {
         uuid: profile.id,
         name: profile.name,
@@ -363,7 +339,7 @@ pub(crate) async fn get_ms_profile_assets(state: State<'_, AppState>, uuid: Stri
         }
         Err(e) => return Err(e.to_string()),
     };
-    Ok(build_ms_profile_assets_dto(profile).await)
+    Ok(build_ms_profile_assets_dto(&state.data_root, profile).await)
 }
 
 #[tauri::command]
@@ -407,7 +383,7 @@ pub(crate) async fn upload_ms_skin(
         }
         Err(e) => return Err(e.to_string()),
     };
-    Ok(build_ms_profile_assets_dto(profile).await)
+    Ok(build_ms_profile_assets_dto(&state.data_root, profile).await)
 }
 
 #[tauri::command]
@@ -431,7 +407,7 @@ pub(crate) async fn reset_ms_skin(state: State<'_, AppState>, uuid: String) -> R
     let profile = pomelo_core::auth::fetch_full_profile(&active_token)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(build_ms_profile_assets_dto(profile).await)
+    Ok(build_ms_profile_assets_dto(&state.data_root, profile).await)
 }
 
 #[tauri::command]
@@ -459,7 +435,7 @@ pub(crate) async fn set_ms_cape(
     let profile = pomelo_core::auth::fetch_full_profile(&active_token)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(build_ms_profile_assets_dto(profile).await)
+    Ok(build_ms_profile_assets_dto(&state.data_root, profile).await)
 }
 
 #[tauri::command]

@@ -456,7 +456,12 @@ fn scan_parts(path: &Path) -> (u64, usize) {
 }
 
 pub fn cache_stats(root: &Path, shared_dir: &Path) -> CacheStats {
-    let (part_bytes, part_files) = scan_parts(shared_dir);
+    let (mut part_bytes, mut part_files) = scan_parts(shared_dir);
+    for sub in ["meta", "textures", "update"] {
+        let (b, f) = dir_size(&root.join("cache").join(sub));
+        part_bytes += b;
+        part_files += f;
+    }
     let (help_bytes, help_files) = dir_size(&root.join("help"));
     let (assets_bytes, _) = dir_size(&shared_dir.join("assets"));
     let (libraries_bytes, _) = dir_size(&shared_dir.join("libraries"));
@@ -470,7 +475,7 @@ pub fn cache_stats(root: &Path, shared_dir: &Path) -> CacheStats {
     }
 }
 
-/// 清理 `.part` 下载临时残片与历史 `help/` 导出包，不误删游戏本体资产。
+/// 清理 `.part` 下载临时残片、元数据/纹理缓存与历史 `help/` 导出包，不误删游戏本体资产。
 pub fn clear_temp_cache(root: &Path, shared_dir: &Path) -> Result<u64> {
     let mut freed = 0u64;
     let mut stack = vec![shared_dir.to_path_buf()];
@@ -485,6 +490,15 @@ pub fn clear_temp_cache(root: &Path, shared_dir: &Path) -> Result<u64> {
                 if std::fs::remove_file(&p).is_ok() {
                     freed += meta.len();
                 }
+            }
+        }
+    }
+    for sub in ["meta", "textures", "update"] {
+        let dir = root.join("cache").join(sub);
+        if dir.is_dir() {
+            let (b, _) = dir_size(&dir);
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                freed += b;
             }
         }
     }
@@ -837,6 +851,28 @@ mod tests {
         save_config(&root, &cfg).unwrap();
         assert!(read_wallpaper_data_url(&root).is_some());
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cache_stats_and_clear_cover_meta_and_textures() {
+        let root = std::env::temp_dir().join(format!("pomelo-cache-meta-{}", std::process::id()));
+        let shared = root.join(".minecraft");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("cache").join("meta")).unwrap();
+        std::fs::create_dir_all(root.join("cache").join("textures")).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(root.join("cache").join("meta").join("version_manifest_v2.json"), b"{}").unwrap();
+        std::fs::write(root.join("cache").join("textures").join("abc.png"), b"123456").unwrap();
+
+        let stats = cache_stats(&root, &shared);
+        assert_eq!(stats.part_files, 2);
+        assert_eq!(stats.part_bytes, 8);
+
+        let freed = clear_temp_cache(&root, &shared).unwrap();
+        assert_eq!(freed, 8);
+        assert!(!root.join("cache").join("meta").exists());
+        assert!(!root.join("cache").join("textures").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

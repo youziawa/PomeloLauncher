@@ -13,13 +13,7 @@ pub struct YggProfile {
 }
 
 fn client() -> Result<reqwest::Client> {
-    crate::http_client(
-        reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1 (+https://github.com/youziawa/PomeloLauncher)")
-            .timeout(Duration::from_secs(60)),
-    )
-    .build()
-    .map_err(PomeloError::Http)
+    crate::shared_http_client()
 }
 
 /// authlib-injector 启动器技术规范里的拖拽载荷前缀。

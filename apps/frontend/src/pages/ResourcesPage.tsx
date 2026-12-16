@@ -1,5 +1,5 @@
 /* 资源中心：Modrinth / CurseForge 多维筛选搜索 + 直接安装模组/资源包/光影/整合包 */
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store/AppStore'
 import { Icon, Empty, ResourceIcon, Select, Modal } from '../components/Primitives'
 import { ResCategory, ResourceItem } from '../types'
@@ -21,6 +21,20 @@ const TAG_SLUGS_BY_CAT: Record<'all' | ResCategory, string[]> = {
   shader: ['realistic', 'vanilla-like', 'fantasy', 'performance'],
   modpack: ['optimization', 'technology', 'adventure', 'magic', 'quests', 'lightweight', 'kitchen-sink', 'multiplayer'],
   world: [],
+}
+
+const RES_CACHE_TTL_MS = 3 * 60 * 1000
+const META_CACHE_TTL_MS = 10 * 60 * 1000
+let cachedReleaseVers: { ts: number; data: string[] } | null = null
+const searchCache = new Map<string, { ts: number; data: ResourceItem[] }>()
+const zuluCache = new Map<'jdk' | 'jre', { ts: number; data: ZuluPackageInfo[] }>()
+
+function putSearchCache(key: string, data: ResourceItem[]) {
+  if (searchCache.size >= 40) {
+    const oldest = searchCache.keys().next().value
+    if (oldest !== undefined) searchCache.delete(oldest)
+  }
+  searchCache.set(key, { ts: Date.now(), data })
 }
 
 function formatCount(n: number) {
@@ -46,10 +60,11 @@ export default function Resources() {
   const [loader, setLoader] = useState('')
   const [tag, setTag] = useState('')
   const [sort, setSort] = useState<'relevance' | 'downloads' | 'popularity' | 'updated'>('relevance')
-  const [releaseVers, setReleaseVers] = useState<string[]>(FALLBACK_VERSIONS)
+  const [releaseVers, setReleaseVers] = useState<string[]>(() => cachedReleaseVers?.data ?? FALLBACK_VERSIONS)
   const [hits, setHits] = useState<ResourceItem[]>([])
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
+  const reqSeqRef = useRef(0)
   const current = app.instances.find(i => i.id === app.currentId)
   const key = app.settings.curseforgeKey.trim()
 
@@ -71,11 +86,16 @@ export default function Resources() {
   }, [app.pendingResCat])
 
   useEffect(() => {
+    if (cachedReleaseVers && Date.now() - cachedReleaseVers.ts < META_CACHE_TTL_MS) {
+      setReleaseVers(cachedReleaseVers.data)
+      return
+    }
     let on = true
     listVersions(0, 'release')
       .then(list => {
         if (!on || list.length === 0) return
         const ids = list.map(v => v.id).slice(0, 40)
+        cachedReleaseVers = { ts: Date.now(), data: ids }
         setReleaseVers(ids)
       })
       .catch(() => {})
@@ -93,11 +113,25 @@ export default function Resources() {
 
   useEffect(() => {
     if (cat !== 'java') return
+    if (zuluReload === 0) {
+      const hit = zuluCache.get(zuluPkgType)
+      if (hit && Date.now() - hit.ts < META_CACHE_TTL_MS) {
+        setZuluList(hit.data)
+        setZuluLoading(false)
+        setZuluErr('')
+        return
+      }
+    }
     let on = true
     setZuluLoading(true)
     setZuluErr('')
     listZuluPackages(zuluPkgType)
-      .then(list => { if (on) { setZuluList(list); setZuluLoading(false) } })
+      .then(list => {
+        if (!on) return
+        zuluCache.set(zuluPkgType, { ts: Date.now(), data: list })
+        setZuluList(list)
+        setZuluLoading(false)
+      })
       .catch(e => { if (on) { setZuluErr(String(e)); setZuluLoading(false) } })
     return () => { on = false }
   }, [cat, zuluPkgType, zuluReload])
@@ -110,16 +144,33 @@ export default function Resources() {
 
   useEffect(() => {
     if (cat === 'java') return
+    const cacheKey = `${source}|${cat}|${q.trim()}|${gameVersion}|${supportsLoader ? loader : ''}|${tag}|${sort}`
+    const cached = searchCache.get(cacheKey)
+    if (cached && Date.now() - cached.ts < RES_CACHE_TTL_MS) {
+      reqSeqRef.current += 1
+      setHits(cached.data)
+      setLoading(false)
+      setErr('')
+      return
+    }
     let on = true
+    const seq = ++reqSeqRef.current
     const timer = window.setTimeout(() => {
       setLoading(true)
       setErr('')
       const done = (list: ResourceItem[]) => {
-        if (!on) return
+        if (!on || reqSeqRef.current !== seq) return
+        putSearchCache(cacheKey, list)
         setHits(list)
         setLoading(false)
       }
-      const fail = (e: unknown) => { if (on) { setErr(String(e)); setHits([]); setLoading(false) } }
+      const fail = (e: unknown) => {
+        if (on && reqSeqRef.current === seq) {
+          setErr(String(e))
+          setHits([])
+          setLoading(false)
+        }
+      }
       const opts = {
         gameVersion: gameVersion || undefined,
         loader: supportsLoader && loader ? loader : undefined,
@@ -224,7 +275,7 @@ export default function Resources() {
             <button type="button" className={`chip ${zuluPkgType === 'jdk' ? 'primary' : 'outline'}`} onClick={() => setZuluPkgType('jdk')}>JDK</button>
             <button type="button" className={`chip ${zuluPkgType === 'jre' ? 'primary' : 'outline'}`} onClick={() => setZuluPkgType('jre')}>JRE</button>
             <span className="spacer" />
-            <button type="button" className="btn quiet sm" disabled={zuluLoading} onClick={() => setZuluReload(n => n + 1)}>
+            <button type="button" className="btn quiet sm" disabled={zuluLoading} onClick={() => { zuluCache.delete(zuluPkgType); setZuluReload(n => n + 1) }}>
               <Icon name="refresh" size={13} />{t('zulu.refresh')}
             </button>
           </>

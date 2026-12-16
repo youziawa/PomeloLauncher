@@ -86,13 +86,7 @@ pub struct McProfile {
 }
 
 fn http() -> Result<reqwest::Client> {
-    crate::http_client(
-        reqwest::Client::builder()
-            .user_agent("PomeloLauncher/0.1")
-            .timeout(std::time::Duration::from_secs(30)),
-    )
-    .build()
-    .map_err(PomeloError::Http)
+    crate::shared_http_client()
 }
 
 /// 发起设备码流程
@@ -779,13 +773,7 @@ pub struct MsaNetworkDiagnosis {
 
 /// 并发探测微软正版登录链路的 4 个关键服务端点连通性与延迟。
 pub async fn diagnose_msa_network() -> MsaNetworkDiagnosis {
-    let client = crate::http_client(
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(8))
-            .user_agent("PomeloLauncher/0.1"),
-    )
-    .build()
-    .ok();
+    let client = crate::shared_http_client().ok();
 
     async fn probe_one(
         client: Option<&reqwest::Client>,
@@ -804,7 +792,7 @@ pub async fn diagnose_msa_network() -> MsaNetworkDiagnosis {
             };
         };
         let started = std::time::Instant::now();
-        match cli.head(url).send().await {
+        match cli.head(url).timeout(std::time::Duration::from_secs(8)).send().await {
             Ok(resp) => MsaProbeItem {
                 name: name.into(),
                 host: host.into(),
@@ -949,6 +937,108 @@ mod tests {
         assert_eq!(classify_auth_error("Xbox XSTS 授权失败"), "xbox_profile");
         assert_eq!(classify_auth_error("error sending request: connection timed out"), "network");
     }
+
+    #[tokio::test]
+    async fn png_texture_cache_hits_disk_without_network() {
+        let dir = std::env::temp_dir().join(format!("pomelo-tex-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = "https://textures.minecraft.net/texture/unit-test-fake-hash";
+        let key = texture_cache_key(url);
+        let tex_dir = dir.join("cache").join("textures");
+        std::fs::create_dir_all(&tex_dir).unwrap();
+        let raw = b"\x89PNG\r\n\x1a\nfake";
+        std::fs::write(tex_dir.join(format!("{key}.png")), raw).unwrap();
+
+        let got = fetch_png_data_url_cached(&dir, url).await.unwrap();
+        assert!(got.starts_with("data:image/png;base64,"));
+        let decoded = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            got.trim_start_matches("data:image/png;base64,"),
+        )
+        .unwrap();
+        assert_eq!(decoded, raw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn texture_cache_key(url: &str) -> String {
+    use sha1::Digest as _;
+    let mut hasher = sha1::Sha1::new();
+    hasher.update(url.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn encode_png_data_url(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
+fn texture_mem_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 获取皮肤/披风 PNG Data URL：内存缓存 → 磁盘 `cache/textures/<sha1>.png` → 共享 HTTP 客户端拉取（10s 超时）。
+pub async fn fetch_png_data_url_cached(data_root: &Path, url: &str) -> Option<String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return None;
+    }
+    let key = texture_cache_key(url);
+    if let Ok(guard) = texture_mem_cache().lock() {
+        if let Some(hit) = guard.get(&key) {
+            return Some(hit.clone());
+        }
+    }
+    let disk_path = data_root.join("cache").join("textures").join(format!("{key}.png"));
+    if let Ok(bytes) = std::fs::read(&disk_path) {
+        if !bytes.is_empty() {
+            let data_url = encode_png_data_url(&bytes);
+            if let Ok(mut guard) = texture_mem_cache().lock() {
+                if guard.len() >= 128 {
+                    guard.clear();
+                }
+                guard.insert(key, data_url.clone());
+            }
+            return Some(data_url);
+        }
+    }
+    let client = crate::shared_http_client().ok()?;
+    let bytes = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .bytes()
+        .await
+        .ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Some(parent) = disk_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&disk_path, &bytes);
+    let data_url = encode_png_data_url(&bytes);
+    if let Ok(mut guard) = texture_mem_cache().lock() {
+        if guard.len() >= 128 {
+            guard.clear();
+        }
+        guard.insert(key, data_url.clone());
+    }
+    Some(data_url)
+}
+
+/// 并发批量拉取皮肤与披风纹理（复用 HTTP/2 连接池与两级缓存）。
+pub async fn fetch_png_data_urls_concurrent(data_root: &Path, urls: &[String]) -> Vec<Option<String>> {
+    let tasks = urls.iter().map(|u| fetch_png_data_url_cached(data_root, u));
+    futures::future::join_all(tasks).await
 }
 
 /* ---------------- 账户存储（M0 明文；正式版迁移系统密钥环） ---------------- */
