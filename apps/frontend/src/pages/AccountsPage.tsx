@@ -1,6 +1,6 @@
 /* 账户页 + 添加账户向导（微软浏览器登录 / 离线 / authlib-injector 皮肤站） */
 import React, { useEffect, useState } from 'react'
-import { useApp } from '../store/AppStore'
+import { useAccounts, useSettings, useUi } from '../store/AppStore'
 import { Icon, Modal, PlayerHead, Skin3D, invalidateAccountSkin, useAccountSkin } from '../components/Primitives'
 import {
   listYggdrasilServers, msBrowserLogin, saveAccount, yggdrasilLogin, YggServer,
@@ -17,8 +17,10 @@ function AccountFace({ account }: { account: Account }) {
 }
 
 export default function Accounts() {
-  const app = useApp()
-  const t = app.t
+  const ui = useUi()
+  const { t } = useSettings()
+  const accCtx = useAccounts()
+  const app = { ...ui, ...accCtx, t }
   const [skinAcc, setSkinAcc] = useState<Account | null>(null)
   return (
     <div>
@@ -75,8 +77,9 @@ export default function Accounts() {
 }
 
 function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => void }) {
-  const app = useApp()
-  const t = app.t
+  const ui = useUi()
+  const { t } = useSettings()
+  const app = { ...ui, t }
   const [assets, setAssets] = useState<MsProfileAssets | null>(null)
   const [variant, setVariant] = useState<'classic' | 'slim'>('classic')
   const [loading, setLoading] = useState(true)
@@ -252,8 +255,10 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
 }
 
 export function AddAccountModal() {
-  const app = useApp()
-  const t = app.t
+  const ui = useUi()
+  const { t } = useSettings()
+  const accCtx = useAccounts()
+  const app = { ...ui, ...accCtx, t }
   const preset = app.modal?.type === 'add-account' ? app.modal.yggdrasil : undefined
   const [tab, setTab] = useState<'ms' | 'offline' | 'authlib'>(preset ? 'authlib' : 'ms')
   const [phase, setPhase] = useState<'idle' | 'waiting' | 'error'>('idle')

@@ -29,5 +29,6 @@ docs/DESIGN.md
 docs/项目企划书.md
 docs/archive/
 
-# Local automation scripts
-scripts/
+# Local automation scripts (allow public CI contract check)
+scripts/*
+!scripts/check-ipc-contract.mjs

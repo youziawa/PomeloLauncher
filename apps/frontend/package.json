@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "check:ipc": "node ../../scripts/check-ipc-contract.mjs"
   },
   "dependencies": {

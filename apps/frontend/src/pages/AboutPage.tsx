@@ -1,6 +1,6 @@
 /* 关于：独立一级页面（参考 HMCL 结构，含品牌作者、鸣谢、版权与开源依赖） */
 import React, { useEffect, useState } from 'react'
-import { useApp } from '../store/AppStore'
+import { useDownloads, useSettings, useUi } from '../store/AppStore'
 import { Icon, Logo, Select, Toggle } from '../components/Primitives'
 import { getSystemInfo, openExternalUrl, SystemInfo } from '../api/desktop'
 import bangbangAvatar from '../assets/credits/bangbang93.png'
@@ -62,8 +62,11 @@ const OPEN_SOURCE_DEPS = [
 ]
 
 export default function About() {
-  const app = useApp()
-  const t = app.t
+  const ui = useUi()
+  const settingsCtx = useSettings()
+  const downloadsCtx = useDownloads()
+  const app = { ...ui, ...settingsCtx, applyingUpdate: downloadsCtx.applyingUpdate, applyAppUpdate: downloadsCtx.applyAppUpdate }
+  const t = settingsCtx.t
   const [sysInfo, setSysInfo] = useState<SystemInfo | null>(null)
   const [showDeps, setShowDeps] = useState(false)
 

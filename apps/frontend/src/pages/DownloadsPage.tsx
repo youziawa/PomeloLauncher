@@ -1,13 +1,16 @@
 /* 下载管理器：真实下载任务进度与状态 */
 import React from 'react'
-import { useApp } from '../store/AppStore'
+import { useDownloads, useSettings, useUi } from '../store/AppStore'
 import { Icon, Empty } from '../components/Primitives'
 import { DownloadTask } from '../types'
 
 const KIND_ICON: Record<DownloadTask['kind'], string> = { game: 'gamepad', java: 'cpu', mod: 'package', pack: 'layers', asset: 'file' }
 
 export default function Downloads() {
-  const app = useApp()
+  const { go } = useUi()
+  const { t } = useSettings()
+  const dlCtx = useDownloads()
+  const app = { ...dlCtx, go, t }
   const dls = app.downloads
   const active = dls.filter(d => d.status === 'downloading')
   const paused = dls.filter(d => d.status === 'paused')
