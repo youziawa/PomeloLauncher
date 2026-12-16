@@ -6,5 +6,6 @@ pub mod installer;
 pub mod instances;
 pub mod java;
 pub mod launch;
+pub mod modpacks;
 pub mod resources;
 pub mod system;

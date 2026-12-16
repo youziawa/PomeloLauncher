@@ -17,8 +17,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use crate::commands::installer::{install_chain, install_slug, install_with_loader, materialize_loader};
-use crate::commands::launch::game_running;
+use crate::services::install::{install_chain, install_slug, install_with_loader, materialize_loader};
 
 #[tauri::command]
 pub(crate) async fn list_instances(state: State<'_, AppState>) -> Result<Vec<InstanceView>, String> {
@@ -217,7 +216,7 @@ pub(crate) fn update_instance(
 
 #[tauri::command]
 pub(crate) fn rename_instance(state: State<AppState>, id: String, name: String) -> Result<Instance, String> {
-    if game_running(state.clone()).is_some() {
+    if is_game_running(&state).is_some() {
         return Err("游戏正在运行，请关闭游戏后再重命名实例".into());
     }
     store_of(&state).rename(&id, &name).map_err(|e| e.to_string())

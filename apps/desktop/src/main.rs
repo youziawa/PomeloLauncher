@@ -7,6 +7,7 @@
 
 mod commands;
 mod credentials;
+mod services;
 mod state;
 
 use commands::accounts::*;
@@ -17,6 +18,7 @@ use commands::installer::*;
 use commands::instances::*;
 use commands::java::*;
 use commands::launch::*;
+use commands::modpacks::*;
 use commands::resources::*;
 use commands::system::*;
 use pomelo_core::instance::InstanceStore;

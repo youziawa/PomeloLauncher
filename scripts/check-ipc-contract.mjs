@@ -342,6 +342,19 @@ function main() {
     }
   }
 
+  // 4. 架构边界守卫：禁止 commands/*.rs 之间横向直接 import
+  const commandsDir = path.join(DESKTOP_SRC, 'commands')
+  if (fs.existsSync(commandsDir)) {
+    for (const file of walkRsFiles(commandsDir)) {
+      const content = stripRustComments(fs.readFileSync(file, 'utf8'))
+      if (/use\s+crate::commands::/.test(content)) {
+        errors.push(
+          `[命令层横向耦合] ${path.relative(REPO_ROOT, file)} 不允许直接 import 其他 command 模块，请将共享逻辑提取到 services/ 或 state.rs`
+        )
+      }
+    }
+  }
+
   const unusedInFrontend = [...handlers].filter(h => !calledCmds.has(h))
 
   if (errors.length > 0) {

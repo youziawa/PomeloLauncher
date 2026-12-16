@@ -177,6 +177,21 @@ pub(crate) fn store_of(state: &AppState) -> InstanceStore {
     pomelo_core::folders::active_store(&state.store.root)
 }
 
+pub(crate) fn is_game_running(state: &AppState) -> Option<u32> {
+    let mut guard = state.game.lock().ok()?;
+    if let Some(child) = guard.as_mut() {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                *guard = None;
+                None
+            }
+            _ => Some(child.id()),
+        }
+    } else {
+        None
+    }
+}
+
 pub(crate) fn apply_net_from_cfg(cfg: &AppConfig) {
     let mirror = if cfg.source == "custom" {
         Some(cfg.custom_mirror.as_str())
@@ -287,6 +302,21 @@ mod tests {
             assert!(state.installing_instances.lock().unwrap().contains("1.21.4-fabric"));
         }
         assert!(!state.installing_instances.lock().unwrap().contains("1.21.4-fabric"));
+    }
+
+    #[test]
+    fn is_game_running_returns_none_when_no_child_is_running() {
+        let store = InstanceStore::new(std::env::temp_dir().join("pomelo-state-test-running"));
+        let state = AppState {
+            store,
+            data_root: std::env::temp_dir().join("pomelo-state-test-running-data"),
+            game: Arc::new(Mutex::new(None)),
+            tasks: Arc::new(Mutex::new(HashMap::new())),
+            launch_cancel: Arc::new(AtomicBool::new(false)),
+            installing_instances: Arc::new(Mutex::new(HashSet::new())),
+            installer_active: Arc::new(AtomicUsize::new(0)),
+        };
+        assert_eq!(is_game_running(&state), None);
     }
 }
 

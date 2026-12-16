@@ -1,6 +1,5 @@
 #![allow(unused_imports)]
 
-use crate::commands::launch::game_running;
 use crate::state::*;
 use pomelo_core::auth::{load_accounts, save_accounts, OfflineAccount, StoredAccount};
 use pomelo_core::config::{AppConfig, CacheStats};
@@ -113,7 +112,7 @@ pub(crate) async fn download_and_apply_update(
     }
     #[cfg(target_os = "windows")]
     {
-    if game_running(state.clone()).is_some() {
+    if is_game_running(&state).is_some() {
         return Err("游戏正在运行，请先关闭游戏后再更新启动器".into());
     }
     let parsed_url = reqwest::Url::parse(&download_url).map_err(|_| "更新包下载地址无效".to_string())?;

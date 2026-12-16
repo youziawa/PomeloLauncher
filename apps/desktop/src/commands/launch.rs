@@ -17,7 +17,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use crate::commands::system::get_system_memory;
 use crate::credentials;
 
 #[tauri::command]
@@ -33,18 +32,7 @@ pub(crate) fn cancel_launch(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub(crate) fn game_running(state: State<AppState>) -> Option<u32> {
-    let mut guard = state.game.lock().ok()?;
-    if let Some(child) = guard.as_mut() {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                *guard = None;
-                None
-            }
-            _ => Some(child.id()),
-        }
-    } else {
-        None
-    }
+    is_game_running(&state)
 }
 
 #[tauri::command]
@@ -516,7 +504,7 @@ pub(crate) async fn preflight_check_instance(state: State<'_, AppState>, id: Str
     let inst = store.load(&id).map_err(|e| e.to_string())?;
     let game_dir = store.game_dir_with_config(&inst, &cfg);
     let mods_count = pomelo_core::content::count_mods(&game_dir);
-    let sys_mem = get_system_memory();
+    let sys_mem = pomelo_core::config::query_system_memory();
     let (_resolved, eff_mem_mb, _auto) =
         pomelo_core::config::resolve_effective_instance(&cfg, &inst, &sys_mem, mods_count);
 
