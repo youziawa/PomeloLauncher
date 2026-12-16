@@ -75,7 +75,7 @@ export default function About() {
     openExternalUrl(url).catch(e => app.toast(String(e), 'danger'))
   }
 
-  const versionText = sysInfo?.app_version ? `v${sysInfo.app_version}` : 'v0.1.0'
+  const versionText = sysInfo?.app_version ? `v${sysInfo.app_version}` : 'v0.2.0'
 
   return (
     <div className="page about-page">

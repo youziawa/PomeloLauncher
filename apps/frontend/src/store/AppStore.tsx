@@ -387,7 +387,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
   const [settingsCatRequest, setSettingsCatRequest] = useState<string | null>(null)
   const [pendingResCat, setPendingResCat] = useState<string | null>(null)
-  const [appVersion, setAppVersion] = useState('0.1.0')
+  const [appVersion, setAppVersion] = useState('0.2.0')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
   const [showOnboarding, setShowOnboarding] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
