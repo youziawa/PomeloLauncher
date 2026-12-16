@@ -21,6 +21,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: apps/frontend/pnpm-lock.yaml
       - run: pnpm --dir apps/frontend install --frozen-lockfile
+      - run: pnpm --dir apps/frontend check:ipc
       - run: pnpm --dir apps/frontend typecheck
       - run: pnpm --dir apps/frontend build
       - uses: actions/upload-artifact@v4
