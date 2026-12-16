@@ -3,7 +3,6 @@
 
 use crate::error::{PomeloError, Result};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub struct YggProfile {

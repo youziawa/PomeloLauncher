@@ -3,7 +3,6 @@
 
 use crate::error::{PomeloError, Result};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 const ALL_JSON: &str = "https://piston-meta.mojang.com/v1/products/java-runtime/2ec0cc96c44e4a2ca1e4a0a0a0/all.json";
 const ALL_JSON_FALLBACK: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e4a2ca1e4a0a0a0/all.json";
