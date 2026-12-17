@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "pomelo-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -2929,7 +2929,7 @@ dependencies = [
 
 [[package]]
 name = "pomelo-downloader"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures",
  "hex",
@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "pomelo-launcher"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pomelo-core",
  "pomelo-downloader",

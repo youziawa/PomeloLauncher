@@ -48,7 +48,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [configLoaded, setConfigLoaded] = useState(false)
   const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null)
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
-  const [appVersion, setAppVersion] = useState('0.2.0')
+  const [appVersion, setAppVersion] = useState('0.2.1')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [globalIsoVersion, setGlobalIsoVersion] = useState(0)

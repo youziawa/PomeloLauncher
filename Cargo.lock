@@ -892,7 +892,7 @@ checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
 name = "pomelo-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "pomelo-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -931,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "pomelo-downloader"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "futures",
  "hex",
