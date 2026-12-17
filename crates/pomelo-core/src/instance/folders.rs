@@ -3,7 +3,8 @@
 use crate::error::{PomeloError, Result};
 use crate::instance::{is_installed, validate_instance_id, Instance, InstanceStore};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const CURRENT: &str = "current";
@@ -199,12 +200,24 @@ pub fn official_minecraft_dir() -> Option<PathBuf> {
 struct LightVersionJson {
     #[serde(rename = "inheritsFrom", default)]
     inherits_from: Option<String>,
+    #[serde(rename = "clientVersion", default)]
+    client_version: Option<String>,
+    #[serde(default)]
+    jar: Option<String>,
     #[serde(rename = "mainClass", default)]
     main_class: Option<String>,
     #[serde(default)]
     libraries: Vec<LightLib>,
     #[serde(default)]
     patches: Vec<LightPatch>,
+    #[serde(default)]
+    arguments: Option<LightArguments>,
+}
+
+#[derive(Deserialize, Default)]
+struct LightArguments {
+    #[serde(default)]
+    game: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -221,38 +234,132 @@ struct LightPatch {
     version: Option<String>,
 }
 
-/// 从版本 JSON 及其 `inheritsFrom` 推导真实游戏版本、加载器与版本隔离模式（接轨 HMCL/SJMCL，轻量反序列化）。
+#[derive(Deserialize, Default)]
+struct JarVersionJson {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// 判断字符串是否符合纯 Minecraft 版本号格式（如 `1.21.1`、`26.1`、`24w14a`、`1.21.4-rc1`），
+/// 排除带实例名/加载器后缀的目录名（如 `1.21-QUTC`、`1.21.1-Fabric 0.19.3`）。
+pub fn looks_like_mc_version(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+
+    // 周常快照：24w14a
+    if bytes.len() == 6
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b'w'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+        && bytes[5].is_ascii_lowercase()
+    {
+        return true;
+    }
+
+    // 远古 Alpha / Beta：a1.2.6 / b1.7.3 / b1.6.6_01
+    if (lower.starts_with("a1.") || lower.starts_with("b1.")) && lower.len() >= 4 {
+        let rest = &lower[3..];
+        return rest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.' || b == b'_');
+    }
+
+    // 标准版本 1.x(.y)? 或 2026+ 年份版本 26.x(.y)?，仅允许标准预发布后缀
+    let (core, suffix) = match lower.split_once('-') {
+        Some((c, suf)) => (c, Some(suf)),
+        None => (lower.as_str(), None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit())) {
+        return false;
+    }
+    let Ok(major) = parts[0].parse::<u32>() else {
+        return false;
+    };
+    if major != 1 && major < 26 {
+        return false;
+    }
+    match suffix {
+        None => true,
+        Some(suf) => {
+            if let Some(n) = suf.strip_prefix("pre").or_else(|| suf.strip_prefix("rc")) {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            } else if let Some(n) = suf.strip_prefix("snapshot-").or_else(|| suf.strip_prefix("snapshot")) {
+                !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn extract_mc_from_jar(jar_path: &Path) -> Option<String> {
+    let file = std::fs::File::open(jar_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut entry = archive.by_name("version.json").ok()?;
+    let mut buf = String::new();
+    if entry.read_to_string(&mut buf).is_err() {
+        return None;
+    }
+    let parsed: JarVersionJson = serde_json::from_str(&buf).ok()?;
+    parsed
+        .id
+        .or(parsed.name)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_mc_from_neoforge_version(nf_ver: &str) -> Option<String> {
+    let core = nf_ver.trim().split('-').next()?;
+    let mut it = core.split('.');
+    let major: u32 = it.next()?.parse().ok()?;
+    let minor: u32 = it.next()?.parse().ok()?;
+    if major < 20 {
+        return None;
+    }
+    if minor == 0 {
+        Some(format!("1.{major}"))
+    } else {
+        Some(format!("1.{major}.{minor}"))
+    }
+}
+
+/// 从版本 JSON（含 `patches` / `clientVersion` / `inheritsFrom` / `jar` / `arguments` / `libraries`）
+/// 及客户端 JAR 内 `version.json` 推导真实 Minecraft 版本、加载器与启动版本 ID。
 fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<String>, Option<String>) {
-    let mut mc_version = id.to_string();
+    let mut detected_mc: Option<String> = None;
     let mut loader = "vanilla".to_string();
     let mut loader_version: Option<String> = None;
     let mut launch_version: Option<String> = None;
 
     let json_path = versions_dir.join(id).join(format!("{id}.json"));
     let Ok(text) = std::fs::read_to_string(&json_path) else {
-        return (mc_version, loader, loader_version, launch_version);
+        return (id.to_string(), loader, loader_version, launch_version);
     };
     let Ok(vj) = serde_json::from_str::<LightVersionJson>(&text) else {
-        return (mc_version, loader, loader_version, launch_version);
+        return (id.to_string(), loader, loader_version, launch_version);
     };
 
-    if let Some(parent) = &vj.inherits_from {
-        mc_version = parent.clone();
-        launch_version = Some(id.to_string());
-    }
-
-    // 兼容 HMCL patches 数组格式（id: game / fabric / quilt / forge / neoforge）
+    // 1. 兼容 HMCL patches 数组格式（id: game / fabric / quilt / forge / neoforge）
     for patch in &vj.patches {
         match patch.id.as_str() {
             "game" => {
-                if let Some(v) = &patch.version {
-                    mc_version = v.clone();
+                if let Some(v) = patch.version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    detected_mc = Some(v.to_string());
                 }
             }
             "fabric" | "quilt" | "forge" | "neoforge" => {
                 loader = patch.id.clone();
-                if let Some(v) = &patch.version {
-                    loader_version = Some(v.clone());
+                if let Some(v) = patch.version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    loader_version = Some(v.to_string());
                 }
                 launch_version = Some(id.to_string());
             }
@@ -260,32 +367,107 @@ fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<Str
         }
     }
 
-    for lib in &vj.libraries {
-        if let Some(ver) = lib.name.strip_prefix("net.fabricmc:fabric-loader:") {
-            loader = "fabric".into();
-            loader_version = Some(ver.split(':').next().unwrap_or(ver).to_string());
-            launch_version = Some(id.to_string());
-            break;
+    // 2. PCL2 等合并 JSON 常见的 clientVersion / inheritsFrom / jar 字段
+    if detected_mc.is_none() {
+        if let Some(v) = vj.client_version.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            detected_mc = Some(v.to_string());
         }
-        if let Some(ver) = lib.name.strip_prefix("org.quiltmc:quilt-loader:") {
-            loader = "quilt".into();
-            loader_version = Some(ver.split(':').next().unwrap_or(ver).to_string());
-            launch_version = Some(id.to_string());
-            break;
+    }
+    if let Some(parent) = vj.inherits_from.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if detected_mc.is_none() {
+            detected_mc = Some(parent.to_string());
         }
-        if lib.name.starts_with("net.neoforged:neoforge:") {
-            loader = "neoforge".into();
-            loader_version = lib.name.split(':').nth(2).map(str::to_string);
-            launch_version = Some(id.to_string());
-            break;
-        }
-        if lib.name.starts_with("net.minecraftforge:forge:") || lib.name.starts_with("net.minecraftforge:fmlloader:") {
-            loader = "forge".into();
-            if let Some(v) = lib.name.split(':').nth(2) {
-                loader_version = Some(v.split('-').nth(1).unwrap_or(v).to_string());
+        launch_version = Some(id.to_string());
+    }
+    if detected_mc.is_none() {
+        if let Some(j) = vj.jar.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != id) {
+            if looks_like_mc_version(j) {
+                detected_mc = Some(j.to_string());
             }
-            launch_version = Some(id.to_string());
-            break;
+        }
+    }
+
+    // 3. Forge / NeoForge arguments.game 中的 --fml.mcVersion
+    if detected_mc.is_none() {
+        if let Some(args) = &vj.arguments {
+            for win in args.game.windows(2) {
+                if win[0].as_str() == Some("--fml.mcVersion") {
+                    if let Some(v) = win[1].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        detected_mc = Some(v.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. 遍历 libraries：同时识别加载器与 MC 版本线索（intermediary / hashed / forge / neoforge）
+    let mut lib_mc: Option<String> = None;
+    let mut neoforge_ver: Option<String> = None;
+    for lib in &vj.libraries {
+        if loader == "vanilla" {
+            if let Some(ver) = lib.name.strip_prefix("net.fabricmc:fabric-loader:") {
+                loader = "fabric".into();
+                loader_version = Some(ver.split(':').next().unwrap_or(ver).to_string());
+                launch_version = Some(id.to_string());
+            } else if let Some(ver) = lib.name.strip_prefix("org.quiltmc:quilt-loader:") {
+                loader = "quilt".into();
+                loader_version = Some(ver.split(':').next().unwrap_or(ver).to_string());
+                launch_version = Some(id.to_string());
+            } else if lib.name.starts_with("net.neoforged:neoforge:") {
+                loader = "neoforge".into();
+                let v = lib.name.split(':').nth(2).map(str::to_string);
+                neoforge_ver = v.clone();
+                loader_version = v;
+                launch_version = Some(id.to_string());
+            } else if lib.name.starts_with("net.minecraftforge:forge:")
+                || lib.name.starts_with("net.minecraftforge:fmlloader:")
+            {
+                loader = "forge".into();
+                if let Some(v) = lib.name.split(':').nth(2) {
+                    loader_version = Some(v.split('-').nth(1).unwrap_or(v).to_string());
+                }
+                launch_version = Some(id.to_string());
+            }
+        }
+        if detected_mc.is_none() && lib_mc.is_none() {
+            if let Some(ver) = lib.name.strip_prefix("net.fabricmc:intermediary:") {
+                let v = ver.split(':').next().unwrap_or(ver).trim();
+                if !v.is_empty() {
+                    lib_mc = Some(v.to_string());
+                }
+            } else if let Some(ver) = lib.name.strip_prefix("org.quiltmc:hashed:") {
+                let v = ver.split(':').next().unwrap_or(ver).trim();
+                if !v.is_empty() {
+                    lib_mc = Some(v.to_string());
+                }
+            } else if lib.name.starts_with("net.minecraftforge:forge:")
+                || lib.name.starts_with("net.minecraftforge:fmlloader:")
+            {
+                if let Some(mc) = lib.name.split(':').nth(2).and_then(|v| v.split('-').next()) {
+                    if looks_like_mc_version(mc) {
+                        lib_mc = Some(mc.to_string());
+                    }
+                }
+            }
+        }
+    }
+    if detected_mc.is_none() {
+        detected_mc = lib_mc;
+    }
+
+    // 5. 若 JSON 仍无版本线索（例如手动改名的原版或精简 JSON），读取客户端 JAR 内 version.json
+    if detected_mc.is_none() {
+        let jar_path = versions_dir.join(id).join(format!("{id}.jar"));
+        if jar_path.is_file() {
+            detected_mc = extract_mc_from_jar(&jar_path);
+        }
+    }
+
+    // 6. NeoForge 版本号兜底反推（21.1.x -> 1.21.1）
+    if detected_mc.is_none() {
+        if let Some(nf) = neoforge_ver.as_deref() {
+            detected_mc = extract_mc_from_neoforge_version(nf);
         }
     }
 
@@ -307,6 +489,11 @@ fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<Str
         }
     }
 
+    let mc_version = detected_mc.unwrap_or_else(|| id.to_string());
+    if mc_version != id {
+        launch_version = Some(id.to_string());
+    }
+
     (mc_version, loader, loader_version, launch_version)
 }
 
@@ -314,14 +501,16 @@ fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option<Str
 pub fn adopt_versions(store: &InstanceStore) -> usize {
     let Ok(entries) = std::fs::read_dir(store.versions_dir()) else { return 0 };
     let mut known = HashSet::new();
+    let mut existing_by_id: HashMap<String, Instance> = HashMap::new();
     for i in store.list() {
         known.insert(i.id.clone());
         if let Some(stripped) = i.id.strip_prefix("mc-") {
             known.insert(stripped.to_string());
         }
-        if let Some(lv) = i.launch_version {
-            known.insert(lv);
+        if let Some(lv) = &i.launch_version {
+            known.insert(lv.clone());
         }
+        existing_by_id.insert(i.id.clone(), i);
     }
 
     let mut candidates: Vec<(String, PathBuf)> = Vec::new();
@@ -337,27 +526,29 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
         let ver_json = ver_dir.join(format!("{name}.json"));
         let pomelo_json = ver_dir.join("pomelo.json");
         if pomelo_json.is_file() {
-            // 若用户在 HMCL 等其他启动器中修改了 <name>.json（例如安装/更换了加载器），同步刷新元数据
+            // 若用户在其他启动器中修改了 <name>.json，或旧版 pomelo.json 曾误将目录名写入 mc_version，自动重新识别并自愈
             if ver_json.is_file() {
                 let json_mtime = std::fs::metadata(&ver_json).and_then(|m| m.modified()).ok();
                 let meta_mtime = std::fs::metadata(&pomelo_json).and_then(|m| m.modified()).ok();
-                if let (Some(jm), Some(mm)) = (json_mtime, meta_mtime) {
-                    if jm > mm {
-                        if let Ok(mut inst) = store.load(&name) {
-                            let (mc_version, loader, loader_version, launch_version) =
-                                inspect_version(&store.versions_dir(), &name);
-                            if inst.mc_version != mc_version
-                                || inst.loader != loader
-                                || inst.loader_version != loader_version
-                                || inst.launch_version != launch_version
-                            {
-                                inst.mc_version = mc_version;
-                                inst.loader = loader;
-                                inst.loader_version = loader_version;
-                                inst.launch_version = launch_version;
-                                inst.installed = is_installed(store, &inst);
-                                let _ = store.save(&inst);
-                            }
+                let mtime_newer = matches!((json_mtime, meta_mtime), (Some(jm), Some(mm)) if jm > mm);
+                let needs_mc_heal = existing_by_id
+                    .get(&name)
+                    .is_some_and(|i| i.mc_version == name && !looks_like_mc_version(&i.mc_version));
+                if mtime_newer || needs_mc_heal {
+                    if let Ok(mut inst) = store.load(&name) {
+                        let (mc_version, loader, loader_version, launch_version) =
+                            inspect_version(&store.versions_dir(), &name);
+                        if inst.mc_version != mc_version
+                            || inst.loader != loader
+                            || inst.loader_version != loader_version
+                            || inst.launch_version != launch_version
+                        {
+                            inst.mc_version = mc_version;
+                            inst.loader = loader;
+                            inst.loader_version = loader_version;
+                            inst.launch_version = launch_version;
+                            inst.installed = is_installed(store, &inst);
+                            let _ = store.save(&inst);
                         }
                     }
                 }
@@ -756,6 +947,149 @@ mod tests {
         add(&root, &empty_mc, "HMCL 空目录").unwrap();
         let store = active_store(&root);
         assert!(same_dir(store.shared_dir(), &empty_mc));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn looks_like_mc_version_distinguishes_pure_versions_from_custom_names() {
+        for ok in ["1.21", "1.21.1", "1.12.2", "1.21.4-rc1", "1.21.4-pre2", "26.1", "26.4-snapshot-1", "24w14a", "b1.7.3"] {
+            assert!(looks_like_mc_version(ok), "{ok} 应识别为纯 MC 版本");
+        }
+        for bad in ["", "1.21-QUTC", "1.21-QUTRS", "1.21.1-Fabric 0.19.3", "XPlus PerioTable Modpack (Fabric)", "fabric-1.21.1"] {
+            assert!(!looks_like_mc_version(bad), "{bad} 不应识别为纯 MC 版本");
+        }
+    }
+
+    #[test]
+    fn adopt_versions_extracts_mc_version_from_merged_json_jar_and_heals_stale_pomelo_json() {
+        use std::io::Write;
+
+        let root = temp("mc-detect");
+        let shared = root.join("mixed-mc");
+        let versions = shared.join("versions");
+
+        // 1) PCL2 合并 JSON（无 inheritsFrom/patches，仅有 clientVersion + libraries）
+        let pcl_id = "XPlus PerioTable Modpack (Fabric)";
+        let pcl_dir = versions.join(pcl_id);
+        std::fs::create_dir_all(&pcl_dir).unwrap();
+        std::fs::write(
+            pcl_dir.join(format!("{pcl_id}.json")),
+            r#"{"id":"XPlus PerioTable Modpack (Fabric)","clientVersion":"1.21.1","libraries":[{"name":"net.fabricmc:fabric-loader:0.17.0"},{"name":"net.fabricmc:intermediary:1.21.1"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(pcl_dir.join(format!("{pcl_id}.jar")), b"dummy").unwrap();
+
+        // 2) 无 clientVersion/inheritsFrom，仅靠 libraries 中 fabric-loader 在前 + intermediary 在后
+        let fab_id = "1.21.1-Fabric 0.19.3";
+        let fab_dir = versions.join(fab_id);
+        std::fs::create_dir_all(&fab_dir).unwrap();
+        std::fs::write(
+            fab_dir.join(format!("{fab_id}.json")),
+            r#"{"id":"1.21.1-Fabric 0.19.3","libraries":[{"name":"net.fabricmc:fabric-loader:0.19.3"},{"name":"net.fabricmc:intermediary:1.21.1"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(fab_dir.join(format!("{fab_id}.jar")), b"dummy").unwrap();
+
+        // 3) 改名原版（JSON 无任何 MC 版本线索，但 JAR 内含 version.json）
+        let qutc_id = "1.21-QUTC";
+        let qutc_dir = versions.join(qutc_id);
+        std::fs::create_dir_all(&qutc_dir).unwrap();
+        std::fs::write(qutc_dir.join(format!("{qutc_id}.json")), r#"{"id":"1.21-QUTC"}"#).unwrap();
+        {
+            let jar_file = std::fs::File::create(qutc_dir.join(format!("{qutc_id}.jar"))).unwrap();
+            let mut zw = zip::ZipWriter::new(jar_file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("version.json", opts).unwrap();
+            zw.write_all(br#"{"id":"1.21","name":"1.21"}"#).unwrap();
+            zw.finish().unwrap();
+        }
+
+        // 4) NeoForge arguments.game --fml.mcVersion
+        let nf_id = "NeoPack";
+        let nf_dir = versions.join(nf_id);
+        std::fs::create_dir_all(&nf_dir).unwrap();
+        std::fs::write(
+            nf_dir.join(format!("{nf_id}.json")),
+            r#"{"id":"NeoPack","arguments":{"game":["--fml.mcVersion","1.21.4"]},"libraries":[{"name":"net.neoforged:neoforge:21.4.80"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(nf_dir.join(format!("{nf_id}.jar")), b"dummy").unwrap();
+
+        // 5) 模拟旧版已误写入 mc_version == id 的 pomelo.json（且 pomelo.json 比 <id>.json 更新）
+        let stale_id = "OldAdoptedPack";
+        let stale_dir = versions.join(stale_id);
+        std::fs::create_dir_all(&stale_dir).unwrap();
+        std::fs::write(
+            stale_dir.join(format!("{stale_id}.json")),
+            r#"{"id":"OldAdoptedPack","libraries":[{"name":"net.fabricmc:fabric-loader:0.16.10"},{"name":"net.fabricmc:intermediary:1.20.4"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(stale_dir.join(format!("{stale_id}.jar")), b"dummy").unwrap();
+
+        let store = InstanceStore::in_place(&shared);
+        let stale_inst = Instance {
+            id: stale_id.into(),
+            name: stale_id.into(),
+            mc_version: stale_id.into(),
+            loader: "fabric".into(),
+            loader_version: Some("0.16.10".into()),
+            created_at: "1970-01-01 00:00".into(),
+            memory_mb: 4096,
+            java_path: None,
+            installed: true,
+            last_played: None,
+            launch_version: Some(stale_id.into()),
+            uses_global: true,
+            isolation: "full".into(),
+            custom_game_dir: None,
+            favorite: false,
+            tag: None,
+            play_time_secs: 0,
+            gc: None,
+            jvm_args: None,
+            window_width: None,
+            window_height: None,
+            fullscreen: false,
+            auto_server: None,
+            auto_memory: None,
+            version_isolated_layout: true,
+            last_account_id: None,
+            modpack: None,
+        };
+        store.save(&stale_inst).unwrap();
+
+        assert_eq!(adopt_versions(&store), 4);
+
+        let pcl = store.load(pcl_id).unwrap();
+        assert_eq!(pcl.mc_version, "1.21.1");
+        assert_eq!(pcl.loader, "fabric");
+        assert_eq!(pcl.loader_version.as_deref(), Some("0.17.0"));
+        assert_eq!(pcl.launch_version.as_deref(), Some(pcl_id));
+        assert!(pcl.installed);
+
+        let fab = store.load(fab_id).unwrap();
+        assert_eq!(fab.mc_version, "1.21.1");
+        assert_eq!(fab.loader, "fabric");
+        assert_eq!(fab.loader_version.as_deref(), Some("0.19.3"));
+        assert_eq!(fab.launch_version.as_deref(), Some(fab_id));
+
+        let qutc = store.load(qutc_id).unwrap();
+        assert_eq!(qutc.mc_version, "1.21");
+        assert_eq!(qutc.loader, "vanilla");
+        assert_eq!(qutc.launch_version.as_deref(), Some(qutc_id));
+        assert!(qutc.installed);
+
+        let nf = store.load(nf_id).unwrap();
+        assert_eq!(nf.mc_version, "1.21.4");
+        assert_eq!(nf.loader, "neoforge");
+        assert_eq!(nf.loader_version.as_deref(), Some("21.4.80"));
+        assert_eq!(nf.launch_version.as_deref(), Some(nf_id));
+
+        let healed = store.load(stale_id).unwrap();
+        assert_eq!(healed.mc_version, "1.20.4", "旧 pomelo.json 应自动自愈为真实 MC 版本");
+        assert_eq!(healed.launch_version.as_deref(), Some(stale_id));
+        assert!(healed.installed);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
