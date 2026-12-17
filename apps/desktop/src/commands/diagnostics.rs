@@ -131,6 +131,7 @@ pub(crate) async fn download_and_apply_update(
     std::fs::create_dir_all(&update_dir).map_err(|e| e.to_string())?;
     let new_exe = update_dir.join("pomelo-launcher-new.exe");
     let _ = std::fs::remove_file(&new_exe);
+    let _ = std::fs::remove_file(update_dir.join("pomelo-launcher-new.exe.part"));
 
     let item = DownloadItem {
         url: download_url,
@@ -142,19 +143,29 @@ pub(crate) async fn download_and_apply_update(
     let tid_cb = tid.clone();
     Downloader::new(false, 4)
         .download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
-            let tot = total.unwrap_or(0) as usize;
-            let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
+            let tot = total.unwrap_or(0);
+            let cur = if tot > 0 { bytes.min(tot) as usize } else { 0 };
             let _ = ah.emit("install-progress", InstallProgress {
                 task_id: tid_cb.clone(),
                 phase: "download".into(),
                 current: cur,
-                total: tot,
+                total: tot as usize,
                 bytes,
                 message: "正在下载启动器更新".into(),
             });
         })
         .await
         .map_err(|e| e.to_string())?;
+
+    let final_bytes = std::fs::metadata(&new_exe).map(|m| m.len()).unwrap_or(0);
+    let _ = app.emit("install-progress", InstallProgress {
+        task_id: tid.clone(),
+        phase: "verify".into(),
+        current: 99,
+        total: 100,
+        bytes: final_bytes,
+        message: "正在校验更新包".into(),
+    });
 
     if let Err(e) = pomelo_core::updater::verify_update_binary(&new_exe, expected_sha256.as_deref()) {
         let _ = std::fs::remove_file(&new_exe);

@@ -384,7 +384,7 @@ impl Downloader {
     }
 
     pub async fn download_controlled(&self, item: &DownloadItem, ctrl: &DownloadControl) -> DlResult<bool> {
-        self.download_into(item, &AtomicU64::new(0), ctrl, None, true, None).await
+        self.download_into(item, &AtomicU64::new(0), ctrl, None, None, true, None).await
     }
 
     pub async fn download_controlled_with_progress<F>(
@@ -396,19 +396,34 @@ impl Downloader {
     where
         F: Fn(u64, Option<u64>) + Send + Sync + 'static,
     {
-        let cb: Arc<dyn Fn(u64) + Send + Sync> = Arc::new({
-            let total = item.size;
-            move |b| on_bytes(b, total)
-        });
-        self.download_into(item, &AtomicU64::new(0), ctrl, Some(&cb), true, None).await
+        let discovered_total = Arc::new(AtomicU64::new(item.size.unwrap_or(0)));
+        let cb: Arc<dyn Fn(u64) + Send + Sync> = {
+            let discovered_total = Arc::clone(&discovered_total);
+            Arc::new(move |b| {
+                let tot = discovered_total.load(Ordering::Relaxed);
+                on_bytes(b, (tot > 0).then_some(tot));
+            })
+        };
+        self.download_into(
+            item,
+            &AtomicU64::new(0),
+            ctrl,
+            Some(&cb),
+            Some(discovered_total.as_ref()),
+            true,
+            None,
+        )
+        .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn download_into(
         &self,
         item: &DownloadItem,
         counted: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
+        discovered_total: Option<&AtomicU64>,
         probe_unknown_size: bool,
         created_dirs: Option<&Arc<Mutex<HashSet<PathBuf>>>>,
     ) -> DlResult<bool> {
@@ -473,7 +488,16 @@ impl Downloader {
             let is_mirror_attempt = mirror != primary && url == mirror;
             let was_paused = std::sync::atomic::AtomicBool::new(false);
             match self
-                .fetch_one(&url, item, counted, ctrl, on_bytes, &was_paused, probe_unknown_size)
+                .fetch_one(
+                    &url,
+                    item,
+                    counted,
+                    ctrl,
+                    on_bytes,
+                    discovered_total,
+                    &was_paused,
+                    probe_unknown_size,
+                )
                 .await
             {
                 Ok(()) => {
@@ -508,6 +532,7 @@ impl Downloader {
         Err(last_err.unwrap_or_else(|| DlError::Verify("无可用下载源".into())))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_one(
         &self,
         url: &str,
@@ -515,6 +540,7 @@ impl Downloader {
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
+        discovered_total: Option<&AtomicU64>,
         saw_pause: &std::sync::atomic::AtomicBool,
         probe_unknown_size: bool,
     ) -> DlResult<()> {
@@ -534,6 +560,11 @@ impl Downloader {
                 || (item.size.is_none() && probe_unknown_size));
         if should_try_chunked {
             if let Ok(total) = self.probe_range_size(url, ctrl).await {
+                if let Some(dt) = discovered_total {
+                    if total > 0 {
+                        dt.store(total, Ordering::Relaxed);
+                    }
+                }
                 if total >= CHUNK_THRESHOLD {
                     match self.fetch_chunked_inplace(url, &part, total, bytes_done, ctrl, on_bytes).await {
                         Ok(()) => return self.finish_part_async(&part, item, None).await,
@@ -584,6 +615,7 @@ impl Downloader {
                     bytes_done,
                     ctrl,
                     on_bytes,
+                    discovered_total,
                     saw_pause,
                 )
                 .await?;
@@ -605,6 +637,7 @@ impl Downloader {
                 bytes_done,
                 ctrl,
                 on_bytes,
+                discovered_total,
                 saw_pause,
             )
             .await?;
@@ -824,6 +857,7 @@ impl Downloader {
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
+        discovered_total: Option<&AtomicU64>,
         saw_pause: &std::sync::atomic::AtomicBool,
     ) -> DlResult<Option<String>> {
         let raw_file = if append {
@@ -850,6 +884,12 @@ impl Downloader {
             None
         };
         let expected_chunk_len = resp.content_length();
+        if let (Some(dt), Some(len)) = (discovered_total, expected_chunk_len) {
+            let full_len = expected_existing.saturating_add(len);
+            if full_len > 0 {
+                dt.store(full_len, Ordering::Relaxed);
+            }
+        }
         let treat_small = is_known_small
             || expected_chunk_len.is_some_and(|len| len < CHUNK_THRESHOLD);
         let chunk_timeout = Duration::from_secs(if treat_small {
@@ -1092,7 +1132,7 @@ impl Downloader {
                         return Err(DlError::Cancelled);
                     }
                     let result = self
-                        .download_into(&item, &bytes, &ctrl, Some(&byte_cb), probe_unknown, Some(&created_dirs))
+                        .download_into(&item, &bytes, &ctrl, Some(&byte_cb), None, probe_unknown, Some(&created_dirs))
                         .await;
                     if !matches!(result, Err(DlError::Cancelled)) {
                         let n = done.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1494,6 +1534,99 @@ mod tests {
         assert!(dl.download(&item).await.unwrap());
         assert_eq!(range_hits.load(Ordering::Relaxed), 5, "4 分片中仅 1 片重试一次，总请求数应为 5");
         assert_eq!(std::fs::read(&target).unwrap(), *payload);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn download_controlled_with_progress_reports_discovered_total_for_unknown_size() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        set_net_config("direct", "", None);
+
+        // 1) 流式小文件（无 item.size）：通过 GET Content-Length 自动发现总大小
+        let small_payload: Arc<Vec<u8>> = Arc::new((0..(512 * 1024)).map(|i| (i & 0xff) as u8).collect());
+        // 2) 分片大文件（无 item.size）：通过 HEAD Content-Length 自动发现总大小
+        let large_payload: Arc<Vec<u8>> =
+            Arc::new((0..(4 * 1024 * 1024 + 256 * 1024)).map(|i| ((i * 7) & 0xff) as u8).collect());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let small_srv = small_payload.clone();
+        let large_srv = large_payload.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let small = small_srv.clone();
+                let large = large_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = match sock.read(&mut buf).await {
+                        Ok(n) if n > 0 => n,
+                        _ => return,
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let is_large = first_line.contains("/large.bin");
+                    let data = if is_large { large } else { small };
+                    if first_line.starts_with("HEAD ") {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        return;
+                    }
+                    if let Some(line) = req.lines().find(|l| l.to_ascii_lowercase().starts_with("range: bytes=")) {
+                        let spec = line.split('=').nth(1).unwrap_or("").trim();
+                        let mut parts = spec.split('-');
+                        let s = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(0);
+                        let e = parts.next().unwrap_or("0").parse::<usize>().unwrap_or(data.len() - 1);
+                        let slice = &data[s..=e];
+                        let resp = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {s}-{e}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len(),
+                            slice.len()
+                        );
+                        let _ = sock.write_all(resp.as_bytes()).await;
+                        let _ = sock.write_all(slice).await;
+                        return;
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        data.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.write_all(&data).await;
+                });
+            }
+        });
+
+        let root = std::env::temp_dir().join(format!("pomelo-dl-prog-total-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dl = Downloader::new(false, 4);
+
+        for (name, expected_len) in [("small.bin", small_payload.len() as u64), ("large.bin", large_payload.len() as u64)] {
+            let item = DownloadItem {
+                url: format!("http://{addr}/{name}"),
+                target: root.join(name),
+                sha1: None,
+                size: None,
+            };
+            let ctrl = DownloadControl::new();
+            let seen: Arc<Mutex<Vec<(u64, Option<u64>)>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen_cb = seen.clone();
+            dl.download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
+                seen_cb.lock().unwrap().push((bytes, total));
+            })
+            .await
+            .unwrap();
+            let events = seen.lock().unwrap();
+            assert!(!events.is_empty(), "{name} 应触发进度回调");
+            assert!(
+                events.iter().all(|(_, tot)| *tot == Some(expected_len)),
+                "{name} 每次进度回调都应包含真实总大小 {expected_len}，实际：{events:?}"
+            );
+            assert_eq!(events.last().map(|(b, _)| *b), Some(expected_len));
+        }
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
