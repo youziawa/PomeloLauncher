@@ -112,3 +112,11 @@ PomeloLauncher/
 欢迎通过 [Issues](https://github.com/youziawa/PomeloLauncher/issues) 反馈问题（请尽量附带运行目录下的 `logs/launcher.log` 与 `logs/latest.log`）。提交 PR 前请确保 `pnpm --dir apps/frontend typecheck`、`pnpm --dir apps/frontend build` 与 `cargo test --workspace` 全部通过；版本号与发版流程详见 [版本号与发布规范](docs/VERSIONING.md)。
 
 本项目由 **youziawa** 与 **Gemini** 共同完成，基于 [MIT License](LICENSE) 开源，严格遵循 Clean-room 独立实现规范。
+
+---
+
+## 赞助支持
+
+本项目完全开源，您可以免费下载并使用全部功能。如果您觉得 **PomeloLauncher** 好用，欢迎通过爱发电进行无偿赞助，支持项目的持续迭代与维护：
+
+[![爱发电赞助支持](https://img.shields.io/badge/%E7%88%B1%E5%8F%91%E7%94%B5-%E6%97%A0%E5%81%BF%E8%B5%9E%E8%B5%A0-946CE6?style=for-the-badge)](https://ifdian.net/a/youziawa)

@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useApp } from '../store/AppStore'
 import { Icon, InstanceIcon, LoaderChip, Toggle, Empty, Select, DropdownMenu, Modal, TagDot, PingChip, MemoryAllocator, invalidateInstanceIcon } from '../components/Primitives'
 import { formatInstanceNameError, validateInstanceName } from '../utils/instanceName'
+import { shouldShowMcVersionBadge } from '../utils/mcVersion'
 import {
   readLog, listInstanceContent, setModEnabled, deleteMod, deleteSave, backupSave,
   addGameServer, removeGameServer, probeGameServer, openInstanceSubdir, deleteInstance,
@@ -354,7 +355,9 @@ function List() {
                           <TagDot tag={i.tag} />
                           <div className="name">{i.name}</div>
                         </div>
-                        <div className="muted small num">{i.mcVersion}</div>
+                        {shouldShowMcVersionBadge(i.name, i.mcVersion) && (
+                          <div className="muted small num">{i.mcVersion}</div>
+                        )}
                       </div>
                       <button type="button" className={`fav-star ${i.favorite ? 'on' : ''}`}
                         title={i.favorite ? t('inst.unfav') : t('inst.fav')}
@@ -439,7 +442,9 @@ function Detail({ id }: { id: string }) {
             {inst.favorite && <span style={{ color: 'var(--warning)' }}>★</span>}
           </div>
           <div className="chips">
-            <span className="chip outline num">{inst.mcVersion}</span>
+            {shouldShowMcVersionBadge(inst.name, inst.mcVersion) && (
+              <span className="chip outline num">{inst.mcVersion}</span>
+            )}
             <LoaderChip loader={inst.loader} version={inst.loaderVersion} />
             <span className={`chip ${eff.usesGlobal ? 'primary' : 'outline'}`}>
               {eff.usesGlobal

@@ -4,6 +4,7 @@ import { useApp } from '../store/AppStore'
 import { Icon, InstanceIcon, Skin3D, LoaderChip, Empty, TagDot, useAccountSkin } from '../components/Primitives'
 import { formatPlayTime, getTips, isolationLabel } from '../types'
 import { openInstanceDir, refreshMsAccount } from '../api/desktop'
+import { shouldShowMcVersionBadge } from '../utils/mcVersion'
 
 export default function Home() {
   const app = useApp()
@@ -105,7 +106,9 @@ export default function Home() {
                   {inst.favorite && <span title={t('home.favTitle')} style={{ color: 'var(--warning)', fontSize: '0.95rem' }}>★</span>}
                 </div>
                 <div className="chips">
-                  <span className="chip outline num">{inst.mcVersion}</span>
+                  {shouldShowMcVersionBadge(inst.name, inst.mcVersion) && (
+                    <span className="chip outline num">{inst.mcVersion}</span>
+                  )}
                   <LoaderChip loader={inst.loader} version={inst.loaderVersion} />
                   {inst.modsCount > 0 && <span className="chip num">{t('home.modsCount', { count: inst.modsCount })}</span>}
                   {inst.installed === false && <span className="chip accent">{t('home.pendingInstall')}</span>}
@@ -263,8 +266,14 @@ export default function Home() {
             <button key={i.id} className="recent-card" onClick={() => app.setCurrentId(i.id)}>
               <InstanceIcon kind={i.icon} version={i.mcVersion} size="sm" instanceId={i.id} hasCustomIcon={i.hasCustomIcon} />
               <span className="recent-txt">
-                <span className="t">{i.name}</span><br />
-                <span className="s num">{i.lastPlayed ? `${i.mcVersion} · ${i.lastPlayed}` : i.mcVersion}</span>
+                <span className="t">{i.name}</span>
+                {(() => {
+                  const showVer = shouldShowMcVersionBadge(i.name, i.mcVersion)
+                  const sub = showVer
+                    ? (i.lastPlayed ? `${i.mcVersion} · ${i.lastPlayed}` : i.mcVersion)
+                    : (i.lastPlayed ?? (i.loader !== 'Vanilla' ? (i.loaderVersion ? `${i.loader} ${i.loaderVersion}` : i.loader) : ''))
+                  return sub ? <><br /><span className="s num">{sub}</span></> : null
+                })()}
               </span>
               <Icon name="chevron-right" size={15} className="recent-arrow" />
             </button>
