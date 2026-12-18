@@ -55,19 +55,6 @@ pub(crate) async fn install_slug(
     core_install::install_slug(store, cfg, inst, slug, loader, ctrl).await
 }
 
-pub(crate) async fn install_chain(
-    app: &tauri::AppHandle,
-    store: &InstanceStore,
-    inst: &Instance,
-    mirror: bool,
-    concurrency: usize,
-    task_id: Option<&str>,
-    ctrl: &DownloadControl,
-) -> Result<(), String> {
-    let sink = tauri_progress_sink(app);
-    core_install::install_chain(&sink, store, inst, mirror, concurrency, task_id, ctrl).await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn install_with_loader(
     app: &tauri::AppHandle,

@@ -8,7 +8,7 @@ use crate::crash::Diagnosis;
 use crate::instance::{launch_id, Instance, InstanceStore};
 use crate::java::scan_java_with_root;
 use crate::launch::{LaunchPaths, SessionKind};
-use crate::meta::{Artifact, Env, ResolvedVersion};
+use crate::meta::{Env, ResolvedVersion};
 use crate::progress::{LaunchProgressEvent, LaunchSink};
 use pomelo_downloader::{extract_natives, DownloadItem, Downloader};
 use serde::Serialize;
