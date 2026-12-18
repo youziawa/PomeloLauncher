@@ -22,6 +22,7 @@ toml = "0.8"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 base64 = "0.22"
 futures = { workspace = true }
+tokio = { workspace = true }
+pomelo-downloader = { path = "../pomelo-downloader" }
 
 [dev-dependencies]
-tokio = { workspace = true }

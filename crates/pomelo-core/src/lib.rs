@@ -11,8 +11,10 @@ pub mod diagnostics;
 pub mod error;
 pub mod instance;
 pub mod minecraft;
+pub mod progress;
 pub mod resources;
 pub mod runtime;
+pub mod services;
 pub mod updater;
 
 // Re-export domain submodules at crate root for ergonomic access

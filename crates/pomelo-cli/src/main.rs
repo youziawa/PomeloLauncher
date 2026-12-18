@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use pomelo_core::auth::OfflineAccount;
 use pomelo_core::instance::{is_installed, Instance, InstanceStore};
 use pomelo_core::launch::{self, LaunchPaths};
-use pomelo_core::meta::{self, AssetIndex, Env};
-use pomelo_downloader::{extract_natives, DownloadItem, Downloader};
+use pomelo_core::meta::{self, Env};
+use pomelo_downloader::extract_natives;
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -156,97 +156,19 @@ async fn install(
         }
     };
     println!("安装目标：{}（{}，MC {}）", inst.name, inst.id, inst.mc_version);
-    let manifest_url = if mirror { meta::BMCLAPI_MANIFEST } else { meta::OFFICIAL_MANIFEST };
-    let chain = meta::load_version_chain(&store.versions_dir(), &pomelo_core::instance::launch_id(&inst), manifest_url).await?;
-    let resolved = meta::resolve_chain(&chain)?;
-    println!("版本链：{} 层；mainClass={}", chain.len(), resolved.main_class);
-
-    let env = Env::current();
-    let mut items: Vec<DownloadItem> = Vec::new();
-
-    // 客户端 jar
-    let jar_id = &resolved.jar_id;
-    let jar_path = store.versions_dir().join(jar_id).join(format!("{}.jar", jar_id));
-    if let Some(art) = resolved.downloads.as_ref().and_then(|d| d.client.as_ref()) {
-        items.push(DownloadItem { url: art.url.clone(), target: jar_path, sha1: art.sha1.clone(), size: art.size });
-    } else {
-        bail!("版本 {} 缺少客户端 jar 信息", inst.mc_version);
-    }
-
-    // 库
-    for lib in meta::classpath_libraries(&resolved, &env) {
-        let Some(art) = meta::artifact_of(lib) else { continue };
-        let rel = art.path.clone().or_else(|| meta::library_path(&lib.name)).context("无法推导库路径")?;
-        items.push(DownloadItem {
-            url: art.url.clone(),
-            target: store.libraries_dir().join(&rel),
-            sha1: art.sha1.clone(),
-            size: art.size,
-        });
-    }
-
-    // 资产索引 + 对象
-    if let Some(index) = &resolved.asset_index {
-        if let Some(url) = &index.url {
-            items.push(DownloadItem {
-                url: url.clone(),
-                target: store.assets_dir().join("indexes").join(format!("{}.json", index.id)),
-                sha1: index.sha1.clone(),
-                size: index.size,
-            });
-            let index_urls: Vec<String> = {
-                let m = pomelo_downloader::mirror_url(url);
-                if mirror && m != *url { vec![m, url.clone()] } else { vec![url.clone()] }
-            };
-            let index_json: AssetIndex = dl_fetch_json_fallback(&index_urls).await?;
-            println!("资产对象：{} 个", index_json.objects.len());
-            for obj in index_json.objects.values() {
-                let prefix = &obj.hash[0..2];
-                items.push(DownloadItem {
-                    url: format!("{}/{}/{}", meta::ASSET_BASE, prefix, obj.hash),
-                    target: store.assets_dir().join("objects").join(prefix).join(&obj.hash),
-                    sha1: Some(obj.hash.clone()),
-                    size: Some(obj.size),
-                });
-            }
-        }
-    }
-
-    println!("待下载 {} 个文件（并发 {}，镜像 {}）…", items.len(), concurrency, if mirror { "开" } else { "关" });
-    let dl = Downloader::new(mirror, concurrency);
-    let summary = dl.download_all(items).await?;
-    println!(
-        "下载完成：新增 {}，跳过 {}，失败 {}，共 {}",
-        summary.downloaded, summary.skipped, summary.failed, summary.total
-    );
-    if summary.failed > 0 {
-        bail!("有 {} 个文件下载失败，可重试（已完成的会自动跳过）", summary.failed);
-    }
-    let mut done = store.load(&inst.id)?;
-    done.installed = is_installed(store, &done);
-    store.save(&done)?;
+    println!("并发 {}，镜像 {}…", concurrency, if mirror { "开" } else { "关" });
+    let sink: std::sync::Arc<dyn pomelo_core::progress::ProgressSink> =
+        std::sync::Arc::new(pomelo_core::progress::FnProgressSink(
+            |ev: pomelo_core::progress::InstallProgressEvent| {
+                println!("[{}] {}", ev.phase, ev.message);
+            },
+        ));
+    let ctrl = pomelo_downloader::DownloadControl::new();
+    pomelo_core::services::install::install_chain(&sink, store, &inst, mirror, concurrency, None, &ctrl)
+        .await
+        .map_err(|e| anyhow::anyhow!(e))?;
     println!("安装完成。启动：pomelo launch {}", inst.id);
     Ok(())
-}
-
-async fn dl_fetch_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T> {
-    let client = reqwest::Client::builder().user_agent("PomeloLauncher/0.1").build()?;
-    let resp = client.get(url).send().await?.error_for_status()?;
-    Ok(resp.json::<T>().await?)
-}
-
-async fn dl_fetch_json_fallback<T: serde::de::DeserializeOwned>(urls: &[String]) -> Result<T> {
-    let mut last: Option<anyhow::Error> = None;
-    for url in urls {
-        match dl_fetch_json::<T>(url).await {
-            Ok(v) => return Ok(v),
-            Err(e) => {
-                eprintln!("来源不可用：{}（{}）", url, e);
-                last = Some(e);
-            }
-        }
-    }
-    Err(last.unwrap_or_else(|| anyhow::anyhow!("没有可用来源")))
 }
 
 async fn launch_instance(store: &InstanceStore, key: &str, name: &str, java: Option<PathBuf>, memory: u32, dry_run: bool) -> Result<()> {
