@@ -17,7 +17,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
-use crate::services::install::{install_chain, install_slug, install_with_loader, materialize_loader};
+use crate::services::install::{install_slug, install_with_loader, materialize_loader};
 
 #[tauri::command]
 pub(crate) async fn change_instance_loader(
