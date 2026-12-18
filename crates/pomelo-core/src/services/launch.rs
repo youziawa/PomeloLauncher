@@ -155,15 +155,7 @@ pub async fn prepare_launch_context(
         validate_preflight(data_root, &java_path, required, effective_mem)?;
     }
 
-    let own_jar = store
-        .versions_dir()
-        .join(&resolved.id)
-        .join(format!("{}.jar", resolved.id));
-    let root_jar = store
-        .versions_dir()
-        .join(&resolved.jar_id)
-        .join(format!("{}.jar", resolved.jar_id));
-    let client_jar = if own_jar.is_file() { own_jar } else { root_jar };
+    let client_jar = super::verify::resolve_client_jar_path(store, &resolved);
     let paths = LaunchPaths {
         game_dir: store.game_dir_for(&inst.id, cfg),
         libraries_dir: store.libraries_dir(),
@@ -242,86 +234,24 @@ fn validate_preflight(
     Ok(())
 }
 
-fn check_jar_ok(p: &Path) -> bool {
-    if !p.is_file() {
-        return false;
-    }
-    if p.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("jar"))
-    {
-        return pomelo_downloader::is_valid_zip_archive(p);
-    }
-    std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)
-}
-
 fn collect_missing_launch_items(
     store: &InstanceStore,
     prepared: &PreparedLaunch,
 ) -> Result<(Vec<DownloadItem>, Vec<String>), String> {
-    let mut repair_items: Vec<DownloadItem> = Vec::new();
-    let mut broken_labels: Vec<String> = Vec::new();
-    let client_ok = prepared.paths.client_jar.is_file()
-        && pomelo_downloader::is_valid_zip_archive(&prepared.paths.client_jar);
-    if !client_ok {
-        if let Some(art) = prepared.resolved.downloads.as_ref().and_then(|d| d.client.as_ref()) {
-            let target = store
-                .versions_dir()
-                .join(&prepared.resolved.jar_id)
-                .join(format!("{}.jar", prepared.resolved.jar_id));
-            let _ = std::fs::remove_file(&target);
-            broken_labels.push(format!("{}.jar", prepared.resolved.jar_id));
-            repair_items.push(DownloadItem {
-                url: art.url.clone(),
-                target,
-                sha1: art.sha1.clone(),
-                size: art.size,
-            });
-        } else {
-            return Err(format!(
-                "客户端核心文件不存在或已损坏，请先安装或修复 {}",
-                prepared.inst.mc_version
-            ));
-        }
+    let audit = super::verify::audit_resolved_version(
+        store,
+        &prepared.resolved,
+        &prepared.env,
+        super::verify::VerifyOptions::pre_launch(),
+        Some(&prepared.inst.mc_version),
+    );
+    if let Some(err) = audit.unrecoverable_error {
+        return Err(err);
     }
-    for lib in crate::meta::classpath_libraries(&prepared.resolved, &prepared.env) {
-        let art = crate::meta::artifact_of(lib);
-        let rel = art
-            .as_ref()
-            .and_then(|a| a.path.clone())
-            .or_else(|| crate::meta::library_path(&lib.name));
-        let Some(rel) = rel else { continue };
-        let target = store.libraries_dir().join(&rel);
-        if !check_jar_ok(&target) {
-            let _ = std::fs::remove_file(&target);
-            if let Some(a) = art.filter(|a| !a.url.trim().is_empty()) {
-                broken_labels.push(rel.clone());
-                repair_items.push(DownloadItem {
-                    url: a.url.clone(),
-                    target,
-                    sha1: a.sha1.clone(),
-                    size: a.size,
-                });
-            } else {
-                return Err(format!("依赖库缺失或损坏（{rel}），请点击实例设置「修复」"));
-            }
-        }
+    for item in &audit.repair_items {
+        let _ = std::fs::remove_file(&item.target);
     }
-    for (_, art, _) in crate::meta::native_artifacts(&prepared.resolved, &prepared.env) {
-        let Some(rel) = art.path.as_ref() else { continue };
-        let target = store.libraries_dir().join(rel);
-        if !check_jar_ok(&target) && !art.url.trim().is_empty() {
-            let _ = std::fs::remove_file(&target);
-            broken_labels.push(rel.clone());
-            repair_items.push(DownloadItem {
-                url: art.url.clone(),
-                target,
-                sha1: art.sha1.clone(),
-                size: art.size,
-            });
-        }
-    }
-    Ok((repair_items, broken_labels))
+    Ok((audit.repair_items, audit.broken_labels))
 }
 
 /// 阶段 4：校验并自动修复缺失/损坏的客户端、依赖库与原生库，随后解压 natives。

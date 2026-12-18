@@ -7,3 +7,4 @@ pub mod install;
 pub mod launch;
 pub mod modpacks;
 pub mod resources;
+pub mod verify;

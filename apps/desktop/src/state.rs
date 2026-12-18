@@ -165,13 +165,7 @@ pub(crate) fn emit_launch_progress(
 }
 
 
-#[derive(Serialize, Clone)]
-pub(crate) struct VerifyReport {
-    pub(crate) ok: bool,
-    pub(crate) missing: usize,
-    pub(crate) total: usize,
-    pub(crate) details: Vec<String>,
-}
+pub(crate) use pomelo_core::services::verify::VerifyReport;
 
 pub(crate) fn store_of(state: &AppState) -> InstanceStore {
     pomelo_core::folders::active_store(&state.store.root)
