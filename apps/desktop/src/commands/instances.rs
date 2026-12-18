@@ -62,7 +62,7 @@ pub(crate) async fn create_instance(
     isolation: Option<String>,
     with_api: Option<bool>,
     task_id: Option<String>,
-) -> Result<Instance, String> {
+) -> IpcResult<Instance> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
@@ -92,7 +92,7 @@ pub(crate) async fn create_instance(
     .await
     {
         let _ = store.delete_version(&inst.id);
-        return Err(e);
+        return Err(IpcError::from(e));
     }
     if with_api.unwrap_or(false) && (loader == "fabric" || loader == "quilt") {
         let slug = if loader == "quilt" { "qsl" } else { "fabric-api" };
@@ -215,11 +215,11 @@ pub(crate) fn update_instance(
 }
 
 #[tauri::command]
-pub(crate) fn rename_instance(state: State<AppState>, id: String, name: String) -> Result<Instance, String> {
+pub(crate) fn rename_instance(state: State<AppState>, id: String, name: String) -> IpcResult<Instance> {
     if is_game_running(&state).is_some() {
-        return Err("游戏正在运行，请关闭游戏后再重命名实例".into());
+        return Err(IpcError::game_running("游戏正在运行，请关闭游戏后再重命名实例"));
     }
-    store_of(&state).rename(&id, &name).map_err(|e| e.to_string())
+    store_of(&state).rename(&id, &name).map_err(|e| IpcError::from(e.to_string()))
 }
 
 #[tauri::command]
@@ -250,7 +250,7 @@ pub(crate) async fn repair_instance(
     state: State<'_, AppState>,
     id: String,
     task_id: Option<String>,
-) -> Result<(), String> {
+) -> IpcResult<()> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
@@ -266,6 +266,7 @@ pub(crate) async fn repair_instance(
         &state.installer_active,
     )
     .await
+    .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -274,7 +275,7 @@ pub(crate) async fn export_launch_script(
     state: State<'_, AppState>,
     id: String,
     account_uuid: String,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let store = store_of(&state);
     let raw_inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -342,7 +343,7 @@ pub(crate) async fn export_launch_script(
         .set_file_name(&default_name)
         .add_filter("启动脚本", &[ext])
         .blocking_save_file();
-    let Some(file) = picked else { return Err("已取消".into()) };
+    let Some(file) = picked else { return Err(IpcError::cancelled_default()) };
     let out_path = file.into_path().map_err(|_| "无效路径".to_string())?;
     let script = pomelo_core::export::format_launch_script(&java_path, &args, &paths.game_dir, cfg!(windows));
     std::fs::write(&out_path, script).map_err(|e| e.to_string())?;
@@ -358,7 +359,7 @@ pub(crate) async fn export_mrpack(
     include_config: Option<bool>,
     include_resourcepacks: Option<bool>,
     include_shaderpacks: Option<bool>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let store = store_of(&state);
     let inst = store.load(&id).map_err(|e| e.to_string())?;
@@ -370,7 +371,7 @@ pub(crate) async fn export_mrpack(
         .set_file_name(&format!("{}.mrpack", inst.id))
         .add_filter("Modrinth 整合包", &["mrpack"])
         .blocking_save_file();
-    let Some(file) = picked else { return Err("已取消".into()) };
+    let Some(file) = picked else { return Err(IpcError::cancelled_default()) };
     let dest = file.into_path().map_err(|_| "无效路径".to_string())?;
 
     let mut dirs = Vec::new();
@@ -389,9 +390,9 @@ pub(crate) async fn export_mrpack(
 }
 
 #[tauri::command]
-pub(crate) async fn delete_instance(state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub(crate) async fn delete_instance(state: State<'_, AppState>, id: String) -> IpcResult<()> {
     if state.game.lock().ok().and_then(|guard| guard.as_ref().map(|child| child.id())).is_some() {
-        return Err("请先结束正在运行的游戏，再删除版本".into());
+        return Err(IpcError::game_running("请先结束正在运行的游戏，再删除版本"));
     }
     let store = store_of(&state);
     tokio::task::spawn_blocking(move || store.delete_version(&id))
@@ -442,7 +443,7 @@ pub(crate) async fn migrate_instance(
 }
 
 #[tauri::command]
-pub(crate) fn pick_instance_icon(app: tauri::AppHandle, state: State<AppState>, id: String) -> Result<String, String> {
+pub(crate) fn pick_instance_icon(app: tauri::AppHandle, state: State<AppState>, id: String) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -450,7 +451,7 @@ pub(crate) fn pick_instance_icon(app: tauri::AppHandle, state: State<AppState>, 
         .set_title("选择实例图标")
         .add_filter("图片", &["png", "jpg", "jpeg", "webp"])
         .blocking_pick_file();
-    let Some(file) = picked else { return Err("已取消".into()) };
+    let Some(file) = picked else { return Err(IpcError::cancelled_default()) };
     let path = file.into_path().map_err(|_| "无效的图片路径".to_string())?;
     let store = store_of(&state);
     store.set_custom_icon(&id, &path).map_err(|e| e.to_string())?;

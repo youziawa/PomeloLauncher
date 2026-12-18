@@ -28,14 +28,17 @@ pub(crate) async fn change_instance_loader(
     loader_version: Option<String>,
     with_api: Option<bool>,
     task_id: Option<String>,
-) -> Result<InstanceView, String> {
+) -> IpcResult<InstanceView> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
     let mut inst = store.load(&id).map_err(|e| e.to_string())?;
     let next_loader = loader.trim().to_ascii_lowercase();
     if !matches!(next_loader.as_str(), "vanilla" | "fabric" | "quilt" | "forge" | "neoforge") {
-        return Err(format!("不支持的加载器：{loader}"));
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            format!("不支持的加载器：{loader}"),
+        ));
     }
     inst.loader = next_loader.clone();
     inst.launch_version = None;
@@ -127,7 +130,7 @@ pub(crate) async fn install_instance(
     id: String,
     mirror: bool,
     task_id: Option<String>,
-) -> Result<(), String> {
+) -> IpcResult<()> {
     let (task_id, ctrl, _guard) = register_task(&state, task_id);
     let cfg = pomelo_core::config::load_config(&state.data_root);
     let store = store_of(&state);
@@ -143,4 +146,5 @@ pub(crate) async fn install_instance(
         &state.installer_active,
     )
     .await
+    .map_err(IpcError::from)
 }

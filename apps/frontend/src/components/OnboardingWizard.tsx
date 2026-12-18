@@ -4,7 +4,7 @@ import { Icon, Logo } from './Primitives'
 import { LocaleSetting } from '../i18n'
 import { ACCENTS, accentLabel } from '../types'
 import {
-  listGameFolders, detectOfficialFolder, addGameFolder, pickGameFolder,
+  listGameFolders, detectOfficialFolder, addGameFolder, pickGameFolder, isCancelledError,
   GameFolderInfo,
 } from '../api/desktop'
 
@@ -60,7 +60,7 @@ export function OnboardingWizard() {
       await app.reloadInstances()
       app.toast(t('wiz.folderAdded'), 'success')
     } catch (e) {
-      if (String(e) !== '已取消') app.toast(String(e), 'danger')
+      if (!isCancelledError(e)) app.toast(String(e), 'danger')
     } finally {
       setBusyFolder(false)
     }

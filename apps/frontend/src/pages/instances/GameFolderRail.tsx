@@ -4,7 +4,7 @@ import { useApp } from '../../store/AppStore'
 import { Icon } from '../../components/Primitives'
 import {
   listGameFolders, pickGameFolder, addGameFolder, removeGameFolder, selectGameFolder,
-  renameGameFolder, openGameFolder, rescanGameFolder, detectOfficialFolder, GameFolderInfo,
+  renameGameFolder, openGameFolder, rescanGameFolder, detectOfficialFolder, isCancelledError, GameFolderInfo,
 } from '../../api/desktop'
 import { t as translate } from '../../i18n'
 
@@ -128,7 +128,7 @@ export function GameFolderRail({ onSwitched }: { onSwitched?: () => void }) {
       <button type="button" className="gf-add" onClick={() => {
         pickGameFolder()
           .then(path => { setDraft(path); setName(folderBase(path)) })
-          .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+          .catch(e => { if (!isCancelledError(e)) app.toast(String(e), 'danger') })
       }}>
         <Icon name="plus" size={14} />{t('folder.addBtn')}
       </button>

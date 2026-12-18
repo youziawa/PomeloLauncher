@@ -76,10 +76,10 @@ pub(crate) async fn detect_official_folder(state: State<'_, AppState>) -> Result
 }
 
 #[tauri::command]
-pub(crate) fn pick_game_folder(app: tauri::AppHandle) -> Result<String, String> {
+pub(crate) fn pick_game_folder(app: tauri::AppHandle) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app.dialog().file().set_title("选择游戏文件夹").blocking_pick_folder();
-    let Some(file) = picked else { return Err("已取消".into()); };
+    let Some(file) = picked else { return Err(IpcError::cancelled_default()); };
     let path = file.into_path().map_err(|_| "这个位置不能当作本地文件夹打开".to_string())?;
     Ok(path.display().to_string())
 }

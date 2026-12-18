@@ -165,6 +165,7 @@ pub(crate) fn emit_launch_progress(
 }
 
 
+pub(crate) use crate::error::{IpcError, IpcErrorCode, IpcResult};
 pub(crate) use pomelo_core::services::verify::VerifyReport;
 
 pub(crate) fn store_of(state: &AppState) -> InstanceStore {
@@ -194,7 +195,6 @@ pub(crate) fn apply_net_from_cfg(cfg: &AppConfig) {
     };
     pomelo_core::set_net_config(&cfg.proxy, &cfg.proxy_url, mirror);
     pomelo_core::set_prefer_mirror(cfg.source != "official");
-    pomelo_downloader::set_net_config(&cfg.proxy, &cfg.proxy_url, mirror);
 }
 
 pub(crate) fn validate_safe_file(name: &str) -> Result<String, String> {

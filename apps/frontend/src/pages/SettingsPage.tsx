@@ -7,7 +7,7 @@ import { ACCENTS, accentLabel, IsolationMode } from '../types'
 import { LocaleSetting } from '../i18n'
 import {
   getSystemInfo, listJava, rescanJava, pickAndAddJava, addJavaPath, removeCustomJava, openDataDir,
-  getCacheStats, clearCache, exportConfig, importConfig, pickGameFolder,
+  getCacheStats, clearCache, exportConfig, importConfig, pickGameFolder, isCancelledError,
   getCrashRulesStatus, updateCrashRules,
   SystemInfo, JavaInfo, CacheStats, CrashRulesStatus,
 } from '../api/desktop'
@@ -134,7 +134,7 @@ export default function Settings() {
         app.toast(t('set.javaAddedToast', { ver: `${res.added.major} (${res.added.full_version})` }), 'success')
       })
       .catch(e => {
-        if (String(e) !== '已取消') app.toast(t('set.javaAddFail', { err: String(e) }), 'danger')
+        if (!isCancelledError(e)) app.toast(t('set.javaAddFail', { err: String(e) }), 'danger')
       })
       .finally(() => setAddingJava(false))
   }
@@ -175,7 +175,7 @@ export default function Settings() {
   const doExportConfig = () => {
     exportConfig()
       .then(path => app.toast(t('set.cfgExported', { path }), 'success'))
-      .catch(e => { if (String(e) !== '已取消') app.toast(t('set.cfgExportFail', { err: String(e) }), 'danger') })
+      .catch(e => { if (!isCancelledError(e)) app.toast(t('set.cfgExportFail', { err: String(e) }), 'danger') })
   }
 
   const doImportConfig = () => {
@@ -184,7 +184,7 @@ export default function Settings() {
         app.replaceSettings(fromAppConfig(cfg))
         app.toast(t('set.cfgImported'), 'success')
       })
-      .catch(e => { if (String(e) !== '已取消') app.toast(t('set.cfgImportFail', { err: String(e) }), 'danger') })
+      .catch(e => { if (!isCancelledError(e)) app.toast(t('set.cfgImportFail', { err: String(e) }), 'danger') })
   }
 
   const commitGlobalJvm = (showToast = false) => {
@@ -212,7 +212,7 @@ export default function Settings() {
         app.setSettings({ customGameDir: path })
         app.toast(t('set.customGameDirSaved'), 'success')
       })
-      .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+      .catch(e => { if (!isCancelledError(e)) app.toast(String(e), 'danger') })
   }
 
   const visible = CATS.filter(c => matchQ(q, `${c.label} ${c.blurb} ${c.index}`))

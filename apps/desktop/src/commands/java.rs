@@ -37,7 +37,7 @@ pub(crate) struct AddJavaResult {
 }
 
 #[tauri::command]
-pub(crate) fn pick_and_add_java(app: tauri::AppHandle, state: State<AppState>) -> Result<AddJavaResult, String> {
+pub(crate) fn pick_and_add_java(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<AddJavaResult> {
     use tauri_plugin_dialog::DialogExt;
     let mut dlg = app.dialog().file().set_title("选择 Java 可执行文件 (javaw.exe / java.exe)");
     #[cfg(windows)]
@@ -45,7 +45,7 @@ pub(crate) fn pick_and_add_java(app: tauri::AppHandle, state: State<AppState>) -
         dlg = dlg.add_filter("Java 可执行文件", &["exe"]);
     }
     let Some(file) = dlg.blocking_pick_file() else {
-        return Err("已取消".into());
+        return Err(IpcError::cancelled_default());
     };
     let path = file.into_path().map_err(|_| "无效的 Java 路径".to_string())?;
     let (added, runtimes) =
@@ -125,7 +125,7 @@ pub(crate) async fn install_zulu_java(
     download_url: String,
     file_name: String,
     task_id: Option<String>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     if !download_url.starts_with("https://") {
         return Err("Zulu 下载地址必须为 HTTPS".into());
     }
@@ -207,18 +207,18 @@ pub(crate) async fn install_zulu_java(
         Err(DlError::Cancelled) => {
             let _ = std::fs::remove_file(&zip_path);
             let _ = std::fs::remove_file(pomelo_downloader::part_path(&zip_path));
-            return Err(DlError::Cancelled.to_string());
+            return Err(IpcError::from(DlError::Cancelled));
         }
         Err(e) => {
             let _ = std::fs::remove_file(&zip_path);
-            return Err(format!("下载 Zulu 压缩包失败：{e}"));
+            return Err(IpcError::from(format!("下载 Zulu 压缩包失败：{e}")));
         }
     }
-    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
+    ctrl.wait_if_paused().await?;
     if ctrl.is_cancelled() {
         let _ = std::fs::remove_file(&zip_path);
         let _ = std::fs::remove_file(pomelo_downloader::part_path(&zip_path));
-        return Err(DlError::Cancelled.to_string());
+        return Err(IpcError::from(DlError::Cancelled));
     }
 
     if let Some(expected) = sha256.as_deref() {

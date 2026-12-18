@@ -7,6 +7,7 @@ import {
   removeAccount as removeDesktopAccount,
   updateInstance as updateDesktopInstance,
   exportLaunchScript,
+  isCancelledError,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
 import { mapDesktopAccount } from './mappers'
@@ -101,7 +102,7 @@ export function AccountsProvider({ children }: { children: React.ReactNode }) {
       const out = await exportLaunchScript(id, acc)
       toast(translate('toast.scriptExported', { path: out }), 'success')
     } catch (e) {
-      if (String(e) !== '已取消') toast(String(e), 'danger')
+      if (!isCancelledError(e)) toast(String(e), 'danger')
     }
   }, [accounts, currentAccId, toast])
 

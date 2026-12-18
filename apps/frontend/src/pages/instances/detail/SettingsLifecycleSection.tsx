@@ -5,7 +5,7 @@ import { Icon, Select, Modal, invalidateInstanceIcon } from '../../../components
 import { formatInstanceNameError, validateInstanceName } from '../../../utils/instanceName'
 import {
   listGameFolders, listLoaderVersions, migrateInstance, pickInstanceIcon,
-  clearInstanceIcon, createDesktopShortcut, GameFolderInfo, LoaderBuild, VerifyReport,
+  clearInstanceIcon, createDesktopShortcut, isCancelledError, GameFolderInfo, LoaderBuild, VerifyReport,
 } from '../../../api/desktop'
 import { Instance, LoaderType } from '../../../types'
 import { DeleteVersionButton } from '../shared'
@@ -116,7 +116,7 @@ export function SettingsLifecycleSection({ inst }: { inst: Instance }) {
         await app.reloadInstances()
         app.toast(t('iset.iconUpdated'), 'success')
       })
-      .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+      .catch(e => { if (!isCancelledError(e)) app.toast(String(e), 'danger') })
   }
   const resetIcon = () => {
     clearInstanceIcon(id)

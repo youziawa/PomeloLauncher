@@ -8,6 +8,7 @@ import {
   cloneInstance as cloneDesktopInstance,
   verifyInstance as verifyDesktopInstance,
   exportMrpack,
+  isCancelledError,
   VerifyReport,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
@@ -146,7 +147,7 @@ export function InstancesProvider({ children }: { children: React.ReactNode }) {
       const out = await exportMrpack(id, opts)
       toast(translate('toast.packExported', { path: out }), 'success')
     } catch (e) {
-      if (String(e) !== '已取消') toast(String(e), 'danger')
+      if (!isCancelledError(e)) toast(String(e), 'danger')
     }
   }, [toast])
 

@@ -3,7 +3,7 @@ import React, { useState } from 'react'
 import { useApp } from '../../../store/AppStore'
 import { Icon, Toggle, Empty, Modal } from '../../../components/Primitives'
 import {
-  setModEnabled, deleteMod, pickAndInstallMods, checkModUpdates, updateInstanceMod,
+  setModEnabled, deleteMod, pickAndInstallMods, checkModUpdates, updateInstanceMod, isCancelledError,
   DesktopModFile, ModUpdateInfo,
 } from '../../../api/desktop'
 import { Instance } from '../../../types'
@@ -43,7 +43,7 @@ export function ModsTab({ id, inst, onGoSettings }: { id: string; inst: Instance
   const importLocal = () => {
     pickAndInstallMods(id)
       .then(n => { if (n > 0) { app.toast(t('mods.importedToast', { count: n }), 'success'); reload() } })
-      .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+      .catch(e => { if (!isCancelledError(e)) app.toast(String(e), 'danger') })
   }
   const checkUpdates = () => {
     setChecking(true)

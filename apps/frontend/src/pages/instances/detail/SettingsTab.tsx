@@ -4,7 +4,7 @@ import { useApp } from '../../../store/AppStore'
 import { Icon, Toggle, Select, MemoryAllocator } from '../../../components/Primitives'
 import { formatInstanceNameError, validateInstanceName } from '../../../utils/instanceName'
 import {
-  pickGameFolder, listJava, pickAndAddJava, checkModpackUpdate,
+  pickGameFolder, listJava, pickAndAddJava, checkModpackUpdate, isCancelledError,
   ModpackUpdateInfo, JavaInfo,
 } from '../../../api/desktop'
 import { TagColor, IsolationMode, TAG_COLORS, tagColorLabel, isolationLabel } from '../../../types'
@@ -89,7 +89,7 @@ export function SettingsTab({ id }: { id: string }) {
         app.toast(t('set.javaAddedToast', { ver: `${res.added.major} (${res.added.full_version})` }), 'success')
       })
       .catch(e => {
-        if (String(e) !== '已取消') app.toast(t('set.javaAddFail', { err: String(e) }), 'danger')
+        if (!isCancelledError(e)) app.toast(t('set.javaAddFail', { err: String(e) }), 'danger')
       })
       .finally(() => setAddingJava(false))
   }
@@ -256,7 +256,7 @@ export function SettingsTab({ id }: { id: string }) {
                     onClick={() => {
                       pickGameFolder()
                         .then(p => { setCustomDir(p); app.updateInstance(id, { customGameDir: p }); app.toast(t('set.customGameDirSaved'), 'success') })
-                        .catch(e => { if (String(e) !== '已取消') app.toast(String(e), 'danger') })
+                        .catch(e => { if (!isCancelledError(e)) app.toast(String(e), 'danger') })
                     }}
                   >
                     <Icon name="folder" size={13} />{t('set.customGameDirPick')}

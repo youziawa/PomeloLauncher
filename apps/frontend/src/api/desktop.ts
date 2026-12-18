@@ -1,4 +1,14 @@
 /* PomeloLauncher 桌面端 Tauri 2 IPC 桥接 */
+import { normalizeIpcError } from './ipcError'
+export {
+  IpcError,
+  formatIpcError,
+  isCancelledError,
+  isGameRunningError,
+  isIpcError,
+  normalizeIpcError,
+} from './ipcError'
+export type { IpcErrorCode, IpcErrorPayload } from './ipcError'
 
 export interface SystemInfo {
   app_version: string
@@ -163,7 +173,11 @@ export interface VerifyReport {
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core')
-  return invoke<T>(cmd, args)
+  try {
+    return await invoke<T>(cmd, args)
+  } catch (err) {
+    throw normalizeIpcError(err)
+  }
 }
 
 export const getSystemInfo = () => invoke<SystemInfo>('system_info')

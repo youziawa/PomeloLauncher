@@ -58,7 +58,7 @@ pub(crate) async fn import_mrpack(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     task_id: Option<String>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -67,7 +67,7 @@ pub(crate) async fn import_mrpack(
         .add_filter("整合包", &["mrpack", "zip"])
         .blocking_pick_file();
     let Some(file) = picked else {
-        return Err("已取消".into());
+        return Err(IpcError::cancelled_default());
     };
     let path = file
         .into_path()
@@ -91,6 +91,7 @@ pub(crate) async fn import_mrpack(
     )
     .await
     .map(|(_, s, _)| s)
+    .map_err(IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -107,7 +108,7 @@ pub(crate) async fn install_online_modpack(
     icon_url: Option<String>,
     api_key: String,
     task_id: Option<String>,
-) -> Result<InstalledPackResult, String> {
+) -> IpcResult<InstalledPackResult> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
     let store = store_of(&state);
@@ -133,6 +134,7 @@ pub(crate) async fn install_online_modpack(
         Some(&state.installing_instances),
     )
     .await
+    .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -154,9 +156,9 @@ pub(crate) async fn update_modpack(
     target_version_id: Option<String>,
     target_curse_file_id: Option<i64>,
     task_id: Option<String>,
-) -> Result<ModpackUpdateResult, String> {
+) -> IpcResult<ModpackUpdateResult> {
     if is_game_running(&state).is_some() {
-        return Err("游戏正在运行，请先关闭游戏再更新整合包".into());
+        return Err(IpcError::game_running("游戏正在运行，请先关闭游戏再更新整合包"));
     }
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
@@ -175,4 +177,5 @@ pub(crate) async fn update_modpack(
         &state.installer_active,
     )
     .await
+    .map_err(IpcError::from)
 }

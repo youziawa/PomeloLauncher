@@ -15,7 +15,10 @@ pub use control::DownloadControl;
 pub use error::{DlError, DlResult};
 pub use mirror::{mirror_url, mirror_url_with_base};
 pub use natives::extract_natives;
-pub use net::{configure_client, mirror_base, set_direct, set_net_config};
+pub use net::{
+    configure_client, mirror_base, net_config, set_direct, set_net_config, set_prefer_mirror,
+    shared_api_client, shared_download_client, NetConfig,
+};
 pub use stream::{is_valid_zip_archive, part_path, sha1_file, sha1_hex};
 
 use futures::stream::{self as fstream, StreamExt};

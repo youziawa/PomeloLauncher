@@ -105,7 +105,7 @@ pub(crate) async fn launch_instance(
     preflight: Option<bool>,
     server_override: Option<String>,
     visibility: Option<String>,
-) -> Result<u32, String> {
+) -> IpcResult<u32> {
     state.launch_cancel.store(false, Ordering::SeqCst);
     let store = store_of(&state);
     let cfg = pomelo_core::config::load_config(&state.data_root);
@@ -137,7 +137,7 @@ pub(crate) async fn launch_instance(
 
     let stored = resolve_and_refresh_account(&app, &state.data_root, &id, &account_uuid).await?;
     if state.launch_cancel.load(Ordering::SeqCst) {
-        return Err("已取消启动".into());
+        return Err(IpcError::cancelled("已取消启动"));
     }
 
     let session = match stored.as_ref().map(|a| a.kind.as_str()) {
@@ -165,7 +165,7 @@ pub(crate) async fn launch_instance(
     )
     .await?;
     if state.launch_cancel.load(Ordering::SeqCst) {
-        return Err("已取消启动".into());
+        return Err(IpcError::cancelled("已取消启动"));
     }
 
     emit_launch_progress(&app, &id, 6, 95, "spawn", "正在拉起 JVM 进程，等待游戏窗口初始化…");

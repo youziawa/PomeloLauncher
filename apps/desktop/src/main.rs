@@ -7,6 +7,7 @@
 
 mod commands;
 mod credentials;
+mod error;
 mod services;
 mod state;
 

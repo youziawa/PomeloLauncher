@@ -19,7 +19,7 @@ pub(crate) async fn install_mod(
     version_id: Option<String>,
     task_id: Option<String>,
     skip_if_installed: Option<bool>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
     let store = store_of(&state);
@@ -37,6 +37,7 @@ pub(crate) async fn install_mod(
         &ctrl,
     )
     .await
+    .map_err(IpcError::from)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -50,7 +51,7 @@ pub(crate) async fn install_curse_dep(
     title: Option<String>,
     api_key: String,
     task_id: Option<String>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
     let store = store_of(&state);
@@ -68,6 +69,7 @@ pub(crate) async fn install_curse_dep(
         &ctrl,
     )
     .await
+    .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -143,7 +145,7 @@ pub(crate) async fn install_curse_file(
     category: String,
     api_key: String,
     task_id: Option<String>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
     let store = store_of(&state);
@@ -161,6 +163,7 @@ pub(crate) async fn install_curse_file(
         &ctrl,
     )
     .await
+    .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -185,7 +188,7 @@ pub(crate) async fn update_instance_mod(
     curse_mod_id: Option<i64>,
     curse_file_id: Option<i64>,
     task_id: Option<String>,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
     let store = store_of(&state);
@@ -204,6 +207,7 @@ pub(crate) async fn update_instance_mod(
         &ctrl,
     )
     .await
+    .map_err(IpcError::from)
 }
 
 #[tauri::command]
@@ -224,7 +228,7 @@ pub(crate) fn pick_and_install_mods(
     app: tauri::AppHandle,
     state: State<AppState>,
     id: String,
-) -> Result<usize, String> {
+) -> IpcResult<usize> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -233,11 +237,11 @@ pub(crate) fn pick_and_install_mods(
         .add_filter("Minecraft 模组", &["jar"])
         .blocking_pick_files();
     let Some(files) = picked else {
-        return Err("已取消".into());
+        return Err(IpcError::cancelled_default());
     };
     let paths: Vec<PathBuf> = files.into_iter().filter_map(|f| f.into_path().ok()).collect();
     let game_dir = store_of(&state).game_dir_for(&id, &cfg_of(&state));
-    pomelo_core::content::install_local_mods(&game_dir, &paths).map_err(|e| e.to_string())
+    pomelo_core::content::install_local_mods(&game_dir, &paths).map_err(|e| IpcError::from(e.to_string()))
 }
 
 #[tauri::command]

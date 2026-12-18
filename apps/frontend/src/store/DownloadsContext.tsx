@@ -16,6 +16,7 @@ import {
   installZuluJava as installDesktopZuluJava, ZuluPackageInfo,
   downloadAndApplyUpdate, AppUpdateInfo,
   updateModpack as updateDesktopModpack, ModpackUpdateInfo,
+  isCancelledError,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
 import { mapDesktopInstance } from './mappers'
@@ -95,7 +96,7 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
   }, [])
 
   const isCancelErr = useCallback((e: unknown, taskId: string) =>
-    taskStatusRef.current[taskId] === 'cancelled' || String(e).includes('已取消'), [])
+    taskStatusRef.current[taskId] === 'cancelled' || isCancelledError(e), [])
 
   const clearDone = useCallback(() => {
     setDownloads(ds => ds.filter(d => d.status !== 'done' && d.status !== 'cancelled'))
@@ -347,7 +348,7 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
         setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, progress: 100, speedMBs: 0, status: 'done', name: res } : t))
         toast(translate('toast.importedPack', { res }), 'success')
       } catch (e) {
-        if (String(e) === '已取消' || isCancelErr(e, taskId)) {
+        if (isCancelErr(e, taskId)) {
           setDownloads(ts => ts.filter(t => t.id !== taskId || taskStatusRef.current[taskId] === 'cancelled'))
           if (taskStatusRef.current[taskId] === 'cancelled') {
             setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))

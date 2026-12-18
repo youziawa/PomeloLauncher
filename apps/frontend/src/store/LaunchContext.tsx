@@ -11,6 +11,7 @@ import {
   exportHelpPack,
   setModEnabled,
   preflightCheckInstance,
+  isCancelledError,
   onLaunchProgress, onGameExit, onGameLog, onQuickLaunch,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
@@ -249,7 +250,7 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
         })
         .catch(e => {
           const msg = String(e)
-          if (msg.includes('已取消')) {
+          if (isCancelledError(e)) {
             setLaunchProgress(null)
             toast(translate('launch.cancelledToast'), 'info')
             return
@@ -397,7 +398,7 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
     exportHelpPack(id)
       .then(path => toast(translate('toast.helpExported', { path }), 'success'))
       .catch(e => {
-        if (String(e) !== '已取消') toast(String(e), 'danger')
+        if (!isCancelledError(e)) toast(String(e), 'danger')
       })
   }, [toast, currentId, crashReport])
 

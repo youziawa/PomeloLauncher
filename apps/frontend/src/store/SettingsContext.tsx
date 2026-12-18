@@ -7,7 +7,7 @@ import {
   pickWallpaperFolder as pickDesktopWallpaperFolder,
   readWallpaper as readDesktopWallpaper,
   clearWallpaper as clearDesktopWallpaper,
-  checkAppUpdate, getCrashRulesStatus, updateCrashRules,
+  checkAppUpdate, getCrashRulesStatus, updateCrashRules, isCancelledError,
   SystemMemoryStats, AppUpdateInfo,
 } from '../api/desktop'
 import { I18nKey, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from '../i18n'
@@ -170,7 +170,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       setSettings({ wallpaperMode: 'custom', wallpaper: true })
       toast(translate('set.wpSavedToast'), 'success')
     } catch (e) {
-      if (String(e) !== '已取消') toast(String(e), 'danger')
+      if (!isCancelledError(e)) toast(String(e), 'danger')
     }
   }, [setSettings, toast])
 
@@ -182,7 +182,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
       setWallpaperUrl(url)
       toast(translate('set.wpSavedToast'), 'success')
     } catch (e) {
-      if (String(e) !== '已取消') toast(String(e), 'danger')
+      if (!isCancelledError(e)) toast(String(e), 'danger')
     }
   }, [setSettings, toast])
 

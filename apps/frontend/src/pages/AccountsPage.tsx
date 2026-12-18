@@ -5,7 +5,7 @@ import { Icon, Modal, PlayerHead, Skin3D, invalidateAccountSkin, useAccountSkin 
 import {
   listYggdrasilServers, msBrowserLogin, saveAccount, yggdrasilLogin, YggServer,
   getMsProfileAssets, uploadMsSkin, resetMsSkin, setMsCape, MsProfileAssets,
-  diagnoseMsaNetwork, MsaNetworkDiagnosis, openExternalUrl,
+  diagnoseMsaNetwork, MsaNetworkDiagnosis, openExternalUrl, isCancelledError,
 } from '../api/desktop'
 import { Account, uid } from '../types'
 import { ClassicFace, type ClassicSkin } from '../components/SkinAssets'
@@ -127,7 +127,7 @@ function SkinCapeModal({ account, onClose }: { account: Account; onClose: () => 
       syncSkin(next)
       app.toast(t('acc.skinUpdated'), 'success')
     } catch (e) {
-      if (!String(e).includes('已取消')) setErr(String(e))
+      if (!isCancelledError(e)) setErr(String(e))
     } finally {
       setBusyAction(null)
     }

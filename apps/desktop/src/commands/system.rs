@@ -46,7 +46,7 @@ pub(crate) fn save_config(state: State<AppState>, config: AppConfig) -> Result<A
 }
 
 #[tauri::command]
-pub(crate) fn export_config(app: tauri::AppHandle, state: State<AppState>) -> Result<String, String> {
+pub(crate) fn export_config(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -55,14 +55,14 @@ pub(crate) fn export_config(app: tauri::AppHandle, state: State<AppState>) -> Re
         .set_file_name("pomelo-config.json")
         .add_filter("JSON", &["json"])
         .blocking_save_file();
-    let Some(file) = picked else { return Err("已取消".into()) };
+    let Some(file) = picked else { return Err(IpcError::cancelled_default()) };
     let path = file.into_path().map_err(|_| "无效的保存路径".to_string())?;
     pomelo_core::config::export_config_to(&state.data_root, &path).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
 }
 
 #[tauri::command]
-pub(crate) fn import_config(app: tauri::AppHandle, state: State<AppState>) -> Result<AppConfig, String> {
+pub(crate) fn import_config(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<AppConfig> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -70,7 +70,7 @@ pub(crate) fn import_config(app: tauri::AppHandle, state: State<AppState>) -> Re
         .set_title("导入启动器配置")
         .add_filter("JSON", &["json"])
         .blocking_pick_file();
-    let Some(file) = picked else { return Err("已取消".into()) };
+    let Some(file) = picked else { return Err(IpcError::cancelled_default()) };
     let path = file.into_path().map_err(|_| "无效的文件路径".to_string())?;
     let cfg = pomelo_core::config::import_config_from(&state.data_root, &path).map_err(|e| e.to_string())?;
     apply_net_from_cfg(&cfg);
@@ -97,7 +97,7 @@ pub(crate) fn clear_cache(state: State<AppState>) -> Result<u64, String> {
 /* ---------------- 壁纸 ---------------- */
 
 #[tauri::command]
-pub(crate) fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> Result<String, String> {
+pub(crate) fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -106,14 +106,14 @@ pub(crate) fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> R
         .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
         .blocking_pick_file();
     let Some(file) = picked else {
-        return Err("已取消".into());
+        return Err(IpcError::cancelled_default());
     };
     let path = file.into_path().map_err(|_| "无效的图片路径".to_string())?;
-    pomelo_core::config::set_custom_wallpaper(&state.data_root, &path).map_err(|e| e.to_string())
+    pomelo_core::config::set_custom_wallpaper(&state.data_root, &path).map_err(|e| IpcError::from(e.to_string()))
 }
 
 #[tauri::command]
-pub(crate) fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState>) -> Result<String, String> {
+pub(crate) fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
@@ -121,7 +121,7 @@ pub(crate) fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState
         .set_title("选择随机壁纸文件夹")
         .blocking_pick_folder();
     let Some(folder) = picked else {
-        return Err("已取消".into());
+        return Err(IpcError::cancelled_default());
     };
     let path = folder.into_path().map_err(|_| "无效的文件夹路径".to_string())?;
     let mut cfg = pomelo_core::config::load_config(&state.data_root);
@@ -130,7 +130,7 @@ pub(crate) fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState
     cfg.wallpaper = true;
     pomelo_core::config::save_config(&state.data_root, &cfg).map_err(|e| e.to_string())?;
     pomelo_core::config::read_wallpaper_data_url(&state.data_root)
-        .ok_or_else(|| "所选文件夹中没有支持的图片（PNG / JPG / WEBP / GIF）".into())
+        .ok_or_else(|| IpcError::from("所选文件夹中没有支持的图片（PNG / JPG / WEBP / GIF）"))
 }
 
 #[tauri::command]
@@ -198,13 +198,11 @@ pub(crate) fn open_external_url(app: tauri::AppHandle, url: String) -> Result<()
 
 #[tauri::command]
 pub(crate) fn set_net_direct(direct: bool) {
-    pomelo_downloader::set_direct(direct);
     pomelo_core::set_direct(direct);
 }
 
 #[tauri::command]
 pub(crate) fn set_net_config(proxy_mode: String, proxy_url: String, custom_mirror: Option<String>) {
-    pomelo_downloader::set_net_config(&proxy_mode, &proxy_url, custom_mirror.as_deref());
     pomelo_core::set_net_config(&proxy_mode, &proxy_url, custom_mirror.as_deref());
 }
 

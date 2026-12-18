@@ -81,7 +81,7 @@ pub(crate) async fn refresh_ms_account(state: State<'_, AppState>, uuid: String)
 }
 
 #[tauri::command]
-pub(crate) async fn ms_browser_login(app: tauri::AppHandle) -> Result<pomelo_core::auth::BrowserSession, String> {
+pub(crate) async fn ms_browser_login(app: tauri::AppHandle) -> IpcResult<pomelo_core::auth::BrowserSession> {
     if let Some(old) = app.get_webview_window("ms-login") {
         let _ = old.close();
     }
@@ -127,10 +127,10 @@ pub(crate) async fn ms_browser_login(app: tauri::AppHandle) -> Result<pomelo_cor
     .map_err(|e| e.to_string())?
     .map_err(|_| "登录超时，请重试".to_string())?;
     if redirected.is_empty() {
-        return Err("已取消登录".into());
+        return Err(IpcError::cancelled("已取消登录"));
     }
     let code = pomelo_core::auth::msa_code_from_redirect(&redirected).map_err(|e| e.to_string())?;
-    pomelo_core::auth::finish_msa_code(&code).await.map_err(|e| e.to_string())
+    pomelo_core::auth::finish_msa_code(&code).await.map_err(|e| IpcError::from(e.to_string()))
 }
 
 
@@ -348,7 +348,7 @@ pub(crate) async fn upload_ms_skin(
     state: State<'_, AppState>,
     uuid: String,
     variant: String,
-) -> Result<MsProfileAssetsDto, String> {
+) -> IpcResult<MsProfileAssetsDto> {
     use tauri_plugin_dialog::DialogExt;
     let app_clone = app.clone();
     let picked = tokio::task::spawn_blocking(move || {
@@ -362,7 +362,7 @@ pub(crate) async fn upload_ms_skin(
     .await
     .map_err(|e| e.to_string())?;
     let Some(file) = picked else {
-        return Err("已取消".into());
+        return Err(IpcError::cancelled_default());
     };
     let path = file.into_path().map_err(|_| "无法读取所选皮肤文件".to_string())?;
     let bytes = std::fs::read(&path).map_err(|e| format!("读取皮肤文件失败：{e}"))?;
@@ -378,10 +378,10 @@ pub(crate) async fn upload_ms_skin(
                     .await
                     .map_err(|e2| e2.to_string())?
             } else {
-                return Err(e.to_string());
+                return Err(e.to_string().into());
             }
         }
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(e.to_string().into()),
     };
     Ok(build_ms_profile_assets_dto(&state.data_root, profile).await)
 }
