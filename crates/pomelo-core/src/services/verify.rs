@@ -336,7 +336,7 @@ mod tests {
                 natives: Default::default(),
                 extract: None,
             }],
-            arguments: None,
+            arguments: Default::default(),
             minecraft_arguments: None,
             logging: None,
             kind: None,
