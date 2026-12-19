@@ -6,6 +6,7 @@ export {
   isCancelledError,
   isGameRunningError,
   isIpcError,
+  isMsaRequiredError,
   normalizeIpcError,
 } from './ipcError'
 export type { IpcErrorCode, IpcErrorPayload } from './ipcError'

@@ -203,6 +203,16 @@ pub(crate) fn validate_safe_file(name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("远端返回了不安全的文件名：{name}"))
 }
 
+/// EULA 门禁守卫：要求当前账号列表中至少保留 1 个已验证的微软正版账号。
+pub(crate) fn require_msa_verified(data_root: &std::path::Path) -> IpcResult<()> {
+    let accounts = pomelo_core::auth::load_accounts(data_root).map_err(|e| IpcError::from(e.to_string()))?;
+    if pomelo_core::auth::has_verified_msa_account(&accounts) {
+        Ok(())
+    } else {
+        Err(IpcError::msa_required())
+    }
+}
+
 
 /* ---------------- 实例与游戏文件夹 ---------------- */
 

@@ -55,6 +55,52 @@ fn validates_skin_png_and_builds_multipart_and_classifies_errors() {
     assert_eq!(classify_auth_error("error sending request: connection timed out"), "network");
 }
 
+#[test]
+fn has_verified_msa_account_requires_microsoft_kind_with_uuid() {
+    let offline = StoredAccount {
+        name: "Steve".into(),
+        uuid: offline_uuid("Steve"),
+        kind: "offline".into(),
+        access_token: "0".repeat(32),
+        refresh_token: None,
+        skin: Some("steve".into()),
+        yggdrasil: None,
+    };
+    let ygg = StoredAccount {
+        name: "Alex".into(),
+        uuid: "1234567890abcdef".into(),
+        kind: "authlib".into(),
+        access_token: "tok".into(),
+        refresh_token: None,
+        skin: None,
+        yggdrasil: Some("https://skin.example.com/api/yggdrasil".into()),
+    };
+    assert!(!has_verified_msa_account(&[]));
+    assert!(!has_verified_msa_account(&[offline.clone(), ygg.clone()]));
+
+    let msa_empty_uuid = StoredAccount {
+        name: "Bad".into(),
+        uuid: "   ".into(),
+        kind: "microsoft".into(),
+        access_token: "tok".into(),
+        refresh_token: None,
+        skin: None,
+        yggdrasil: None,
+    };
+    assert!(!has_verified_msa_account(&[msa_empty_uuid]));
+
+    let msa = StoredAccount {
+        name: "ValidPlayer".into(),
+        uuid: "00000000-0000-0000-0000-000000000001".into(),
+        kind: "microsoft".into(),
+        access_token: "tok".into(),
+        refresh_token: None,
+        skin: None,
+        yggdrasil: None,
+    };
+    assert!(has_verified_msa_account(&[offline, msa]));
+}
+
 #[tokio::test]
 async fn png_texture_cache_hits_disk_without_network() {
     let dir = std::env::temp_dir().join(format!("pomelo-tex-cache-{}", std::process::id()));

@@ -277,6 +277,7 @@ pub(crate) async fn export_launch_script(
     account_uuid: String,
 ) -> IpcResult<String> {
     use tauri_plugin_dialog::DialogExt;
+    require_msa_verified(&state.data_root)?;
     let store = store_of(&state);
     let raw_inst = store.load(&id).map_err(|e| e.to_string())?;
     let cfg = pomelo_core::config::load_config(&state.data_root);

@@ -997,12 +997,12 @@ export const zhHans = {
   'wiz.title': '欢迎使用 PomeloLauncher',
   'wiz.subtitle': '3 步完成基础配置，随时可跳过并在设置中修改',
   'wiz.stepProgress': '向导步骤进度',
-  'wiz.accDesc': '登录游戏账户以便启动与联机，也可以先跳过稍后在「账户」页添加。',
+  'wiz.accDesc': '依据 Minecraft EULA，首次使用需先验证并登录一个微软正版账号，随后即可解锁离线模式、第三方皮肤站与启动游戏；若需先配置代理，也可先跳过。',
   'wiz.accReady': '已就绪 · {count} 个账户',
   'wiz.accAddMore': '再添加一个',
-  'wiz.accEmptyTitle': '还没有登录账户',
-  'wiz.accEmptyHint': '支持 Microsoft 正版、第三方皮肤站外置登录与离线模式。',
-  'wiz.accLoginBtn': '立即添加账户',
+  'wiz.accEmptyTitle': '请先验证微软正版账号',
+  'wiz.accEmptyHint': '验证微软正版账号后即可解锁离线模式、第三方皮肤站外置登录与游戏启动。',
+  'wiz.accLoginBtn': '登录微软正版账号',
   'wiz.dirLabel': '默认游戏目录',
   'wiz.linkOfficial': '挂接官方 .minecraft',
   'wiz.pickFolder': '添加其他目录',
@@ -1015,6 +1015,20 @@ export const zhHans = {
   'wiz.prev': '上一步',
   'wiz.next': '下一步',
   'wiz.finish': '开始使用',
+
+  // EULA 正版账号验证门禁
+  'eula.msaRequiredToast': '依据 Minecraft EULA，请先验证并登录一个微软正版账号后，再使用离线模式、外置登录或启动游戏',
+  'eula.bannerTitle': '需先验证微软正版账号',
+  'eula.bannerDesc': '为遵守 Minecraft 最终用户许可协议（EULA），离线模式、第三方外置登录及游戏启动需在账号列表中保留至少 1 个已验证的微软正版账号后解锁。已有离线/外置账号记录不会丢失。',
+  'eula.goVerifyBtn': '立即验证微软正版账号',
+  'eula.tabLockedSuffix': '（需先验证正版）',
+  'eula.lockCardTitle': '完成微软正版验证后解锁',
+  'eula.lockCardDesc': '依据 Minecraft EULA，请先在「Microsoft 正版」标签页登录一个拥有 Minecraft Java 版的微软账号，即可解锁离线模式与第三方皮肤站登录。',
+  'eula.switchToMsBtn': '前往 Microsoft 正版登录',
+  'eula.removeLastTitle': '移除最后一个微软正版账号？',
+  'eula.removeLastDesc': '「{name}」是当前列表中唯一的微软正版账号。移除后，启动器将暂时锁定离线模式、外置登录与游戏启动，直到你重新验证一个微软正版账号（已有离线/外置账号记录会保留）。',
+  'eula.removeLastConfirm': '确认移除',
+  'eula.yggDropNotice': '提示：当前尚未验证微软正版账号，添加该皮肤站后需先完成微软正版验证才能登录。',
 } as const
 
 export type I18nKey = keyof typeof zhHans

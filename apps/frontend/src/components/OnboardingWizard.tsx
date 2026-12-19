@@ -142,7 +142,7 @@ export function OnboardingWizard() {
           {step === 1 && (
             <div className="onboarding-pane">
               <p className="muted small" style={{ marginTop: 0 }}>{t('wiz.accDesc')}</p>
-              {app.accounts.length > 0 ? (
+              {app.hasVerifiedMsa ? (
                 <div className="card pad" style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                   <Icon name="check" size={18} />
                   <div className="grow">
@@ -155,10 +155,12 @@ export function OnboardingWizard() {
                 </div>
               ) : (
                 <div className="card pad" style={{ display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'flex-start' }}>
-                  <div style={{ fontWeight: 600 }}>{t('wiz.accEmptyTitle')}</div>
+                  <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Icon name="shield" size={16} />{t('wiz.accEmptyTitle')}
+                  </div>
                   <div className="muted small">{t('wiz.accEmptyHint')}</div>
                   <button type="button" className="btn primary" onClick={() => app.openModal({ type: 'add-account' })}>
-                    <Icon name="user" size={14} />{t('wiz.accLoginBtn')}
+                    <Icon name="shield" size={14} />{t('wiz.accLoginBtn')}
                   </button>
                 </div>
               )}

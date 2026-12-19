@@ -8,6 +8,7 @@ import {
   updateInstance as updateDesktopInstance,
   exportLaunchScript,
   isCancelledError,
+  isMsaRequiredError,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
 import { mapDesktopAccount } from './mappers'
@@ -16,6 +17,7 @@ import { useInstances } from './InstancesContext'
 
 export interface AccountsContextValue {
   accounts: Account[]
+  hasVerifiedMsa: boolean
   currentAccId: string
   setCurrentAccId: (id: string) => void
   setCurrentAccIdState: React.Dispatch<React.SetStateAction<string>>
@@ -28,10 +30,11 @@ export interface AccountsContextValue {
 const AccountsCtx = createContext<AccountsContextValue>(null as unknown as AccountsContextValue)
 
 export function AccountsProvider({ children }: { children: React.ReactNode }) {
-  const { toast } = useUi()
+  const { toast, openModal } = useUi()
   const { instances, setInstances, currentId } = useInstances()
   const [accounts, setAccounts] = useState<Account[]>([])
   const [currentAccId, setCurrentAccIdState] = useState('')
+  const hasVerifiedMsa = useMemo(() => accounts.some(a => a.kind === 'microsoft'), [accounts])
 
   useEffect(() => {
     let alive = true
@@ -97,19 +100,29 @@ export function AccountsProvider({ children }: { children: React.ReactNode }) {
   }, [currentAccId, toast])
 
   const exportScript = useCallback(async (id: string) => {
+    if (!hasVerifiedMsa) {
+      toast(translate('eula.msaRequiredToast'), 'warning')
+      openModal({ type: 'add-account' })
+      return
+    }
     try {
       const acc = accounts.find(a => a.id === currentAccId)?.id ?? ''
       const out = await exportLaunchScript(id, acc)
       toast(translate('toast.scriptExported', { path: out }), 'success')
     } catch (e) {
-      if (!isCancelledError(e)) toast(String(e), 'danger')
+      if (isMsaRequiredError(e)) {
+        toast(translate('eula.msaRequiredToast'), 'warning')
+        openModal({ type: 'add-account' })
+      } else if (!isCancelledError(e)) {
+        toast(String(e), 'danger')
+      }
     }
-  }, [accounts, currentAccId, toast])
+  }, [accounts, currentAccId, hasVerifiedMsa, openModal, toast])
 
   const value = useMemo<AccountsContextValue>(() => ({
-    accounts, currentAccId, setCurrentAccId, setCurrentAccIdState,
+    accounts, hasVerifiedMsa, currentAccId, setCurrentAccId, setCurrentAccIdState,
     addAccount, removeAccount, refreshAccounts, exportScript,
-  }), [accounts, currentAccId, setCurrentAccId, addAccount, removeAccount, refreshAccounts, exportScript])
+  }), [accounts, hasVerifiedMsa, currentAccId, setCurrentAccId, addAccount, removeAccount, refreshAccounts, exportScript])
 
   return <AccountsCtx.Provider value={value}>{children}</AccountsCtx.Provider>
 }

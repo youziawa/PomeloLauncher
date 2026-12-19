@@ -342,6 +342,9 @@ function Shell() {
             {yggAsk.insecure && (
               <span className="hint" style={{ color: 'var(--danger)' }}>{app.t('shell.yggInsecure')}</span>
             )}
+            {!app.hasVerifiedMsa && (
+              <span className="hint" style={{ color: 'var(--warning)' }}>{app.t('eula.yggDropNotice')}</span>
+            )}
           </div>
         </Modal>
       )}

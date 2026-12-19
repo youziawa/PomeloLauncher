@@ -12,6 +12,7 @@ import {
   setModEnabled,
   preflightCheckInstance,
   isCancelledError,
+  isMsaRequiredError,
   onLaunchProgress, onGameExit, onGameLog, onQuickLaunch,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
@@ -65,7 +66,7 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
   const { toast, setPage, setDetailId, openModal, closeModal } = useUi()
   const { settings } = useSettings()
   const { instances, setInstances, instancesRef, currentId, setCurrentId, reloadInstances } = useInstances()
-  const { accounts, currentAccId, setCurrentAccIdState } = useAccounts()
+  const { accounts, hasVerifiedMsa, currentAccId, setCurrentAccIdState } = useAccounts()
 
   const [liveLogs, setLiveLogs] = useState<Record<string, string[]>>({})
   const [dLaunch, setDLaunch] = useState<{ instanceId: string | null; pid: number | null; startedAt: number }>({
@@ -198,6 +199,11 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
       toast(translate('toast.installFirst'), 'warning')
       return
     }
+    if (!hasVerifiedMsa) {
+      toast(translate('eula.msaRequiredToast'), 'warning')
+      openModal({ type: 'add-account' })
+      return
+    }
     const targetAccId = (id && id !== currentId && inst.lastAccountId && accounts.some(a => a.id === inst.lastAccountId))
       ? inst.lastAccountId
       : currentAccId
@@ -253,6 +259,12 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
           if (isCancelledError(e)) {
             setLaunchProgress(null)
             toast(translate('launch.cancelledToast'), 'info')
+            return
+          }
+          if (isMsaRequiredError(e)) {
+            setLaunchProgress(null)
+            toast(translate('eula.msaRequiredToast'), 'warning')
+            openModal({ type: 'add-account' })
             return
           }
           setLaunchProgress(prev => ({

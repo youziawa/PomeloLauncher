@@ -31,7 +31,10 @@ pub(crate) fn list_accounts(state: State<AppState>) -> Result<Vec<StoredAccount>
 }
 
 #[tauri::command]
-pub(crate) fn save_account(state: State<AppState>, account: StoredAccount) -> Result<Vec<StoredAccount>, String> {
+pub(crate) fn save_account(state: State<AppState>, account: StoredAccount) -> IpcResult<Vec<StoredAccount>> {
+    if account.kind != "microsoft" {
+        require_msa_verified(&state.data_root)?;
+    }
     let mut account = account;
     credentials::stash(&mut account);
     let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
@@ -135,17 +138,21 @@ pub(crate) async fn ms_browser_login(app: tauri::AppHandle) -> IpcResult<pomelo_
 
 
 #[tauri::command]
-pub(crate) fn add_offline_account(state: State<AppState>, name: String, skin: Option<String>) -> Result<Vec<StoredAccount>, String> {
+pub(crate) fn add_offline_account(state: State<AppState>, name: String, skin: Option<String>) -> IpcResult<Vec<StoredAccount>> {
+    require_msa_verified(&state.data_root)?;
     let name = name.trim().to_string();
     if name.chars().count() < 3 {
-        return Err("昵称至少 3 个字符".into());
+        return Err(IpcError::new(IpcErrorCode::InvalidInput, "昵称至少 3 个字符"));
     }
     if name.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)) {
-        return Err("Minecraft 通常不能使用中文作为游戏名，请改用英文字母、数字或下划线".into());
+        return Err(IpcError::new(
+            IpcErrorCode::InvalidInput,
+            "Minecraft 通常不能使用中文作为游戏名，请改用英文字母、数字或下划线",
+        ));
     }
     let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
     if accounts.iter().any(|a| a.name == name) {
-        return Err("该昵称已存在".into());
+        return Err(IpcError::new(IpcErrorCode::InvalidInput, "该昵称已存在"));
     }
     let acc = OfflineAccount::new(&name);
     let skin = match skin.as_deref() {
@@ -445,7 +452,13 @@ pub(crate) async fn diagnose_msa_network() -> pomelo_core::auth::MsaNetworkDiagn
 
 
 #[tauri::command]
-pub(crate) async fn yggdrasil_login(api: String, username: String, password: String) -> Result<StoredAccount, String> {
+pub(crate) async fn yggdrasil_login(
+    state: State<'_, AppState>,
+    api: String,
+    username: String,
+    password: String,
+) -> IpcResult<StoredAccount> {
+    require_msa_verified(&state.data_root)?;
     let profile = pomelo_core::yggdrasil::authenticate(&api, &username, &password)
         .await
         .map_err(|e| e.to_string())?;

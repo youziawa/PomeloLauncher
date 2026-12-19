@@ -79,6 +79,13 @@ pub struct StoredAccount {
     pub yggdrasil: Option<String>,
 }
 
+/// 判断账号列表中是否存在至少一个已完成验证的微软正版账号（用于 EULA 门禁判定）。
+pub fn has_verified_msa_account(accounts: &[StoredAccount]) -> bool {
+    accounts
+        .iter()
+        .any(|a| a.kind == "microsoft" && !a.uuid.trim().is_empty())
+}
+
 pub fn load_accounts(root: &Path) -> Result<Vec<StoredAccount>> {
     let path = root.join("accounts.json");
     if !path.exists() {

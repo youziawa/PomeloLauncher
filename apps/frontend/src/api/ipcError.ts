@@ -3,6 +3,7 @@
 export type IpcErrorCode =
   | 'CANCELLED'
   | 'GAME_RUNNING'
+  | 'MSA_REQUIRED'
   | 'INVALID_INPUT'
   | 'NOT_FOUND'
   | 'NETWORK'
@@ -17,6 +18,7 @@ export interface IpcErrorPayload {
 const KNOWN_CODES: ReadonlySet<string> = new Set<IpcErrorCode>([
   'CANCELLED',
   'GAME_RUNNING',
+  'MSA_REQUIRED',
   'INVALID_INPUT',
   'NOT_FOUND',
   'NETWORK',
@@ -72,6 +74,12 @@ export function isCancelledError(err: unknown): boolean {
 export function isGameRunningError(err: unknown): boolean {
   if (err instanceof IpcError) return err.code === 'GAME_RUNNING'
   if (isPayloadObject(err)) return err.code === 'GAME_RUNNING'
+  return false
+}
+
+export function isMsaRequiredError(err: unknown): boolean {
+  if (err instanceof IpcError) return err.code === 'MSA_REQUIRED'
+  if (isPayloadObject(err)) return err.code === 'MSA_REQUIRED'
   return false
 }
 

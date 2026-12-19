@@ -10,6 +10,7 @@ use serde::Serialize;
 pub(crate) enum IpcErrorCode {
     Cancelled,
     GameRunning,
+    MsaRequired,
     #[allow(dead_code)]
     InvalidInput,
     #[allow(dead_code)]
@@ -47,6 +48,13 @@ impl IpcError {
 
     pub(crate) fn game_running(message: impl Into<String>) -> Self {
         Self::new(IpcErrorCode::GameRunning, message)
+    }
+
+    pub(crate) fn msa_required() -> Self {
+        Self::new(
+            IpcErrorCode::MsaRequired,
+            "依据 Minecraft EULA，请先验证并登录一个微软正版账号后，再使用离线模式、外置登录或启动游戏。",
+        )
     }
 
     pub(crate) fn from_message(msg: impl Into<String>) -> Self {
@@ -105,5 +113,9 @@ mod tests {
         let running = IpcError::game_running("游戏正在运行");
         let val2 = serde_json::to_value(&running).unwrap();
         assert_eq!(val2["code"], "GAME_RUNNING");
+
+        let msa = IpcError::msa_required();
+        let val3 = serde_json::to_value(&msa).unwrap();
+        assert_eq!(val3["code"], "MSA_REQUIRED");
     }
 }

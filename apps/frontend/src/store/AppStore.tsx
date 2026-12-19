@@ -104,6 +104,7 @@ export function useApp() {
     exportPack: instances.exportPack,
 
     accounts: accounts.accounts,
+    hasVerifiedMsa: accounts.hasVerifiedMsa,
     currentAccId: accounts.currentAccId,
     setCurrentAccId: accounts.setCurrentAccId,
     addAccount: accounts.addAccount,

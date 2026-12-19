@@ -22,6 +22,15 @@ export default function Accounts() {
   const accCtx = useAccounts()
   const app = { ...ui, ...accCtx, t }
   const [skinAcc, setSkinAcc] = useState<Account | null>(null)
+  const [confirmRemoveLastMs, setConfirmRemoveLastMs] = useState<Account | null>(null)
+  const msCount = app.accounts.filter(a => a.kind === 'microsoft').length
+  const handleRemove = (a: Account) => {
+    if (a.kind === 'microsoft' && msCount <= 1) {
+      setConfirmRemoveLastMs(a)
+      return
+    }
+    app.removeAccount(a.id)
+  }
   return (
     <div>
       <div className="page-head">
@@ -29,6 +38,18 @@ export default function Accounts() {
         <span className="spacer" />
         <button className="btn primary" onClick={() => app.openModal({ type: 'add-account' })}><Icon name="plus" />{t('acc.addBtn')}</button>
       </div>
+      {!app.hasVerifiedMsa && (
+        <div className="card pad" style={{ marginBottom: 14, borderColor: 'var(--warning)', background: 'var(--warning-soft)', display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <Icon name="shield" size={18} />
+          <div className="grow" style={{ minWidth: 220 }}>
+            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{t('eula.bannerTitle')}</div>
+            <div className="muted small" style={{ marginTop: 2 }}>{t('eula.bannerDesc')}</div>
+          </div>
+          <button type="button" className="btn primary sm" onClick={() => app.openModal({ type: 'add-account' })}>
+            <Icon name="shield" size={13} />{t('eula.goVerifyBtn')}
+          </button>
+        </div>
+      )}
       <div className="acc-grid">
         {app.accounts.map(a => (
           <div key={a.id} className="card acc-tile">
@@ -50,7 +71,7 @@ export default function Accounts() {
                     <Icon name="user" size={13} />{t('acc.skinManage')}
                   </button>
                 )}
-                <button className="iconbtn danger" onClick={() => app.removeAccount(a.id)} aria-label={t('acc.deleteAria')}><Icon name="trash" /></button>
+                <button className="iconbtn danger" onClick={() => handleRemove(a)} aria-label={t('acc.deleteAria')}><Icon name="trash" /></button>
               </div>
             </div>
           </div>
@@ -72,6 +93,22 @@ export default function Accounts() {
         </button>
       </p>
       {skinAcc && <SkinCapeModal account={skinAcc} onClose={() => setSkinAcc(null)} />}
+      {confirmRemoveLastMs && (
+        <Modal
+          title={t('eula.removeLastTitle')}
+          onClose={() => setConfirmRemoveLastMs(null)}
+          footer={<>
+            <button type="button" className="btn ghost" onClick={() => setConfirmRemoveLastMs(null)}>{t('common.cancel')}</button>
+            <button type="button" className="btn danger" onClick={() => {
+              const target = confirmRemoveLastMs
+              setConfirmRemoveLastMs(null)
+              app.removeAccount(target.id)
+            }}>{t('eula.removeLastConfirm')}</button>
+          </>}
+        >
+          <p className="small" style={{ marginTop: 0 }}>{t('eula.removeLastDesc', { name: confirmRemoveLastMs.name })}</p>
+        </Modal>
+      )}
     </div>
   )
 }
@@ -356,8 +393,12 @@ export function AddAccountModal() {
     <Modal title={t('acc.addBtn')} onClose={app.closeModal}>
       <div className="tabs" style={{ marginBottom: 14 }}>
         <button className={`tab ${tab === 'ms' ? 'active' : ''}`} onClick={() => switchTab('ms')}>{t('acc.msTab')}</button>
-        <button className={`tab ${tab === 'offline' ? 'active' : ''}`} onClick={() => switchTab('offline')}>{t('acc.offlineTab')}</button>
-        <button className={`tab ${tab === 'authlib' ? 'active' : ''}`} onClick={() => switchTab('authlib')}>{t('acc.authlibTab')}</button>
+        <button className={`tab ${tab === 'offline' ? 'active' : ''}`} onClick={() => switchTab('offline')}>
+          {t('acc.offlineTab')}{!app.hasVerifiedMsa ? t('eula.tabLockedSuffix') : ''}
+        </button>
+        <button className={`tab ${tab === 'authlib' ? 'active' : ''}`} onClick={() => switchTab('authlib')}>
+          {t('acc.authlibTab')}{!app.hasVerifiedMsa ? t('eula.tabLockedSuffix') : ''}
+        </button>
       </div>
       {tab === 'ms' && (
         <div>
@@ -408,7 +449,17 @@ export function AddAccountModal() {
           )}
         </div>
       )}
-      {tab === 'offline' && (
+      {tab === 'offline' && (!app.hasVerifiedMsa ? (
+        <div className="card pad" style={{ background: 'var(--surface-soft)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Icon name="shield" size={16} />{t('eula.lockCardTitle')}
+          </div>
+          <p className="small muted" style={{ margin: 0 }}>{t('eula.lockCardDesc')}</p>
+          <button type="button" className="btn primary block" onClick={() => switchTab('ms')}>
+            <Icon name="shield" size={14} />{t('eula.switchToMsBtn')}
+          </button>
+        </div>
+      ) : (
         <form onSubmit={submitOffline}>
           <div className="field" style={{ marginBottom: 12 }}>
             <label>{t('acc.nickLabel')}</label>
@@ -429,8 +480,18 @@ export function AddAccountModal() {
             {t('acc.createOffline')}
           </button>
         </form>
-      )}
-      {tab === 'authlib' && (
+      ))}
+      {tab === 'authlib' && (!app.hasVerifiedMsa ? (
+        <div className="card pad" style={{ background: 'var(--surface-soft)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Icon name="shield" size={16} />{t('eula.lockCardTitle')}
+          </div>
+          <p className="small muted" style={{ margin: 0 }}>{t('eula.lockCardDesc')}</p>
+          <button type="button" className="btn primary block" onClick={() => switchTab('ms')}>
+            <Icon name="shield" size={14} />{t('eula.switchToMsBtn')}
+          </button>
+        </div>
+      ) : (
         <form onSubmit={submitAuthlib}>
           <div className="field" style={{ marginBottom: 10 }}>
             <label>{t('acc.yggRoot')}</label>
@@ -459,7 +520,7 @@ export function AddAccountModal() {
           </button>
           {phase === 'error' && <p className="small" style={{ color: 'var(--danger)', marginTop: 8 }}>{msg}</p>}
         </form>
-      )}
+      ))}
     </Modal>
   )
 }

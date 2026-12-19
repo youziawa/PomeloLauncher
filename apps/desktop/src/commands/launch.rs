@@ -106,6 +106,7 @@ pub(crate) async fn launch_instance(
     server_override: Option<String>,
     visibility: Option<String>,
 ) -> IpcResult<u32> {
+    require_msa_verified(&state.data_root)?;
     state.launch_cancel.store(false, Ordering::SeqCst);
     let store = store_of(&state);
     let cfg = pomelo_core::config::load_config(&state.data_root);

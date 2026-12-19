@@ -5,6 +5,7 @@ import {
   isCancelledError,
   isGameRunningError,
   isIpcError,
+  isMsaRequiredError,
   normalizeIpcError,
 } from './ipcError'
 
@@ -25,6 +26,15 @@ describe('ipcError', () => {
     const err = normalizeIpcError(raw)
     expect(isGameRunningError(err)).toBe(true)
     expect(formatIpcError(raw)).toBe('游戏正在运行')
+  })
+
+  it('recognizes MSA_REQUIRED structured payload directly and after normalization', () => {
+    const raw = { code: 'MSA_REQUIRED', message: '请先验证正版账号' }
+    expect(isMsaRequiredError(raw)).toBe(true)
+    const err = normalizeIpcError(raw)
+    expect(err.code).toBe('MSA_REQUIRED')
+    expect(isMsaRequiredError(err)).toBe(true)
+    expect(isCancelledError(err)).toBe(false)
   })
 
   it('wraps legacy string errors as INTERNAL without matching localized text', () => {
