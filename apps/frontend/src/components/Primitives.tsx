@@ -329,23 +329,58 @@ export function Skin3D({
   )
 }
 
+const SKIN_CACHE_KEY = 'pomelo-skin-cache-v1'
+const SKIN_CACHE_MAX = 24
 const yggSkinCache = new Map<string, { dataUrl: string; slim: boolean }>()
+const refreshedInSession = new Set<string>()
 const skinListeners = new Set<() => void>()
+
+function hydrateSkinCache() {
+  try {
+    const raw = localStorage.getItem(SKIN_CACHE_KEY)
+    if (!raw) return
+    const parsed = JSON.parse(raw) as Record<string, { dataUrl?: unknown; slim?: unknown }>
+    if (!parsed || typeof parsed !== 'object') return
+    for (const [k, v] of Object.entries(parsed)) {
+      if (v && typeof v.dataUrl === 'string' && v.dataUrl.startsWith('data:image/')) {
+        yggSkinCache.set(k, { dataUrl: v.dataUrl, slim: Boolean(v.slim) })
+      }
+    }
+  } catch { /* ignore */ }
+}
+
+function persistSkinCache() {
+  try {
+    const entries = Array.from(yggSkinCache.entries()).slice(-SKIN_CACHE_MAX)
+    const obj: Record<string, { dataUrl: string; slim: boolean }> = {}
+    for (const [k, v] of entries) obj[k] = v
+    localStorage.setItem(SKIN_CACHE_KEY, JSON.stringify(obj))
+  } catch { /* ignore quota errors */ }
+}
+
+hydrateSkinCache()
 
 export function invalidateAccountSkin(uuid?: string, replacement?: { dataUrl: string; slim: boolean }) {
   if (uuid) {
     const msKey = `ms|${uuid}`
     if (replacement) {
       yggSkinCache.set(msKey, replacement)
+      refreshedInSession.add(msKey)
     } else {
       yggSkinCache.delete(msKey)
+      refreshedInSession.delete(msKey)
     }
     for (const k of Array.from(yggSkinCache.keys())) {
-      if (k.endsWith(`|${uuid}`) && k !== msKey) yggSkinCache.delete(k)
+      if (k.endsWith(`|${uuid}`) && k !== msKey) {
+        yggSkinCache.delete(k)
+        refreshedInSession.delete(k)
+      }
     }
   } else {
     yggSkinCache.clear()
+    refreshedInSession.clear()
   }
+  persistSkinCache()
   skinListeners.forEach(fn => fn())
 }
 
@@ -375,21 +410,26 @@ export function useAccountSkinState(account?: Account) {
     const cached = yggSkinCache.get(key)
     if (cached) {
       setState({ key, skin: cached, loading: false })
-      return
+      // 已有持久化缓存时立即展示，本次会话内仅后台静默刷新一次以同步换肤变更
+      if (refreshedInSession.has(key)) return
+    } else {
+      setState({ key, skin: null, loading: true })
     }
     let on = true
-    setState({ key, skin: null, loading: true })
     const job = account?.kind === 'microsoft'
       ? mojangSkin(uuid)
       : api ? yggdrasilSkin(api, uuid) : Promise.reject(new Error('没有皮肤来源'))
     job
       .then(s => {
         const next = { dataUrl: s.data_url, slim: s.model === 'slim' }
+        refreshedInSession.add(key)
+        const unchanged = cached && cached.dataUrl === next.dataUrl && cached.slim === next.slim
         yggSkinCache.set(key, next)
-        if (on) setState({ key, skin: next, loading: false })
+        persistSkinCache()
+        if (on && !unchanged) setState({ key, skin: next, loading: false })
       })
       .catch(() => {
-        if (on) setState({ key, skin: null, loading: false })
+        if (on && !cached) setState({ key, skin: null, loading: false })
       })
     return () => { on = false }
   }, [account?.kind, api, key, uuid, rev])
