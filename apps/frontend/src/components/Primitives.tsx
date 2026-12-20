@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import { SkinViewer, WalkingAnimation } from 'skinview3d'
+import { createHomePoseAnimation } from '../pages/home/skinPoses'
 import { Account, IconKind, LoaderType, recommendMemoryMB, TagColor, TAG_COLORS } from '../types'
 import { blockForKind, blockForVersion } from '../utils/mcBlocks'
 import { ClassicFace, classicSkinUrl } from './SkinAssets'
@@ -210,8 +211,25 @@ export function InstanceIcon({ kind, version, versionKind, size = 'md', instance
 }
 
 /* ---------------- 3D 皮肤：skinview3d 真实渲染（官方皮肤优先，离线兜底） ---------------- */
-export function Skin3D({ skin = 'steve', name, texture, slim, width = 92, height = 132 }: { skin?: 'steve' | 'alex'; name?: string; texture?: string; slim?: boolean; width?: number; height?: number }) {
+export function Skin3D({
+  skin = 'steve',
+  name,
+  texture,
+  slim,
+  width = 92,
+  height = 132,
+  mode = 'walk',
+}: {
+  skin?: 'steve' | 'alex'
+  name?: string
+  texture?: string
+  slim?: boolean
+  width?: number
+  height?: number
+  mode?: 'walk' | 'poses'
+}) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const poseNextRef = useRef<(() => void) | null>(null)
   const { settings } = useApp()
   const motionOff = !settings.motion
   useEffect(() => {
@@ -219,9 +237,19 @@ export function Skin3D({ skin = 'steve', name, texture, slim, width = 92, height
     if (!canvas) return
     let disposed = false
     const viewer = new SkinViewer({ canvas, width, height })
-    viewer.zoom = 0.9
-    viewer.autoRotate = !motionOff
-    viewer.animation = motionOff ? null : new WalkingAnimation()
+    viewer.zoom = mode === 'poses' ? 0.86 : 0.9
+    viewer.autoRotate = mode === 'walk' && !motionOff
+    if (motionOff) {
+      viewer.animation = null
+      poseNextRef.current = null
+    } else if (mode === 'poses') {
+      const ctrl = createHomePoseAnimation()
+      viewer.animation = ctrl.animation
+      poseNextRef.current = ctrl.nextPose
+    } else {
+      viewer.animation = new WalkingAnimation()
+      poseNextRef.current = null
+    }
     const modelSlim = slim ?? skin === 'alex'
     const classic = classicSkinUrl(skin === 'alex' ? 'alex' : 'steve')
     const apply = (url: string, useSlim: boolean) => {
@@ -234,9 +262,17 @@ export function Skin3D({ skin = 'steve', name, texture, slim, width = 92, height
         if (!disposed && u) apply(u, modelSlim)
       })
     }
-    return () => { disposed = true; viewer.dispose() }
-  }, [skin, name, texture, slim, motionOff, width, height])
-  return <div className="skin-stage" style={{ width, height }}><canvas ref={canvasRef} style={{ width, height }} aria-label={t('ui.skin3dAria')} /></div>
+    return () => { disposed = true; poseNextRef.current = null; viewer.dispose() }
+  }, [skin, name, texture, slim, motionOff, width, height, mode])
+  return (
+    <div
+      className={`skin-stage${mode === 'poses' ? ' interactive' : ''}`}
+      style={{ width, height }}
+      onClick={() => poseNextRef.current?.()}
+    >
+      <canvas ref={canvasRef} style={{ width, height }} aria-label={t('ui.skin3dAria')} />
+    </div>
+  )
 }
 
 const yggSkinCache = new Map<string, { dataUrl: string; slim: boolean }>()
