@@ -30,6 +30,6 @@ tokio = { workspace = true }
 pomelo-downloader = { path = "../pomelo-downloader" }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = ["Win32_System_SystemInformation", "Win32_Globalization"] }
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_Globalization"] }
 
 [dev-dependencies]
