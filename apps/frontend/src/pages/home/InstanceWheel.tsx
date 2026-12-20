@@ -14,6 +14,8 @@ interface InstanceWheelProps {
   onToggleMenu: () => void
   onCloseMenu: () => void
   menuRef: React.RefObject<HTMLDivElement>
+  launching?: boolean
+  launchStatusText?: string
 }
 
 function mod(n: number, m: number) {
@@ -34,6 +36,8 @@ export function InstanceWheel({
   onToggleMenu,
   onCloseMenu,
   menuRef,
+  launching = false,
+  launchStatusText,
 }: InstanceWheelProps) {
   const app = useApp()
   const t = app.t
@@ -65,8 +69,10 @@ export function InstanceWheel({
   onSelectRef.current = onSelect
   const motionRef = useRef(app.settings.motion)
   motionRef.current = app.settings.motion
+  const launchingRef = useRef(launching)
+  launchingRef.current = launching
 
-  const shouldExpand = count > 1 && (hovered || menuOpen || spinReveal)
+  const shouldExpand = !launching && count > 1 && (hovered || menuOpen || spinReveal)
 
   const startAnimate = () => {
     if (!motionRef.current) {
@@ -190,7 +196,7 @@ export function InstanceWheel({
     let lastEvent = 0
     let lastStep = 0
     const onWheel = (e: WheelEvent) => {
-      if (menuOpenRef.current || countRef.current < 2) return
+      if (launchingRef.current || menuOpenRef.current || countRef.current < 2) return
       if (Math.abs(e.deltaY) < 2 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
       e.preventDefault()
 
@@ -272,11 +278,11 @@ export function InstanceWheel({
 
   return (
     <div
-      className={`wheel-panel${shouldExpand ? ' expanded' : ''}`}
+      className={`wheel-panel${shouldExpand ? ' expanded' : ''}${launching ? ' launching' : ''}`}
       ref={wheelBoxRef}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
-      title={count > 1 ? t('home.wheelInstHint') : undefined}
+      title={!launching && count > 1 ? t('home.wheelInstHint') : undefined}
     >
       {/* 顶部右侧：手动完整列表选择 + 计数 */}
       <div className="wheel-toolbar">
@@ -350,7 +356,7 @@ export function InstanceWheel({
       </div>
 
       {/* 弧形导轨 + 轮盘卡片舞台 */}
-      <div className="wheel-stage">
+      <div className={`wheel-stage${launching ? ' launching' : ''}`}>
         <svg
           className="wheel-arc"
           viewBox="0 0 64 360"
@@ -390,7 +396,7 @@ export function InstanceWheel({
             return (
               <div
                 key={slot}
-                className={`card wheel-card${isCenter ? ' active' : ' inactive'}`}
+                className={`card wheel-card${isCenter ? ' active' : ' inactive'}${isCenter && launching ? ' launching-focus' : ''}`}
                 style={{
                   transform: `translate3d(${tx.toFixed(1)}px, calc(-50% + ${ty.toFixed(1)}px), 0) scale(${scale.toFixed(3)})`,
                   opacity: Number(opacity.toFixed(3)),
@@ -400,7 +406,7 @@ export function InstanceWheel({
                   pointerEvents: hidden ? 'none' : 'auto',
                 }}
                 onClick={() => {
-                  if (!isCenter) spinBy(slot - Math.round(targetPosRef.current))
+                  if (!isCenter && !launching) spinBy(slot - Math.round(targetPosRef.current))
                 }}
                 role="button"
                 tabIndex={isCenter ? 0 : -1}
@@ -430,28 +436,37 @@ export function InstanceWheel({
                     pointerEvents: focus > 0.65 ? 'auto' : 'none',
                   }}
                 >
-                  <span className="home-last-played">
-                    {item.lastPlayed ? t('home.lastPlayed', { date: item.lastPlayed }) : t('inst.neverPlayed')}
-                  </span>
-                  <div className="home-inst-ops">
-                    <button
-                      type="button"
-                      className="btn quiet sm"
-                      onClick={e => { e.stopPropagation(); app.openDetail(item.id, 'settings') }}
-                    >
-                      <Icon name="settings" size={14} />{t('common.details')}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn quiet sm"
-                      onClick={e => {
-                        e.stopPropagation()
-                        openInstanceDir(item.id).catch(err => app.toast(String(err), 'danger'))
-                      }}
-                    >
-                      <Icon name="folder" size={14} />{t('common.dir')}
-                    </button>
-                  </div>
+                  {isCenter && launching ? (
+                    <span className="wheel-launch-badge">
+                      <span className="wheel-launch-dot" />
+                      <span className="wheel-launch-text">{launchStatusText}</span>
+                    </span>
+                  ) : (
+                    <>
+                      <span className="home-last-played">
+                        {item.lastPlayed ? t('home.lastPlayed', { date: item.lastPlayed }) : t('inst.neverPlayed')}
+                      </span>
+                      <div className="home-inst-ops">
+                        <button
+                          type="button"
+                          className="btn quiet sm"
+                          onClick={e => { e.stopPropagation(); app.openDetail(item.id, 'settings') }}
+                        >
+                          <Icon name="settings" size={14} />{t('common.details')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn quiet sm"
+                          onClick={e => {
+                            e.stopPropagation()
+                            openInstanceDir(item.id).catch(err => app.toast(String(err), 'danger'))
+                          }}
+                        >
+                          <Icon name="folder" size={14} />{t('common.dir')}
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             )

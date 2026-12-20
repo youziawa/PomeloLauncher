@@ -12,6 +12,7 @@ interface PoseTarget {
   rArmZ: number
   lLegX: number
   rLegX: number
+  bodyX?: number
   bodyY: number
   posY: number
 }
@@ -114,24 +115,75 @@ function samplePose(poseIdx: number, t: number): PoseTarget {
   }
 }
 
+function sampleLaunchPose(elapsed: number): PoseTarget {
+  // 前 0.55s：起手欢呼致意
+  if (elapsed < 0.55) {
+    const k = Math.min(1, elapsed / 0.55)
+    const hop = Math.sin(k * Math.PI)
+    const wave = Math.sin(elapsed * 14) * 0.16
+    return {
+      headX: -0.18,
+      headY: 0.12,
+      headZ: -0.06,
+      lArmX: -2.45 + wave,
+      lArmZ: 0.24,
+      rArmX: -2.85 - wave,
+      rArmZ: -0.26,
+      lLegX: -0.16 * hop,
+      rLegX: 0.18 * hop,
+      bodyX: -0.04,
+      bodyY: 0.22,
+      posY: hop * 1.45,
+    }
+  }
+  // 0.55s 后：轻快前倾小跑冲刺，奔赴世界
+  const runT = elapsed - 0.55
+  const step = Math.sin(runT * 10.6)
+  return {
+    headX: -0.08 + Math.sin(runT * 21.2) * 0.035,
+    headY: 0.16 + Math.sin(runT * 2.4) * 0.08,
+    headZ: 0,
+    lArmX: -step * 1.02 - 0.14,
+    lArmZ: 0.12,
+    rArmX: step * 1.02 - 0.14,
+    rArmZ: -0.12,
+    lLegX: step * 0.92,
+    rLegX: -step * 0.92,
+    bodyX: 0.13,
+    bodyY: 0.34 + Math.sin(runT * 1.8) * 0.06,
+    posY: Math.abs(step) * 0.95,
+  }
+}
+
 export interface HomePoseController {
   animation: FunctionAnimation
   nextPose: () => void
+  setLaunching: (active: boolean) => void
 }
 
 export function createHomePoseAnimation(): HomePoseController {
   let poseIdx = 0
   let poseElapsed = 0
+  let launching = false
+  let launchElapsed = 0
 
   const animation = new FunctionAnimation((player: PlayerObject, progress: number, delta: number) => {
     const dt = Math.min(0.1, Math.max(0.001, delta))
-    poseElapsed += dt
-    if (poseElapsed >= POSE_DURATION) {
-      poseElapsed = 0
-      poseIdx = (poseIdx + 1) % POSE_COUNT
+    let target: PoseTarget
+    let k: number
+    if (launching) {
+      launchElapsed += dt
+      target = sampleLaunchPose(launchElapsed)
+      k = Math.min(1, dt * (launchElapsed < 0.55 ? 11 : 10))
+    } else {
+      poseElapsed += dt
+      if (poseElapsed >= POSE_DURATION) {
+        poseElapsed = 0
+        poseIdx = (poseIdx + 1) % POSE_COUNT
+      }
+      target = samplePose(poseIdx, progress)
+      k = Math.min(1, dt * 7.5)
     }
-    const target = samplePose(poseIdx, progress)
-    const k = Math.min(1, dt * 7.5)
     const s = player.skin
 
     s.head.rotation.x = lerp(s.head.rotation.x, target.headX, k)
@@ -146,6 +198,7 @@ export function createHomePoseAnimation(): HomePoseController {
     s.leftLeg.rotation.x = lerp(s.leftLeg.rotation.x, target.lLegX, k)
     s.rightLeg.rotation.x = lerp(s.rightLeg.rotation.x, target.rLegX, k)
 
+    player.rotation.x = lerp(player.rotation.x, target.bodyX ?? 0, k)
     player.rotation.y = lerp(player.rotation.y, target.bodyY, k)
     player.position.y = lerp(player.position.y, target.posY, k)
   })
@@ -153,8 +206,20 @@ export function createHomePoseAnimation(): HomePoseController {
   return {
     animation,
     nextPose: () => {
+      if (launching) return
       poseIdx = (poseIdx + 1) % POSE_COUNT
       poseElapsed = 0
+    },
+    setLaunching: (active: boolean) => {
+      if (active === launching) return
+      launching = active
+      if (active) {
+        launchElapsed = 0
+      } else {
+        // 退出启动态时柔和切回悠闲站立姿态
+        poseIdx = 1
+        poseElapsed = 0
+      }
     },
   }
 }

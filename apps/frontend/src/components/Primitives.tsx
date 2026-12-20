@@ -217,6 +217,7 @@ export function Skin3D({
   texture,
   slim,
   loading = false,
+  launching = false,
   width = 92,
   height = 132,
   mode = 'walk',
@@ -226,13 +227,16 @@ export function Skin3D({
   texture?: string
   slim?: boolean
   loading?: boolean
+  launching?: boolean
   width?: number
   height?: number
   mode?: 'walk' | 'poses'
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewerRef = useRef<SkinViewer | null>(null)
-  const poseNextRef = useRef<(() => void) | null>(null)
+  const poseCtrlRef = useRef<ReturnType<typeof createHomePoseAnimation> | null>(null)
+  const launchingRef = useRef(launching)
+  launchingRef.current = launching
   const [skinReady, setSkinReady] = useState(false)
   const { settings } = useApp()
   const motionOff = !settings.motion
@@ -246,22 +250,27 @@ export function Skin3D({
     viewer.autoRotate = mode === 'walk' && !motionOff
     if (motionOff) {
       viewer.animation = null
-      poseNextRef.current = null
+      poseCtrlRef.current = null
     } else if (mode === 'poses') {
       const ctrl = createHomePoseAnimation()
+      ctrl.setLaunching(launchingRef.current)
       viewer.animation = ctrl.animation
-      poseNextRef.current = ctrl.nextPose
+      poseCtrlRef.current = ctrl
     } else {
       viewer.animation = new WalkingAnimation()
-      poseNextRef.current = null
+      poseCtrlRef.current = null
     }
     viewerRef.current = viewer
     return () => {
-      poseNextRef.current = null
+      poseCtrlRef.current = null
       viewerRef.current = null
       viewer.dispose()
     }
   }, [motionOff, width, height, mode])
+
+  useEffect(() => {
+    poseCtrlRef.current?.setLaunching(launching)
+  }, [launching])
 
   // 独立更新皮肤贴图与模型：远端/磁盘缓存皮肤加载中时等待真实 model，不先渲染粗臂占位
   useEffect(() => {
@@ -304,7 +313,7 @@ export function Skin3D({
     <div
       className={`skin-stage${mode === 'poses' ? ' interactive' : ''}`}
       style={{ width, height }}
-      onClick={() => poseNextRef.current?.()}
+      onClick={() => poseCtrlRef.current?.nextPose()}
     >
       <canvas
         ref={canvasRef}

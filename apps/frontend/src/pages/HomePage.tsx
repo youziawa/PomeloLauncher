@@ -124,6 +124,10 @@ export default function Home() {
   const activeDls = app.downloads.filter(d => d.status === 'downloading')
   const lp = app.launchProgress?.instanceId === inst?.id ? app.launchProgress : null
   const isLaunching = !!lp?.active
+
+  useEffect(() => {
+    if (isLaunching) setOpenMenu(null)
+  }, [isLaunching])
   const launchErr = lp && !lp.active ? lp.error : undefined
   const running = !isLaunching && app.dLaunch.instanceId === inst?.id && !!inst
   const launchMode = running
@@ -276,8 +280,9 @@ export default function Home() {
             )}
           </div>
 
-          {/* 3D 角色皮肤舞台（多姿态平滑切换，点击换姿势；不重建 WebGL 画布） */}
-          <div className={`home-skin-hero${isLaunching || running ? ' compact' : ''}`}>
+          {/* 3D 角色皮肤舞台（多姿态平滑切换，点击换姿势；启动时切入欢呼→小跑出发姿态与脚底光环） */}
+          <div className={`home-skin-hero${isLaunching || running ? ' compact' : ''}${isLaunching ? ' launching' : ''}`}>
+            <span className="home-skin-halo" aria-hidden="true" />
             <div className={accAnim.seq > 0 ? (accAnim.seq % 2 === 1 ? 'home-skin-swap-a' : 'home-skin-swap-b') : undefined}>
               <Skin3D
                 mode="poses"
@@ -286,6 +291,7 @@ export default function Home() {
                 texture={accountSkin?.dataUrl}
                 slim={accountSkin ? accountSkin.slim : (acc?.kind === 'offline' ? acc.skin === 'alex' : undefined)}
                 loading={skinLoading || !acc}
+                launching={isLaunching}
                 width={220}
                 height={292}
               />
@@ -370,7 +376,7 @@ export default function Home() {
           </div>
         </section>
 
-        {/* 右侧：弧形轮盘式实例选择器 */}
+        {/* 右侧：弧形轮盘式实例选择器（启动中自动收起锁定并向角色侧微拢） */}
         <section className="home-wheel-col">
           <InstanceWheel
             instances={app.instances}
@@ -380,6 +386,8 @@ export default function Home() {
             onToggleMenu={() => setOpenMenu(m => (m === 'instance' ? null : 'instance'))}
             onCloseMenu={() => setOpenMenu(null)}
             menuRef={instMenuRef}
+            launching={isLaunching}
+            launchStatusText={lp?.message || t('launch.launchingTitle', { name: inst.name })}
           />
         </section>
       </div>
