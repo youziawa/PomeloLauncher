@@ -40,11 +40,21 @@ export function InstanceWheel({
   const count = instances.length
   const currentIdx = Math.max(0, instances.findIndex(i => i.id === current.id))
 
-  const [displayPos, setDisplayPos] = useState(currentIdx)
+  const [hovered, setHovered] = useState(false)
+  const [spinReveal, setSpinReveal] = useState(false)
+  const [frame, setFrame] = useState(() => ({ pos: currentIdx, expand: 0 }))
+
   const targetPosRef = useRef(currentIdx)
   const displayPosRef = useRef(currentIdx)
+  const velPosRef = useRef(0)
+  const targetExpandRef = useRef(0)
+  const expandRef = useRef(0)
+  const velExpandRef = useRef(0)
   const rafRef = useRef<number | null>(null)
+  const leaveTimerRef = useRef<number | null>(null)
+  const revealTimerRef = useRef<number | null>(null)
   const wheelBoxRef = useRef<HTMLDivElement>(null)
+
   const menuOpenRef = useRef(menuOpen)
   menuOpenRef.current = menuOpen
   const countRef = useRef(count)
@@ -53,28 +63,74 @@ export function InstanceWheel({
   instancesRef.current = instances
   const onSelectRef = useRef(onSelect)
   onSelectRef.current = onSelect
+  const motionRef = useRef(app.settings.motion)
+  motionRef.current = app.settings.motion
+
+  const shouldExpand = count > 1 && (hovered || menuOpen || spinReveal)
 
   const startAnimate = () => {
+    if (!motionRef.current) {
+      displayPosRef.current = targetPosRef.current
+      velPosRef.current = 0
+      expandRef.current = targetExpandRef.current
+      velExpandRef.current = 0
+      setFrame({ pos: displayPosRef.current, expand: expandRef.current })
+      return
+    }
     if (rafRef.current !== null) return
     let last = performance.now()
     const tick = (now: number) => {
-      const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000))
+      const dt = Math.min(0.033, Math.max(0.001, (now - last) / 1000))
       last = now
-      const diff = targetPosRef.current - displayPosRef.current
-      if (Math.abs(diff) < 0.002) {
+
+      // 临界阻尼弹簧：平滑起步加速 + 丝滑收尾无生硬停顿
+      const posDiff = displayPosRef.current - targetPosRef.current
+      const kPos = Math.abs(posDiff) > 1.6 ? 225 : 175
+      const cPos = 2 * Math.sqrt(kPos)
+      const accPos = -kPos * posDiff - cPos * velPosRef.current
+      velPosRef.current += accPos * dt
+      displayPosRef.current += velPosRef.current * dt
+
+      const expDiff = expandRef.current - targetExpandRef.current
+      const kExp = targetExpandRef.current > expandRef.current ? 155 : 125
+      const cExp = 2 * Math.sqrt(kExp)
+      const accExp = -kExp * expDiff - cExp * velExpandRef.current
+      velExpandRef.current += accExp * dt
+      expandRef.current = Math.max(0, Math.min(1, expandRef.current + velExpandRef.current * dt))
+
+      const posSettled = Math.abs(displayPosRef.current - targetPosRef.current) < 0.0012 && Math.abs(velPosRef.current) < 0.006
+      const expSettled = Math.abs(expandRef.current - targetExpandRef.current) < 0.0012 && Math.abs(velExpandRef.current) < 0.006
+
+      if (posSettled) {
         displayPosRef.current = targetPosRef.current
-        setDisplayPos(targetPosRef.current)
+        velPosRef.current = 0
+      }
+      if (expSettled) {
+        expandRef.current = targetExpandRef.current
+        velExpandRef.current = 0
+      }
+
+      setFrame({ pos: displayPosRef.current, expand: expandRef.current })
+
+      if (posSettled && expSettled) {
         rafRef.current = null
         return
       }
-      // 远距离（手动列表跳选）更快加速转动，近距离柔和阻尼停稳
-      const speed = Math.abs(diff) > 1.5 ? 16 : 12
-      displayPosRef.current += diff * Math.min(1, dt * speed)
-      setDisplayPos(displayPosRef.current)
       rafRef.current = requestAnimationFrame(tick)
     }
     rafRef.current = requestAnimationFrame(tick)
   }
+  const startAnimateRef = useRef(startAnimate)
+  startAnimateRef.current = startAnimate
+
+  // 悬停/菜单/手动跳选状态变化时驱动轮盘平滑展开或收起
+  useEffect(() => {
+    const next = shouldExpand ? 1 : 0
+    if (targetExpandRef.current !== next) {
+      targetExpandRef.current = next
+      startAnimateRef.current()
+    }
+  }, [shouldExpand])
 
   // 当外部 currentIdx 变化（例如从列表选中或首次加载）时，沿最短环形路径平滑转到目标
   useEffect(() => {
@@ -85,15 +141,27 @@ export function InstanceWheel({
         ? shortestWrappedDelta(curTargetMod, currentIdx, count)
         : currentIdx - curTargetMod
       targetPosRef.current = Math.round(targetPosRef.current) + delta
-      startAnimate()
+      startAnimateRef.current()
     }
   }, [currentIdx, count])
 
   useEffect(() => {
     return () => {
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+      if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current)
+      if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current)
     }
   }, [])
+
+  const pulseReveal = (ms = 900) => {
+    if (countRef.current < 2) return
+    setSpinReveal(true)
+    if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current)
+    revealTimerRef.current = window.setTimeout(() => {
+      revealTimerRef.current = null
+      setSpinReveal(false)
+    }, ms)
+  }
 
   const spinBy = (delta: number) => {
     const n = countRef.current
@@ -103,12 +171,12 @@ export function InstanceWheel({
       const clamped = Math.max(0, Math.min(n - 1, nextPos))
       if (clamped === Math.round(targetPosRef.current)) return
       targetPosRef.current = clamped
-      startAnimate()
+      startAnimateRef.current()
       onSelectRef.current(instancesRef.current[clamped].id)
       return
     }
     targetPosRef.current = nextPos
-    startAnimate()
+    startAnimateRef.current()
     const targetIdx = mod(nextPos, n)
     onSelectRef.current(instancesRef.current[targetIdx].id)
   }
@@ -118,15 +186,40 @@ export function InstanceWheel({
   useEffect(() => {
     const el = wheelBoxRef.current
     if (!el) return
-    let lockedUntil = 0
+    let accum = 0
+    let lastEvent = 0
+    let lastStep = 0
     const onWheel = (e: WheelEvent) => {
       if (menuOpenRef.current || countRef.current < 2) return
-      if (Math.abs(e.deltaY) < 4 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
+      if (Math.abs(e.deltaY) < 2 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) return
       e.preventDefault()
-      const now = Date.now()
-      if (now < lockedUntil) return
-      lockedUntil = now + 150
-      spinByRef.current(e.deltaY > 0 ? 1 : -1)
+
+      // 滚轮滚动时立即确保轮盘展开
+      if (targetExpandRef.current !== 1) {
+        targetExpandRef.current = 1
+        startAnimateRef.current()
+      }
+
+      const now = performance.now()
+      if (now - lastEvent > 180) accum = 0
+      lastEvent = now
+
+      // 区分普通鼠标滚轮（离散刻度，快速连滚不吞事件）与触控板（累计阈值）
+      const isDiscrete = e.deltaMode !== 0 || Math.abs(e.deltaY) >= 48
+      if (isDiscrete) {
+        if (now - lastStep < 52) return
+        lastStep = now
+        accum = 0
+        spinByRef.current(e.deltaY > 0 ? 1 : -1)
+      } else {
+        accum += e.deltaY
+        if (Math.abs(accum) >= 44) {
+          const dir = accum > 0 ? 1 : -1
+          accum = 0
+          lastStep = now
+          spinByRef.current(dir)
+        }
+      }
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
@@ -142,11 +235,30 @@ export function InstanceWheel({
       ? shortestWrappedDelta(curMod, idx, count)
       : idx - curMod
     if (delta !== 0) {
+      pulseReveal(950)
       targetPosRef.current = Math.round(targetPosRef.current) + delta
-      startAnimate()
+      startAnimateRef.current()
     }
     onSelect(targetId)
   }
+
+  const handleMouseEnter = () => {
+    if (leaveTimerRef.current !== null) {
+      window.clearTimeout(leaveTimerRef.current)
+      leaveTimerRef.current = null
+    }
+    if (count > 1) setHovered(true)
+  }
+
+  const handleMouseLeave = () => {
+    if (leaveTimerRef.current !== null) window.clearTimeout(leaveTimerRef.current)
+    leaveTimerRef.current = window.setTimeout(() => {
+      leaveTimerRef.current = null
+      setHovered(false)
+    }, 150)
+  }
+
+  const { pos: displayPos, expand } = frame
 
   // 计算当前可见槽位（最多前后 2 张；实例数少时不重复渲染）
   const centerSlot = Math.round(displayPos)
@@ -159,7 +271,13 @@ export function InstanceWheel({
   }
 
   return (
-    <div className="wheel-panel" ref={wheelBoxRef} title={count > 1 ? t('home.wheelInstHint') : undefined}>
+    <div
+      className={`wheel-panel${shouldExpand ? ' expanded' : ''}`}
+      ref={wheelBoxRef}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      title={count > 1 ? t('home.wheelInstHint') : undefined}
+    >
       {/* 顶部右侧：手动完整列表选择 + 计数 */}
       <div className="wheel-toolbar">
         <div className="home-picker" ref={menuRef}>
@@ -233,7 +351,16 @@ export function InstanceWheel({
 
       {/* 弧形导轨 + 轮盘卡片舞台 */}
       <div className="wheel-stage">
-        <svg className="wheel-arc" viewBox="0 0 64 360" fill="none" aria-hidden="true">
+        <svg
+          className="wheel-arc"
+          viewBox="0 0 64 360"
+          fill="none"
+          aria-hidden="true"
+          style={{
+            opacity: Number(expand.toFixed(3)),
+            transform: `translate3d(${((1 - expand) * -18).toFixed(1)}px, 0, 0) scaleY(${(0.76 + 0.24 * expand).toFixed(3)})`,
+          }}
+        >
           <path d="M56 16 Q6 180 56 344" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.28" />
           <circle cx="31" cy="180" r="4.5" fill="var(--primary)" />
           <circle cx="31" cy="180" r="9" stroke="var(--primary)" strokeWidth="1.5" opacity="0.32" />
@@ -245,12 +372,17 @@ export function InstanceWheel({
             const item = instances[idx]
             const offset = slot - displayPos
             const abs = Math.abs(offset)
-            const isActive = abs < 0.35
-            const ty = offset * 108
-            const tx = abs * abs * 22
-            const scale = Math.max(0.76, 1 - abs * 0.13)
-            const opacity = Math.max(0, 1 - abs * 0.48)
-            const blur = isActive ? 0 : Math.min(2.6, abs * 1.35)
+            const focus = Math.max(0, Math.min(1, 1 - abs / 0.72))
+            const isCenter = abs < 0.42
+            const ty = offset * (38 + 88 * expand)
+            const tx = (1 - expand) * -22 + abs * abs * 24 * expand
+            const baseScale = Math.max(0.76, 1 - abs * 0.14)
+            const scale = baseScale * (focus + (1 - focus) * (0.9 + 0.1 * expand))
+            const wheelOpacity = Math.max(0, 1 - abs * 0.43)
+            const opacity = focus >= 0.99 ? 1 : Math.min(1, focus + (1 - focus) * wheelOpacity * expand)
+            const baseBlur = Math.max(0, (abs - 0.12) * 1.45)
+            const blur = Math.min(3.6, baseBlur + (1 - expand) * (1 - focus) * 2.4)
+            const hidden = opacity < 0.03
             const showVer =
               shouldShowMcVersionBadge(item.name, item.mcVersion) &&
               item.name.trim().toLowerCase() !== item.mcVersion.trim().toLowerCase()
@@ -258,21 +390,23 @@ export function InstanceWheel({
             return (
               <div
                 key={slot}
-                className={`card wheel-card${isActive ? ' active' : ' inactive'}`}
+                className={`card wheel-card${isCenter ? ' active' : ' inactive'}`}
                 style={{
                   transform: `translate3d(${tx.toFixed(1)}px, calc(-50% + ${ty.toFixed(1)}px), 0) scale(${scale.toFixed(3)})`,
                   opacity: Number(opacity.toFixed(3)),
-                  filter: blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : 'none',
+                  filter: blur > 0.06 ? `blur(${blur.toFixed(2)}px)` : 'none',
                   zIndex: Math.round(20 - abs * 5),
+                  visibility: hidden ? 'hidden' : 'visible',
+                  pointerEvents: hidden ? 'none' : 'auto',
                 }}
                 onClick={() => {
-                  if (!isActive) spinBy(slot - Math.round(targetPosRef.current))
+                  if (!isCenter) spinBy(slot - Math.round(targetPosRef.current))
                 }}
                 role="button"
-                tabIndex={isActive ? 0 : -1}
+                tabIndex={isCenter ? 0 : -1}
               >
                 <div className="wheel-card-top">
-                  <InstanceIcon kind={item.icon} version={item.mcVersion} size={isActive ? 'md' : 'sm'} instanceId={item.id} hasCustomIcon={item.hasCustomIcon} />
+                  <InstanceIcon kind={item.icon} version={item.mcVersion} size="md" instanceId={item.id} hasCustomIcon={item.hasCustomIcon} />
                   <div className="meta">
                     <div className="home-inst-name">
                       <TagDot tag={item.tag} />
@@ -288,32 +422,37 @@ export function InstanceWheel({
                   </div>
                 </div>
 
-                {isActive && (
-                  <div className="wheel-card-foot">
-                    <span className="home-last-played">
-                      {item.lastPlayed ? t('home.lastPlayed', { date: item.lastPlayed }) : t('inst.neverPlayed')}
-                    </span>
-                    <div className="home-inst-ops">
-                      <button
-                        type="button"
-                        className="btn quiet sm"
-                        onClick={e => { e.stopPropagation(); app.openDetail(item.id, 'settings') }}
-                      >
-                        <Icon name="settings" size={14} />{t('common.details')}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn quiet sm"
-                        onClick={e => {
-                          e.stopPropagation()
-                          openInstanceDir(item.id).catch(err => app.toast(String(err), 'danger'))
-                        }}
-                      >
-                        <Icon name="folder" size={14} />{t('common.dir')}
-                      </button>
-                    </div>
+                <div
+                  className="wheel-card-foot"
+                  style={{
+                    opacity: Number(focus.toFixed(3)),
+                    transform: `translate3d(0, ${((1 - focus) * 4).toFixed(1)}px, 0)`,
+                    pointerEvents: focus > 0.65 ? 'auto' : 'none',
+                  }}
+                >
+                  <span className="home-last-played">
+                    {item.lastPlayed ? t('home.lastPlayed', { date: item.lastPlayed }) : t('inst.neverPlayed')}
+                  </span>
+                  <div className="home-inst-ops">
+                    <button
+                      type="button"
+                      className="btn quiet sm"
+                      onClick={e => { e.stopPropagation(); app.openDetail(item.id, 'settings') }}
+                    >
+                      <Icon name="settings" size={14} />{t('common.details')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn quiet sm"
+                      onClick={e => {
+                        e.stopPropagation()
+                        openInstanceDir(item.id).catch(err => app.toast(String(err), 'danger'))
+                      }}
+                    >
+                      <Icon name="folder" size={14} />{t('common.dir')}
+                    </button>
                   </div>
-                )}
+                </div>
               </div>
             )
           })}
