@@ -82,3 +82,11 @@ PomeloLauncher/
 PomeloLauncher follows SemVer 2.0.0; see [Versioning & Release Policy](VERSIONING.md) for details.
 
 Co-created by **youziawa** and **Gemini**. Licensed under the [MIT License](../LICENSE).
+
+---
+
+## Support & Sponsorship
+
+This project is completely open-source and free to use. If you find **PomeloLauncher** helpful, you are welcome to support its ongoing development and maintenance through voluntary sponsorship on Afdian:
+
+[![Sponsor on Afdian](https://img.shields.io/badge/Afdian-Sponsor-946CE6?style=for-the-badge)](https://ifdian.net/a/youziawa)
