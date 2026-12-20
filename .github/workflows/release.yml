@@ -166,6 +166,7 @@ jobs:
     needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -176,12 +177,35 @@ jobs:
         run: |
           sha256sum pomelo-launcher-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Extract Release Notes from CHANGELOG.md
+        id: changelog
+        shell: bash
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$VER" '
+              BEGIN { found = 0; prefix = "## [" ver "]" }
+              index($0, prefix) == 1 { found = 1; next }
+              found && index($0, "## [") == 1 { exit }
+              found { print }
+            ' CHANGELOG.md | sed '/./,$!d' > release-notes.md
+          fi
+          if [ -s release-notes.md ]; then
+            echo "has_notes=true" >> "$GITHUB_OUTPUT"
+            echo "Extracted release notes for $VER:"
+            cat release-notes.md
+          else
+            echo "has_notes=false" >> "$GITHUB_OUTPUT"
+            echo "No CHANGELOG.md section found for $VER, falling back to generate_release_notes."
+          fi
       - name: Upload GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           prerelease: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease) || (github.event_name != 'workflow_dispatch' && contains(github.ref_name, '-')) }}
-          generate_release_notes: true
+          body_path: ${{ steps.changelog.outputs.has_notes == 'true' && 'release-notes.md' || '' }}
+          generate_release_notes: ${{ steps.changelog.outputs.has_notes != 'true' }}
           files: |
             all-artifacts/pomelo-launcher-*
             all-artifacts/SHA256SUMS.txt
