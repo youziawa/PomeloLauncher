@@ -1,6 +1,6 @@
 [package]
 name = "pomelo-launcher"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "PomeloLauncher 桌面外壳（Tauri 2，Windows 需 MSVC 工具链）"
