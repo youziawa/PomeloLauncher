@@ -44,15 +44,87 @@ pub(crate) fn game_running(state: State<AppState>) -> Option<u32> {
     is_game_running(&state)
 }
 
-#[tauri::command]
-pub(crate) fn stop_game(state: State<AppState>) -> Result<(), String> {
-    let mut guard = state.game.lock().map_err(|e| e.to_string())?;
-    if let Some(child) = guard.as_mut() {
-        child.kill().map_err(|e| e.to_string())?;
-        let _ = child.wait();
-        *guard = None;
+#[cfg(windows)]
+fn request_graceful_close(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    };
+
+    struct Target {
+        pid: u32,
+        sent: bool,
     }
-    Ok(())
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let target = &mut *(lparam as *mut Target);
+        let mut win_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_pid == target.pid && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
+            target.sent = true;
+        }
+        TRUE
+    }
+
+    let mut target = Target { pid, sent: false };
+    // SAFETY: target 在整个 EnumWindows 同步回调期间有效且独占可变访问。
+    unsafe {
+        EnumWindows(Some(enum_proc), (&mut target as *mut Target) as LPARAM);
+    }
+    target.sent
+}
+
+#[cfg(not(windows))]
+fn request_graceful_close(_pid: u32) -> bool {
+    false
+}
+
+#[tauri::command]
+pub(crate) async fn stop_game(state: State<'_, AppState>) -> Result<(), String> {
+    let slot = state.game.clone();
+    let user_stopped = state.game_user_stopped.clone();
+    tokio::task::spawn_blocking(move || {
+        user_stopped.store(true, Ordering::SeqCst);
+        let pid = {
+            let mut guard = slot.lock().map_err(|e| e.to_string())?;
+            match guard.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(_)) => return Ok(()),
+                    _ => child.id(),
+                },
+                None => return Ok(()),
+            }
+        };
+
+        // 优先发送 WM_CLOSE 让游戏正常保存世界并以退出码 0 退出，避免触发整合包崩溃助手误报
+        if request_graceful_close(pid) {
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(150));
+                let exited = slot
+                    .lock()
+                    .map(|mut g| match g.as_mut() {
+                        Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+                        None => true,
+                    })
+                    .unwrap_or(true);
+                if exited {
+                    return Ok(());
+                }
+            }
+        }
+
+        // 游戏无窗口或超时无响应时兜底强杀；进程收割与 game-exit 事件统一由 spawn_game_watcher 完成
+        let mut guard = slot.lock().map_err(|e| e.to_string())?;
+        if let Some(child) = guard.as_mut() {
+            if matches!(child.try_wait(), Ok(None)) {
+                let _ = child.kill();
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 async fn resolve_and_refresh_account(
@@ -235,6 +307,8 @@ fn spawn_game_watcher(
     vis: String,
 ) {
     let slot = state.game.clone();
+    let user_stopped = state.game_user_stopped.clone();
+    user_stopped.store(false, Ordering::SeqCst);
     if let Ok(mut guard) = slot.lock() {
         if let Some(mut old) = guard.take() {
             let _ = old.kill();
@@ -262,7 +336,7 @@ fn spawn_game_watcher(
     let data_root = state.data_root.clone();
     let started = Instant::now();
     std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(700));
+        std::thread::sleep(Duration::from_millis(300));
         let mut guard = match slot.lock() {
             Ok(g) => g,
             Err(_) => break,
@@ -275,9 +349,11 @@ fn spawn_game_watcher(
             },
             None => break,
         };
-        if let Some(code) = exited {
+        if let Some(raw_code) = exited {
             *guard = None;
             drop(guard);
+            let stopped_by_user = user_stopped.swap(false, Ordering::SeqCst);
+            let code = if stopped_by_user { 0 } else { raw_code };
             let elapsed = started.elapsed().as_secs();
             let diagnosis =
                 core_launch::finalize_game_exit(&launcher_root, &data_root, &watch_inst_id, code, elapsed);

@@ -358,7 +358,6 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
     stopDesktopGame()
       .then(() => {
         setDLaunch({ instanceId: null, pid: null, startedAt: 0 })
-        toast(translate('toast.gameStopped'), 'info')
       })
       .catch(e => toast(translate('toast.stopFailed', { err: String(e) }), 'danger'))
   }, [toast])

@@ -49,6 +49,7 @@ fn main() {
             store,
             data_root,
             game: Arc::new(Mutex::new(None)),
+            game_user_stopped: Arc::new(AtomicBool::new(false)),
             tasks: Arc::new(Mutex::new(HashMap::new())),
             launch_cancel: Arc::new(AtomicBool::new(false)),
             installing_instances: Arc::new(Mutex::new(HashSet::new())),
