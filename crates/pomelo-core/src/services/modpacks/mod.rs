@@ -100,9 +100,14 @@ pub(crate) async fn resolve_curse_pack_files(
     emit(0);
 
     let file_ids: Vec<i64> = files.iter().map(|f| f.file_id).collect();
-    let mut batch_map = crate::curseforge::batch_resolve_files(api_key, &file_ids)
-        .await
-        .unwrap_or_default();
+    let mut batch_map = match crate::curseforge::batch_resolve_files(api_key, &file_ids).await {
+        Ok(map) => map,
+        Err(crate::error::PomeloError::Auth(msg)) => return Err(msg),
+        Err(e) => {
+            tracing::warn!("CurseForge 批量解析文件清单失败，回退逐项查询：{e}");
+            std::collections::HashMap::new()
+        }
+    };
 
     let mut ready: Vec<(crate::packs::CurseFileRef, String, crate::curseforge::CurseFile)> =
         Vec::with_capacity(total);
@@ -159,13 +164,38 @@ pub(crate) async fn resolve_curse_pack_files(
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    let class_map = if zip_mod_ids.is_empty() {
+    let mut class_map = if zip_mod_ids.is_empty() {
         std::collections::HashMap::new()
     } else {
-        crate::curseforge::batch_project_class_ids(api_key, &zip_mod_ids)
-            .await
-            .unwrap_or_default()
+        match crate::curseforge::batch_project_class_ids(api_key, &zip_mod_ids).await {
+            Ok(map) => map,
+            Err(e) => {
+                tracing::warn!("CurseForge 批量查询 .zip 项目分类失败，回退逐项查询：{e}");
+                std::collections::HashMap::new()
+            }
+        }
     };
+    let missing_zip_ids: Vec<i64> = zip_mod_ids
+        .into_iter()
+        .filter(|id| !class_map.contains_key(id))
+        .collect();
+    if !missing_zip_ids.is_empty() {
+        let sem = Arc::new(tokio::sync::Semaphore::new(8));
+        let mut js = tokio::task::JoinSet::new();
+        for mid in missing_zip_ids {
+            let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
+            let key = api_key.to_string();
+            js.spawn(async move {
+                let _permit = permit;
+                (mid, crate::curseforge::project_class_id(&key, mid).await)
+            });
+        }
+        while let Some(res) = js.join_next().await {
+            if let Ok((mid, Some(cid))) = res {
+                class_map.insert(mid, cid);
+            }
+        }
+    }
 
     let mut items = Vec::with_capacity(total);
     let mut managed = Vec::with_capacity(total);

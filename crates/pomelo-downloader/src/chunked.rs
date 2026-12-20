@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 
 pub(crate) fn chunk_parts_for(total: u64) -> u64 {
     if total >= 128 * 1024 * 1024 {
-        16
+        10
     } else if total >= 32 * 1024 * 1024 {
-        12
-    } else if total >= 16 * 1024 * 1024 {
         8
+    } else if total >= 16 * 1024 * 1024 {
+        6
     } else {
         4
     }
