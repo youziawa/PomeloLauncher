@@ -195,7 +195,7 @@ pub async fn update_modpack(
     let pack_path = dl_item.target.clone();
     let sink_dl = Arc::clone(sink);
     let tid_cb = task_id.map(str::to_string);
-    Downloader::new(cfg.source != "official", 4)
+    Downloader::new(cfg.source != "official", cfg.concurrency.max(8))
         .download_controlled_with_progress(&dl_item, ctrl, move |bytes, total| {
             let tot = total.unwrap_or(0) as usize;
             let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };

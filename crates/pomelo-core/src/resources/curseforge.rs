@@ -285,6 +285,57 @@ pub async fn resolve_download(api_key: &str, mod_id: i64, file_id: i64) -> Resul
     Ok((url, file))
 }
 
+/// 批量查询 CurseForge 文件元信息与官方 `downloadUrl`（`POST /v1/mods/files`，每批最多 200 个）。
+/// 返回 `file_id -> (官方 downloadUrl, CurseFile)`；`downloadUrl` 为 `None` 表示作者限制第三方直接下载。
+pub async fn batch_resolve_files(
+    api_key: &str,
+    file_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, (Option<String>, CurseFile)>> {
+    let mut out = std::collections::HashMap::with_capacity(file_ids.len());
+    if file_ids.is_empty() {
+        return Ok(out);
+    }
+    let url = format!("{CURSEFORGE_API}/mods/files");
+    for chunk in file_ids.chunks(200) {
+        let body = serde_json::json!({ "fileIds": chunk });
+        let wrapped: ApiList<CfFile> = post_json(api_key, &url, &body).await?;
+        for raw in wrapped.data {
+            let dl_url = raw
+                .download_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| u.starts_with("https://"))
+                .map(str::to_string);
+            let mut file = CurseFile::from(raw);
+            if let Ok(safe) = safe_file_name(&file.file_name) {
+                file.file_name = safe;
+                out.insert(file.id, (dl_url, file));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 批量查询 CurseForge 项目的 `classId`（`POST /v1/mods`，用于识别整合包内的材质包/光影 `.zip`）。
+pub async fn batch_project_class_ids(
+    api_key: &str,
+    mod_ids: &[i64],
+) -> Result<std::collections::HashMap<i64, i32>> {
+    let mut out = std::collections::HashMap::with_capacity(mod_ids.len());
+    if mod_ids.is_empty() {
+        return Ok(out);
+    }
+    let url = format!("{CURSEFORGE_API}/mods");
+    for chunk in mod_ids.chunks(200) {
+        let body = serde_json::json!({ "modIds": chunk });
+        let wrapped: ApiList<CfMod> = post_json(api_key, &url, &body).await?;
+        for m in wrapped.data {
+            out.insert(m.id, m.class_id);
+        }
+    }
+    Ok(out)
+}
+
 /// 查询 CurseForge 项目的 classId（用于识别整合包内的材质包/光影 `.zip`）。
 pub async fn project_class_id(api_key: &str, mod_id: i64) -> Option<i32> {
     let url = format!("{CURSEFORGE_API}/mods/{mod_id}");
@@ -637,6 +688,8 @@ struct CfFile {
     file_length: u64,
     #[serde(default)]
     file_fingerprint: Option<u32>,
+    #[serde(default)]
+    download_url: Option<String>,
     #[serde(default)]
     game_versions: Vec<String>,
     #[serde(default)]

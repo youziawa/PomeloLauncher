@@ -133,8 +133,11 @@ impl NetStore {
 
     fn downloader_client(&self) -> reqwest::Client {
         self.get_or_build(&self.downloader, || {
+            // 下载专用客户端使用 HTTP/1.1：避免高并发文件/分片在 Cloudflare/S3 等国际 CDN 上
+            // 被 HTTP/2 复用到同一条 TCP 连接，从而突破单连接拥塞窗口导致的 2~3MB/s 限速。
             reqwest::Client::builder()
                 .user_agent("PomeloLauncher/0.1")
+                .http1_only()
                 .pool_max_idle_per_host(64)
                 .pool_idle_timeout(Duration::from_secs(60))
                 .tcp_nodelay(true)
@@ -146,8 +149,11 @@ impl NetStore {
 
     fn api_client(&self) -> Result<reqwest::Client, reqwest::Error> {
         self.get_or_build(&self.api, || {
+            // 使用 HTTP/1.1 连接池，规避系统代理（如 Clash）经 Cloudflare 访问 Modrinth API 时
+            // 偶发 HTTP/2 流重置导致的 `error decoding response body`。
             reqwest::Client::builder()
                 .user_agent(core_user_agent())
+                .http1_only()
                 .pool_max_idle_per_host(16)
                 .pool_idle_timeout(Duration::from_secs(60))
                 .tcp_nodelay(true)

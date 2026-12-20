@@ -1,48 +1,60 @@
 //! Modrinth 开放 API：项目版本查询与文件下载信息（无需 API key）。
 
 use crate::error::{PomeloError, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::HashMap;
+use std::time::Duration;
 
 pub const MODRINTH_API: &str = "https://api.modrinth.com/v2";
+
+fn null_to_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModrinthFile {
     pub url: String,
     pub filename: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub primary: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub size: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub hashes: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModrinthVersion {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub project_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     pub version_number: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     pub files: Vec<ModrinthFile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub game_versions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub loaders: Vec<String>,
-    #[serde(rename = "version_type", default)]
+    #[serde(rename = "version_type", default, deserialize_with = "null_to_default")]
     pub version_type: String,
-    #[serde(rename = "date_published", default)]
+    #[serde(rename = "date_published", default, deserialize_with = "null_to_default")]
     pub date_published: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub dependencies: Vec<ModDependency>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModDependency {
+    #[serde(default, deserialize_with = "null_to_default")]
     pub project_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     pub dependency_type: String,
 }
 
@@ -54,6 +66,47 @@ impl ModrinthVersion {
 
 fn client() -> Result<reqwest::Client> {
     crate::shared_http_client()
+}
+
+/// 弹性 GET JSON：区分网络/流解码瞬断与 JSON 结构错误，瞬断时自动重试并在重试时回退 `Accept-Encoding: identity`。
+async fn get_json_resilient<T: serde::de::DeserializeOwned>(
+    url: &str,
+    query: &[(&str, String)],
+) -> Result<T> {
+    let cli = client()?;
+    let mut last_err: Option<PomeloError> = None;
+    for attempt in 0..3usize {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(200 * attempt as u64)).await;
+        }
+        let mut req = cli.get(url).timeout(Duration::from_secs(20));
+        if !query.is_empty() {
+            req = req.query(query);
+        }
+        if attempt > 0 {
+            req = req.header(reqwest::header::ACCEPT_ENCODING, "identity");
+        }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(PomeloError::Http(e));
+                continue;
+            }
+        };
+        let resp = match resp.error_for_status() {
+            Ok(r) => r,
+            Err(e) => return Err(PomeloError::Http(e)),
+        };
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = Some(PomeloError::Http(e));
+                continue;
+            }
+        };
+        return serde_json::from_slice(&bytes).map_err(PomeloError::Json);
+    }
+    Err(last_err.unwrap_or_else(|| PomeloError::Verify("Modrinth 请求失败".into())))
 }
 
 /// 列出项目版本。`game_version` / `loader` 为空则不过滤。最多返回 80 条，新的在前。
@@ -68,8 +121,7 @@ pub async fn list_versions(
 
 pub async fn version_by_id(id: &str) -> Result<ModrinthVersion> {
     let url = format!("{}/version/{}", MODRINTH_API, id);
-    let resp = client()?.get(&url).send().await?.error_for_status()?;
-    Ok(resp.json().await?)
+    get_json_resilient(&url, &[]).await
 }
 
 async fn fetch_versions(
@@ -77,20 +129,15 @@ async fn fetch_versions(
     game_version: Option<&str>,
     loader: Option<&str>,
 ) -> Result<Vec<ModrinthVersion>> {
-    let mut url = format!("{}/project/{}/version", MODRINTH_API, slug);
-    let mut params: Vec<String> = Vec::new();
+    let url = format!("{}/project/{}/version", MODRINTH_API, slug);
+    let mut query: Vec<(&str, String)> = Vec::new();
     if let Some(gv) = game_version.filter(|s| !s.is_empty()) {
-        params.push(format!("game_versions=[\"{}\"]", gv));
+        query.push(("game_versions", format!("[\"{gv}\"]")));
     }
     if let Some(l) = loader.filter(|s| !s.is_empty()) {
-        params.push(format!("loaders=[\"{}\"]", l));
+        query.push(("loaders", format!("[\"{l}\"]")));
     }
-    if !params.is_empty() {
-        url.push('?');
-        url.push_str(&params.join("&"));
-    }
-    let resp = client()?.get(&url).send().await?.error_for_status()?;
-    Ok(resp.json().await?)
+    get_json_resilient(&url, &query).await
 }
 
 /// 查询项目兼容指定 MC 版本/加载器的最新版本（列表第一项）
@@ -125,13 +172,8 @@ pub async fn required_projects(version_id: &str) -> Result<Vec<RequiredProject>>
         return Ok(Vec::new());
     }
     let packed = serde_json::to_string(&ids)?;
-    let resp = client()?
-        .get(format!("{MODRINTH_API}/projects"))
-        .query(&[("ids", packed)])
-        .send()
-        .await?
-        .error_for_status()?;
-    let projects: Vec<ProjectBrief> = resp.json().await?;
+    let url = format!("{MODRINTH_API}/projects");
+    let projects: Vec<ProjectBrief> = get_json_resilient(&url, &[("ids", packed)]).await?;
     Ok(projects
         .into_iter()
         .map(|p| RequiredProject {
@@ -145,7 +187,9 @@ pub async fn required_projects(version_id: &str) -> Result<Vec<RequiredProject>>
 #[derive(Deserialize)]
 struct ProjectBrief {
     id: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     slug: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     title: String,
 }
 
@@ -223,40 +267,47 @@ pub async fn search_projects(query: &str, project_type: Option<&str>) -> Result<
 /// 带版本、加载器、分类标签与排序的 Modrinth 搜索。
 pub async fn search_projects_filtered(params: &ModrinthSearchParams<'_>) -> Result<Vec<ModrinthHit>> {
     let index = map_sort_index(params.sort);
-    let mut req = client()?
-        .get(format!("{MODRINTH_API}/search"))
-        .query(&[("limit", "24"), ("query", params.query.trim()), ("index", index)]);
+    let mut query = vec![
+        ("limit", "24".to_string()),
+        ("query", params.query.trim().to_string()),
+        ("index", index.to_string()),
+    ];
     if let Some(facets) = build_search_facets(
         params.project_type,
         params.game_version,
         params.loader,
         params.category_tag,
     ) {
-        req = req.query(&[("facets", facets)]);
+        query.push(("facets", facets));
     }
-    let resp = req.timeout(std::time::Duration::from_secs(15)).send().await?.error_for_status()?;
-    let body: SearchBody = resp.json().await?;
+    let url = format!("{MODRINTH_API}/search");
+    let body: SearchBody = get_json_resilient(&url, &query).await?;
     Ok(body.hits.into_iter().map(ModrinthHit::from).collect())
 }
 
 #[derive(Deserialize)]
 struct SearchBody {
+    #[serde(default, deserialize_with = "null_to_default")]
     hits: Vec<SearchHit>,
 }
 
 #[derive(Deserialize)]
 struct SearchHit {
+    #[serde(default, deserialize_with = "null_to_default")]
     slug: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     title: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     description: String,
+    #[serde(default, deserialize_with = "null_to_default")]
     downloads: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     icon_url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     project_type: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     versions: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_to_default")]
     categories: Vec<String>,
 }
 
@@ -349,5 +400,32 @@ mod tests {
         assert_eq!(map_sort_index(Some("updated")), "updated");
         assert_eq!(map_sort_index(Some("relevance")), "relevance");
         assert_eq!(map_sort_index(None), "relevance");
+    }
+
+    #[test]
+    fn tolerates_null_fields_in_search_and_dependencies() {
+        let raw_search = r#"{
+            "hits": [{
+                "slug": "no-icon-pack",
+                "title": "No Icon Pack",
+                "description": null,
+                "downloads": null,
+                "icon_url": null,
+                "project_type": "modpack",
+                "versions": null,
+                "categories": null
+            }]
+        }"#;
+        let body: SearchBody = serde_json::from_str(raw_search).unwrap();
+        assert_eq!(body.hits.len(), 1);
+        assert_eq!(body.hits[0].slug, "no-icon-pack");
+        assert_eq!(body.hits[0].icon_url, "");
+        assert_eq!(body.hits[0].description, "");
+        assert!(body.hits[0].versions.is_empty());
+
+        let raw_dep = r#"{"project_id": null, "dependency_type": "required"}"#;
+        let dep: ModDependency = serde_json::from_str(raw_dep).unwrap();
+        assert_eq!(dep.project_id, "");
+        assert_eq!(dep.dependency_type, "required");
     }
 }

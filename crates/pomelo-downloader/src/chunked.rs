@@ -14,17 +14,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) fn chunk_parts_for(total: u64) -> u64 {
-    if total >= 64 * 1024 * 1024 {
-        8
+    if total >= 128 * 1024 * 1024 {
+        16
+    } else if total >= 32 * 1024 * 1024 {
+        12
     } else if total >= 16 * 1024 * 1024 {
-        6
+        8
     } else {
         4
     }
 }
 
 impl Downloader {
-    pub(crate) async fn probe_range_size(&self, url: &str, ctrl: &DownloadControl) -> DlResult<u64> {
+    pub(crate) async fn probe_range_size(&self, url: &str, ctrl: &DownloadControl) -> DlResult<(u64, String)> {
         let resp = tokio::select! {
             biased;
             _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
@@ -35,6 +37,7 @@ impl Downloader {
         if !resp.status().is_success() {
             return Err(DlError::Verify("HEAD failed".into()));
         }
+        let final_url = resp.url().to_string();
         let accepts = resp
             .headers()
             .get(reqwest::header::ACCEPT_RANGES)
@@ -47,7 +50,7 @@ impl Downloader {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
         if accepts && len >= CHUNK_THRESHOLD {
-            Ok(len)
+            Ok((len, final_url))
         } else {
             Err(DlError::Verify("range unsupported".into()))
         }

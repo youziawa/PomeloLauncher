@@ -254,14 +254,17 @@ impl Downloader {
             && (item.size.is_some_and(|s| s >= CHUNK_THRESHOLD)
                 || (item.size.is_none() && probe_unknown_size));
         if should_try_chunked {
-            if let Ok(total) = self.probe_range_size(url, ctrl).await {
+            if let Ok((total, resolved_url)) = self.probe_range_size(url, ctrl).await {
                 if let Some(dt) = discovered_total {
                     if total > 0 {
                         dt.store(total, Ordering::Relaxed);
                     }
                 }
                 if total >= CHUNK_THRESHOLD {
-                    match self.fetch_chunked_inplace(url, &part, total, bytes_done, ctrl, on_bytes).await {
+                    match self
+                        .fetch_chunked_inplace(&resolved_url, &part, total, bytes_done, ctrl, on_bytes)
+                        .await
+                    {
                         Ok(()) => return self.finish_part_async(&part, item, None).await,
                         Err(DlError::Cancelled) => {
                             let _ = std::fs::remove_file(&part);

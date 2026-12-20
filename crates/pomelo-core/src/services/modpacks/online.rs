@@ -44,7 +44,7 @@ pub async fn install_online_modpack(
         .and_then(|s| s.to_str())
         .unwrap_or("modpack")
         .to_string();
-    Downloader::new(cfg.source != "official", 4)
+    Downloader::new(cfg.source != "official", cfg.concurrency.max(8))
         .download_controlled_with_progress(&dl_item, ctrl, move |bytes, total| {
             let tot = total.unwrap_or(0) as usize;
             let cur = if tot > 0 { (bytes as usize).min(tot) } else { 0 };
