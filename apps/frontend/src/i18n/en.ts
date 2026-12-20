@@ -131,6 +131,8 @@ export const en: Record<I18nKey, string> = {
   'home.accAuthlib': '{server} · Yggdrasil',
   'home.prevAcc': 'Previous account',
   'home.nextAcc': 'Next account',
+  'home.prevInst': 'Previous instance',
+  'home.nextInst': 'Next instance',
   'home.switchAcc': 'Switch Account',
   'home.otherInstances': 'Other Instances',
   'home.allInstances': 'All Instances',

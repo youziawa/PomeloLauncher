@@ -135,6 +135,8 @@ export const zhHans = {
   'home.accAuthlib': '{server} · 外置登录',
   'home.prevAcc': '上一个账户',
   'home.nextAcc': '下一个账户',
+  'home.prevInst': '上一个实例',
+  'home.nextInst': '下一个实例',
   'home.switchAcc': '切换账户',
   'home.otherInstances': '其他实例',
   'home.allInstances': '全部实例',

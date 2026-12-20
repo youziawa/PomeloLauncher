@@ -131,6 +131,8 @@ export const zhHant: Record<I18nKey, string> = {
   'home.accAuthlib': '{server} · 外置登入',
   'home.prevAcc': '上一個帳戶',
   'home.nextAcc': '下一個帳戶',
+  'home.prevInst': '上一個實例',
+  'home.nextInst': '下一個實例',
   'home.switchAcc': '切換帳戶',
   'home.otherInstances': '其他實例',
   'home.allInstances': '全部實例',
