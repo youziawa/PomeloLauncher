@@ -136,7 +136,7 @@ export default function Home() {
             </div>
             <div className="inst-ops">
               <button className="btn ghost sm" onClick={() => app.go('instances')}><Icon name="grid" size={14} />{t('common.switch')}</button>
-              <button className="btn quiet sm" onClick={() => { app.openDetail(inst.id); app.go('instances') }}><Icon name="file" size={14} />{t('common.details')}</button>
+              <button className="btn quiet sm" onClick={() => app.openDetail(inst.id, 'settings')}><Icon name="file" size={14} />{t('common.details')}</button>
               <button className="btn quiet sm" onClick={() => {
                 openInstanceDir(inst.id).catch(e => app.toast(String(e), 'danger'))
               }}><Icon name="folder" size={14} />{t('common.dir')}</button>

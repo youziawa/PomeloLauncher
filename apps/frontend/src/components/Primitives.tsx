@@ -644,6 +644,15 @@ export function MemoryAllocator({
     setDraft(String(effectiveMB))
   }, [effectiveMB])
 
+  useEffect(() => {
+    if (!onRefreshSys) return
+    onRefreshSys()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') onRefreshSys()
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [onRefreshSys])
+
   const commitDraft = () => {
     const parsed = parseInt(draft, 10)
     if (Number.isNaN(parsed)) {

@@ -99,6 +99,18 @@ describe('AppProvider domain stores integration', () => {
     })
     expect(uiSnap!.page).toBe('settings')
 
+    act(() => {
+      uiSnap!.openDetail('1.21.4', 'settings')
+    })
+    expect(uiSnap!.page).toBe('instances')
+    expect(uiSnap!.detailId).toBe('1.21.4')
+    expect(uiSnap!.detailTabRequest).toBe('settings')
+
+    act(() => {
+      uiSnap!.clearDetailTabRequest()
+    })
+    expect(uiSnap!.detailTabRequest).toBeNull()
+
     // 模拟实时游戏日志事件进入 LaunchContext
     act(() => {
       listeners.get('game-log')?.({ payload: { id: '1.21.4', line: '[main/INFO] Started' } })

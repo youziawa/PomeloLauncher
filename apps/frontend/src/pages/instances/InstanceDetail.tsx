@@ -1,6 +1,7 @@
 /* 实例详情页壳：头部信息、目录菜单与 8 个真文件系统 Tab */
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../../store/AppStore'
+import type { InstanceDetailTab } from '../../store/UiContext'
 import { Icon, InstanceIcon, LoaderChip, Empty, DropdownMenu, TagDot } from '../../components/Primitives'
 import { shouldShowMcVersionBadge } from '../../utils/mcVersion'
 import { openInstanceSubdir } from '../../api/desktop'
@@ -13,20 +14,33 @@ import { ScreenshotsTab } from './detail/ScreenshotsTab'
 import { LogsTab } from './detail/LogsTab'
 import { SettingsTab } from './detail/SettingsTab'
 
-type TabId = 'mods' | 'resourcepacks' | 'shaders' | 'saves' | 'servers' | 'screenshots' | 'logs' | 'settings'
-
 export function InstanceDetail({ id }: { id: string }) {
   const app = useApp()
   const t = app.t
   const inst = app.instances.find(i => i.id === id)
-  const [tab, setTab] = useState<TabId>('mods')
+  const [tab, setTab] = useState<InstanceDetailTab>(() => app.detailTabRequest ?? 'mods')
+  const prevIdRef = useRef(id)
+
+  useEffect(() => {
+    if (app.detailTabRequest) {
+      setTab(app.detailTabRequest)
+      app.clearDetailTabRequest()
+      prevIdRef.current = id
+      return
+    }
+    if (prevIdRef.current !== id) {
+      setTab('mods')
+      prevIdRef.current = id
+    }
+  }, [id, app.detailTabRequest, app.clearDetailTabRequest])
+
   if (!inst) return <Empty title={t('detail.notFound')} action={<button className="btn soft" onClick={() => app.openDetail(null)}>{t('detail.backList')}</button>} />
 
   const openSub = (sub: string) => {
     openInstanceSubdir(id, sub).catch(e => app.toast(String(e), 'danger'))
   }
 
-  const TABS: { id: TabId; label: string }[] = [
+  const TABS: { id: InstanceDetailTab; label: string }[] = [
     { id: 'mods', label: t('tab.mods') },
     { id: 'resourcepacks', label: t('tab.resourcepacks') },
     { id: 'shaders', label: t('tab.shaders') },

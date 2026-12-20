@@ -56,6 +56,8 @@ export function useApp() {
     page: ui.page,
     go: ui.go,
     detailId: ui.detailId,
+    detailTabRequest: ui.detailTabRequest,
+    clearDetailTabRequest: ui.clearDetailTabRequest,
     openDetail: ui.openDetail,
     toasts: ui.toasts,
     toast: ui.toast,

@@ -19,13 +19,25 @@ export type ModalState =
   | { type: 'export-pack'; inst: Instance }
   | { type: 'preflight'; inst: Instance; report: PreflightReport; serverOverride?: string }
 
+export type InstanceDetailTab =
+  | 'mods'
+  | 'resourcepacks'
+  | 'shaders'
+  | 'saves'
+  | 'servers'
+  | 'screenshots'
+  | 'logs'
+  | 'settings'
+
 export interface UiContextValue {
   page: Page
   setPage: React.Dispatch<React.SetStateAction<Page>>
   go: (p: Page) => void
   detailId: string | null
   setDetailId: React.Dispatch<React.SetStateAction<string | null>>
-  openDetail: (id: string | null) => void
+  detailTabRequest: InstanceDetailTab | null
+  clearDetailTabRequest: () => void
+  openDetail: (id: string | null, initialTab?: InstanceDetailTab) => void
   toasts: Toast[]
   toast: (text: string, kind?: Toast['kind']) => void
   modal: ModalState
@@ -48,6 +60,7 @@ const UiCtx = createContext<UiContextValue>(null as unknown as UiContextValue)
 export function UiProvider({ children }: { children: React.ReactNode }) {
   const [page, setPage] = useState<Page>('home')
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [detailTabRequest, setDetailTabRequest] = useState<InstanceDetailTab | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [modal, setModal] = useState<ModalState>(null)
   const [showOnboarding, setShowOnboarding] = useState(false)
@@ -63,6 +76,15 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
   const go = useCallback((p: Page) => {
     setPage(p)
     setDetailId(null)
+    setDetailTabRequest(null)
+  }, [])
+
+  const clearDetailTabRequest = useCallback(() => setDetailTabRequest(null), [])
+
+  const openDetail = useCallback((id: string | null, initialTab?: InstanceDetailTab) => {
+    setDetailId(id)
+    setDetailTabRequest(id ? (initialTab ?? null) : null)
+    if (id) setPage('instances')
   }, [])
 
   const openModal = useCallback((m: ModalState) => setModal(m), [])
@@ -96,7 +118,7 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<UiContextValue>(() => ({
     page, setPage, go,
-    detailId, setDetailId, openDetail: setDetailId,
+    detailId, setDetailId, detailTabRequest, clearDetailTabRequest, openDetail,
     toasts, toast,
     modal, openModal, closeModal,
     showOnboarding, setShowOnboarding, openOnboarding,
@@ -104,7 +126,8 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
     openGlobalLaunchSettings, openNetworkSettings,
     pendingResCat, consumePendingResCat, openJavaDownload,
   }), [
-    page, go, detailId, toasts, toast, modal, openModal, closeModal,
+    page, go, detailId, detailTabRequest, clearDetailTabRequest, openDetail,
+    toasts, toast, modal, openModal, closeModal,
     showOnboarding, openOnboarding, settingsCatRequest, clearSettingsCatRequest,
     openGlobalLaunchSettings, openNetworkSettings, pendingResCat, consumePendingResCat, openJavaDownload,
   ])
