@@ -1,0 +1,137 @@
+/* ============================================================
+   Pomelo Garden — 设计令牌与全局样式（企划书 §6 / DESIGN.md）
+   ============================================================ */
+
+:root {
+  --radius-card: 14px;
+  --radius-ctl: 10px;
+  --radius-chip: 8px;
+  --space: 4px;
+  --page-pad: 24px;
+  --gap: 16px;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 200ms;
+  --font: "MiSans", "HarmonyOS Sans", system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --mono: Consolas, "JetBrains Mono", "Courier New", monospace;
+  --sidebar-w: 76px;
+  --titlebar-h: 44px;
+  --shadow-pop: 0 8px 28px rgba(30, 36, 22, 0.16), 0 2px 8px rgba(30, 36, 22, 0.10);
+  --shadow-win: 0 24px 64px rgba(25, 28, 22, 0.28), 0 4px 16px rgba(25, 28, 22, 0.18);
+}
+
+/* ---- 主题色预设（仅替换 primary 族） ---- */
+[data-accent="green"]  { --acc-l: #7BA23F; --acc-d: #A8C66C; --acc-press-l: #6A8F35; --acc-press-d: #B9D47E; }
+[data-accent="blue"]   { --acc-l: #4A90D9; --acc-d: #7FB2E5; --acc-press-l: #3D7CBE; --acc-press-d: #96C2EC; }
+[data-accent="orange"] { --acc-l: #E8853D; --acc-d: #F0A468; --acc-press-l: #CE7232; --acc-press-d: #F4B583; }
+[data-accent="pink"]   { --acc-l: #D96C8E; --acc-d: #E893AE; --acc-press-l: #C25A7B; --acc-press-d: #EFA8BF; }
+[data-accent="purple"] { --acc-l: #8B6FC9; --acc-d: #AC97DD; --acc-press-l: #7A5EB8; --acc-press-d: #BCA9E6; }
+[data-accent="teal"]   { --acc-l: #3FA69B; --acc-d: #6FC2B9; --acc-press-l: #358F86; --acc-press-d: #88CFC7; }
+[data-accent="graphite"]{ --acc-l: #6B7280; --acc-d: #9BA1AC; --acc-press-l: #5B6270; --acc-press-d: #ADB2BC; }
+[data-accent="yellow"] { --acc-l: #D9A03F; --acc-d: #E5B968; --acc-press-l: #C08C33; --acc-press-d: #ECC784; }
+
+/* ---- 浅色主题 ---- */
+[data-theme="light"] {
+  --bg: #FAF9F4;
+  --surface: #FFFFFF;
+  --surface-2: #F3F2EA;
+  --surface-3: #EBEAE0;
+  --text: #2B2E26;
+  --muted: #6E7266;
+  --border: #E5E3D8;
+  --border-strong: #D5D3C6;
+  --primary: var(--acc-l);
+  --primary-press: var(--acc-press-l);
+  --primary-soft: color-mix(in srgb, var(--primary) 13%, var(--surface));
+  --primary-soft-2: color-mix(in srgb, var(--primary) 22%, var(--surface));
+  --on-primary: #1F2616;
+  --accent: #F2C14E;
+  --accent-soft: #FBF0D5;
+  --danger: #C4453F;
+  --danger-soft: #F9E7E5;
+  --warning: #9A6B12;
+  --warning-soft: #F7EDD8;
+  --success: #3E7D3E;
+  --success-soft: #E4F0E2;
+  --info: #3A72B0;
+  --info-soft: #E3EDF7;
+  --scrim: rgba(43, 46, 38, 0.42);
+  --desktop: #E9E7DC;
+  --shadow-card: 0 1px 3px rgba(43, 46, 38, 0.06);
+  --log-bg: #FBFAF6;
+  color-scheme: light;
+}
+
+/* ---- 深色主题 ---- */
+[data-theme="dark"] {
+  --bg: #191C16;
+  --surface: #232720;
+  --surface-2: #1F231C;
+  --surface-3: #2C3128;
+  --text: #E8EAE3;
+  --muted: #9BA093;
+  --border: #3A4034;
+  --border-strong: #4A5142;
+  --primary: var(--acc-d);
+  --primary-press: var(--acc-press-d);
+  --primary-soft: color-mix(in srgb, var(--primary) 16%, var(--surface));
+  --primary-soft-2: color-mix(in srgb, var(--primary) 28%, var(--surface));
+  --on-primary: #191C16;
+  --accent: #E8B84B;
+  --accent-soft: #3A3220;
+  --danger: #E57368;
+  --danger-soft: #3D2724;
+  --warning: #E0B050;
+  --warning-soft: #3A3120;
+  --success: #7FBF7F;
+  --success-soft: #243524;
+  --info: #7FB2E5;
+  --info-soft: #22303D;
+  --scrim: rgba(10, 12, 8, 0.62);
+  --desktop: #101208;
+  --shadow-card: none;
+  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-win: 0 24px 64px rgba(0, 0, 0, 0.6), 0 4px 16px rgba(0, 0, 0, 0.5);
+  --log-bg: #1B1E17;
+  color-scheme: dark;
+}
+
+/* ---- 基础 ---- */
+* { box-sizing: border-box; }
+html { font-size: 14px; }
+body {
+  margin: 0;
+  font-family: var(--font);
+  color: var(--text);
+  background: var(--desktop);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+::selection { background: var(--primary-soft-2); color: var(--text); }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+input, select, textarea, button { font-family: inherit; font-size: inherit; color: inherit; caret-color: var(--primary); }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; line-height: 1.35; }
+h1 { font-size: 1.57rem; } h2 { font-size: 1.28rem; } h3 { font-size: 1.14rem; } h4 { font-size: 1rem; }
+p { margin: 0; }
+a { color: var(--info); text-decoration: none; text-underline-offset: 3px; }
+a:hover { text-decoration: underline; }
+.num, td.num, .mono-num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+.small { font-size: 0.86rem; }
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; border: 2px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--muted); background-clip: content-box; border: 2px solid transparent; }
+
+/* 动效降级 */
+[data-motion="off"] *, [data-motion="off"] *::before, [data-motion="off"] *::after {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}
+

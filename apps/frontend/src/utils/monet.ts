@@ -35,13 +35,42 @@ const MONET_VAR_KEYS = [
   '--log-bg',
 ] as const
 
+const MAX_SEED_CACHE = 48
 const seedCache = new Map<string, number>()
+
+/** 为未显式传 cacheKey 的图片 URL 生成低碰撞指纹（规避相同 base64 头部碰撞）。 */
+export function buildSeedCacheKey(imageUrl: string, cacheKey?: string): string {
+  if (cacheKey) return `k:${cacheKey}`
+  const len = imageUrl.length
+  if (len <= 160) return `u:${imageUrl}`
+  let h = 2166136261
+  const step = Math.max(1, Math.floor(len / 96))
+  for (let i = 0; i < len; i += step) {
+    h ^= imageUrl.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return `h:${len}:${(h >>> 0).toString(36)}:${imageUrl.slice(-24)}`
+}
+
+function setSeedCache(key: string, seed: number) {
+  if (seedCache.has(key)) seedCache.delete(key)
+  seedCache.set(key, seed)
+  while (seedCache.size > MAX_SEED_CACHE) {
+    const oldest = seedCache.keys().next().value
+    if (oldest !== undefined) seedCache.delete(oldest)
+  }
+}
 
 /** 从图片 URL（data URL 或本地 URL）提取 Google Monet 最佳种子色（ARGB）。 */
 export async function extractMonetSeedFromUrl(imageUrl: string, cacheKey?: string): Promise<number> {
-  const key = cacheKey || imageUrl.slice(0, 128)
+  const key = buildSeedCacheKey(imageUrl, cacheKey)
   const cached = seedCache.get(key)
-  if (cached !== undefined) return cached
+  if (cached !== undefined) {
+    // 命中 LRU 刷新顺序
+    seedCache.delete(key)
+    seedCache.set(key, cached)
+    return cached
+  }
 
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image()
@@ -58,7 +87,7 @@ export async function extractMonetSeedFromUrl(imageUrl: string, cacheKey?: strin
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) {
     const fallback = 0xff7ba23f
-    seedCache.set(key, fallback)
+    setSeedCache(key, fallback)
     return fallback
   }
 
@@ -74,7 +103,7 @@ export async function extractMonetSeedFromUrl(imageUrl: string, cacheKey?: strin
   const quantized = QuantizerCelebi.quantize(pixels, 128)
   const ranked = Score.score(quantized)
   const seed = ranked[0] ?? 0xff7ba23f
-  seedCache.set(key, seed)
+  setSeedCache(key, seed)
   return seed
 }
 

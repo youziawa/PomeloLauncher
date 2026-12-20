@@ -1,6 +1,6 @@
 /* 主页右侧：弧形轮盘式实例选择器（支持滚轮、点击与最短路径快速转至目标） */
 import React, { useEffect, useRef, useState } from 'react'
-import { useApp } from '../../store/AppStore'
+import { useSettings, useUi } from '../../store/AppStore'
 import { Icon, InstanceIcon, LoaderChip, TagDot } from '../../components/Primitives'
 import { openInstanceDir } from '../../api/desktop'
 import { shouldShowMcVersionBadge } from '../../utils/mcVersion'
@@ -39,8 +39,8 @@ export function InstanceWheel({
   launching = false,
   launchStatusText,
 }: InstanceWheelProps) {
-  const app = useApp()
-  const t = app.t
+  const { settings, t } = useSettings()
+  const { openDetail, openModal, go, toast } = useUi()
   const count = instances.length
   const currentIdx = Math.max(0, instances.findIndex(i => i.id === current.id))
 
@@ -67,8 +67,8 @@ export function InstanceWheel({
   instancesRef.current = instances
   const onSelectRef = useRef(onSelect)
   onSelectRef.current = onSelect
-  const motionRef = useRef(app.settings.motion)
-  motionRef.current = app.settings.motion
+  const motionRef = useRef(settings.motion)
+  motionRef.current = settings.motion
   const launchingRef = useRef(launching)
   launchingRef.current = launching
 
@@ -338,14 +338,14 @@ export function InstanceWheel({
                 <button
                   type="button"
                   className="btn quiet sm"
-                  onClick={() => { onCloseMenu(); app.openModal({ type: 'new-instance' }) }}
+                  onClick={() => { onCloseMenu(); openModal({ type: 'new-instance' }) }}
                 >
                   <Icon name="plus" size={13} />{t('home.newInstance')}
                 </button>
                 <button
                   type="button"
                   className="btn quiet sm"
-                  onClick={() => { onCloseMenu(); app.go('instances') }}
+                  onClick={() => { onCloseMenu(); go('instances') }}
                 >
                   {t('home.allInstances')} <Icon name="chevron-right" size={13} />
                 </button>
@@ -450,7 +450,7 @@ export function InstanceWheel({
                         <button
                           type="button"
                           className="btn quiet sm"
-                          onClick={e => { e.stopPropagation(); app.openDetail(item.id, 'settings') }}
+                          onClick={e => { e.stopPropagation(); openDetail(item.id, 'settings') }}
                         >
                           <Icon name="settings" size={14} />{t('common.details')}
                         </button>
@@ -459,7 +459,7 @@ export function InstanceWheel({
                           className="btn quiet sm"
                           onClick={e => {
                             e.stopPropagation()
-                            openInstanceDir(item.id).catch(err => app.toast(String(err), 'danger'))
+                            openInstanceDir(item.id).catch(err => toast(String(err), 'danger'))
                           }}
                         >
                           <Icon name="folder" size={14} />{t('common.dir')}

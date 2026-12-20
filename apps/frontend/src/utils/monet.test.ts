@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { argbFromRgb } from '@material/material-color-utilities'
-import { buildMonetTokens, applyMonetToRoot } from './monet'
+import { buildMonetTokens, applyMonetToRoot, buildSeedCacheKey } from './monet'
 
 describe('utils/monet', () => {
   afterEach(() => {
@@ -37,5 +37,13 @@ describe('utils/monet', () => {
     expect(document.documentElement.dataset.monet).toBeUndefined()
     expect(document.documentElement.style.getPropertyValue('--primary')).toBe('')
     expect(document.documentElement.style.getPropertyValue('--monet-card')).toBe('')
+  })
+
+  it('distinguishes long data URLs with identical base64 prefixes', () => {
+    const prefix = 'data:image/png;base64,' + 'A'.repeat(160)
+    const k1 = buildSeedCacheKey(prefix + '111111111111111111111111')
+    const k2 = buildSeedCacheKey(prefix + '222222222222222222222222')
+    expect(k1).not.toBe(k2)
+    expect(buildSeedCacheKey(prefix, 'bg1.png')).toBe('k:bg1.png')
   })
 })

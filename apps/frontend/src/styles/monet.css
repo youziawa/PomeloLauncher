@@ -1,0 +1,124 @@
+/* ============================================================
+   Google Monet 动态取色 + 毛玻璃卡片（仅在启用背景时生效）
+   性能优化：
+   1. 非活跃轮盘卡片不叠加 backdrop-filter，避免 60fps 转动时多层模糊合成掉帧
+   2. 嵌套卡片（.card .card）关闭内层 backdrop-filter，杜绝双层高斯模糊
+   3. 低动效模式（[data-motion="off"]）降级为高不透明度微染表面，照顾集显/低配设备
+   ============================================================ */
+
+[data-monet="on"] .card,
+[data-monet="on"] .home-acc-pill,
+[data-monet="on"] .wheel-card.active,
+[data-monet="on"] .home-run-card,
+[data-monet="on"] .launch-panel,
+[data-monet="on"] .set-nav {
+  background: color-mix(in srgb, var(--monet-card) 68%, transparent);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  border-color: color-mix(in srgb, var(--border) 62%, transparent);
+  transition: background-color 520ms var(--ease), border-color 400ms var(--ease), box-shadow 260ms var(--ease);
+}
+
+[data-monet="on"][data-theme="dark"] .card,
+[data-monet="on"][data-theme="dark"] .home-acc-pill,
+[data-monet="on"][data-theme="dark"] .wheel-card.active,
+[data-monet="on"][data-theme="dark"] .home-run-card,
+[data-monet="on"][data-theme="dark"] .launch-panel,
+[data-monet="on"][data-theme="dark"] .set-nav {
+  background: color-mix(in srgb, var(--monet-card) 62%, transparent);
+  border-color: color-mix(in srgb, var(--border) 52%, transparent);
+}
+
+/* 非活跃轮盘卡片只保留半透明取色底与自身虚化，避免 5 张卡同时开 GPU backdrop-filter */
+[data-monet="on"] .wheel-card.inactive {
+  background: color-mix(in srgb, var(--monet-card) 74%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* 嵌套卡片不叠加双层毛玻璃 */
+[data-monet="on"] .card .card {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--monet-card) 76%, transparent);
+}
+
+/* 壳层导航：标题栏与侧边栏 */
+[data-monet="on"] .titlebar,
+[data-monet="on"] .sidebar {
+  background: color-mix(in srgb, var(--monet-bar) 74%, transparent);
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+/* 顶层浮层：弹出菜单与模态框 */
+[data-monet="on"] .home-popover,
+[data-monet="on"] .modal {
+  background: color-mix(in srgb, var(--monet-card) 86%, transparent);
+  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  border-color: color-mix(in srgb, var(--border) 65%, transparent);
+}
+[data-monet="on"] .home-popover-foot {
+  background: color-mix(in srgb, var(--monet-bar) 74%, transparent);
+}
+
+/* 低动效模式下关闭毛玻璃模糊，以高不透明度 Monet 取色面降载 */
+[data-monet="on"][data-motion="off"] .card,
+[data-monet="on"][data-motion="off"] .home-acc-pill,
+[data-monet="on"][data-motion="off"] .wheel-card.active,
+[data-monet="on"][data-motion="off"] .home-run-card,
+[data-monet="on"][data-motion="off"] .launch-panel,
+[data-monet="on"][data-motion="off"] .set-nav,
+[data-monet="on"][data-motion="off"] .titlebar,
+[data-monet="on"][data-motion="off"] .sidebar,
+[data-monet="on"][data-motion="off"] .home-popover,
+[data-monet="on"][data-motion="off"] .modal,
+[data-monet="on"][data-motion="off"] .home-wp-next {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  background: color-mix(in srgb, var(--monet-card) 92%, transparent);
+}
+
+/* 设置页 Monet 提取色板预览 */
+.monet-badge-row { display: inline-flex; align-items: center; gap: 10px; }
+.monet-swatches { display: inline-flex; align-items: center; gap: 5px; }
+.monet-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--surface) 80%, var(--border-strong));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+  transition: background-color 480ms var(--ease), transform 180ms var(--ease);
+}
+.monet-dot:hover { transform: scale(1.16); }
+
+/* 主页右下角「立即下一张背景」小图标按钮 */
+.home-wp-next {
+  position: fixed;
+  right: 18px;
+  bottom: 16px;
+  z-index: 28;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  background: color-mix(in srgb, var(--monet-card, var(--surface)) 72%, transparent);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 200ms var(--ease), color 200ms var(--ease), border-color 200ms var(--ease), transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.home-wp-next:hover {
+  opacity: 1;
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+  transform: scale(1.06);
+}
+.home-wp-next:active { transform: scale(0.94) rotate(90deg); }

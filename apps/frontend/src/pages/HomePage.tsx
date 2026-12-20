@@ -1,15 +1,19 @@
 /* 首页：左侧 3D 多姿态角色启动台 + 右侧弧形轮盘实例选择器 */
 import React, { useEffect, useRef, useState } from 'react'
-import { useApp } from '../store/AppStore'
+import { useAccounts, useDownloads, useInstances, useLaunch, useSettings, useUi } from '../store/AppStore'
 import { Icon, Empty, PlayerHead, Skin3D, useAccountSkinState } from '../components/Primitives'
 import { refreshMsAccount } from '../api/desktop'
 import { InstanceWheel } from './home/InstanceWheel'
 
 export default function Home() {
-  const app = useApp()
-  const t = app.t
-  const inst = app.instances.find(i => i.id === app.currentId) ?? app.instances[0]
-  const acc = app.accounts.find(a => a.id === app.currentAccId) ?? app.accounts[0]
+  const ui = useUi()
+  const { settings, t, wallpaperList, nextWallpaper } = useSettings()
+  const { instances, currentId, setCurrentId } = useInstances()
+  const { accounts, currentAccId, setCurrentAccId, refreshAccounts } = useAccounts()
+  const { downloads, installGame } = useDownloads()
+  const { launchProgress, dLaunch, liveLogs, startLaunch, stopLaunch, cancelCurrentLaunch, repairAndRelaunch, dismissLaunchError } = useLaunch()
+  const inst = instances.find(i => i.id === currentId) ?? instances[0]
+  const acc = accounts.find(a => a.id === currentAccId) ?? accounts[0]
   const { skin: accountSkin, loading: skinLoading } = useAccountSkinState(acc)
 
   const [openMenu, setOpenMenu] = useState<'instance' | 'account' | null>(null)
@@ -22,12 +26,12 @@ export default function Home() {
   const [accAnim, setAccAnim] = useState<{ dir: 1 | -1; seq: number }>({ dir: 1, seq: 0 })
   const prevAccIdRef = useRef<string | undefined>(acc?.id)
   const pendingAccDirRef = useRef<1 | -1 | null>(null)
-  const accountsRef = useRef(app.accounts)
-  accountsRef.current = app.accounts
+  const accountsRef = useRef(accounts)
+  accountsRef.current = accounts
   const accIdRef = useRef(acc?.id)
   accIdRef.current = acc?.id
-  const setAccIdRef = useRef(app.setCurrentAccId)
-  setAccIdRef.current = app.setCurrentAccId
+  const setAccIdRef = useRef(setCurrentAccId)
+  setAccIdRef.current = setCurrentAccId
 
   useEffect(() => {
     if (acc?.id && prevAccIdRef.current && acc.id !== prevAccIdRef.current) {
@@ -121,15 +125,15 @@ export default function Home() {
     }
   }, [inst?.id])
 
-  const activeDls = app.downloads.filter(d => d.status === 'downloading')
-  const lp = app.launchProgress?.instanceId === inst?.id ? app.launchProgress : null
+  const activeDls = downloads.filter(d => d.status === 'downloading')
+  const lp = launchProgress?.instanceId === inst?.id ? launchProgress : null
   const isLaunching = !!lp?.active
 
   useEffect(() => {
     if (isLaunching) setOpenMenu(null)
   }, [isLaunching])
   const launchErr = lp && !lp.active ? lp.error : undefined
-  const running = !isLaunching && app.dLaunch.instanceId === inst?.id && !!inst
+  const running = !isLaunching && dLaunch.instanceId === inst?.id && !!inst
   const launchMode = running
     ? 'running'
     : isLaunching
@@ -139,12 +143,12 @@ export default function Home() {
         : inst?.installed === false
           ? 'install'
           : 'idle'
-  const runStart = app.dLaunch.startedAt
+  const runStart = dLaunch.startedAt
   const runSeconds = running && runStart > 0 ? Math.max(0, Math.floor((Date.now() - runStart) / 1000)) : 0
   const mmss = `${String(Math.floor(runSeconds / 60)).padStart(2, '0')}:${String(runSeconds % 60).padStart(2, '0')}`
-  const instLogs = inst ? (app.liveLogs[inst.id] ?? []) : []
+  const instLogs = inst ? (liveLogs[inst.id] ?? []) : []
   const latestLine = [...instLogs].reverse().find(l => l.trim() && !l.startsWith('[Pomelo]'))
-  const lastLog = running ? (latestLine || t('home.runningLog', { pid: app.dLaunch.pid ?? '—' })) : ''
+  const lastLog = running ? (latestLine || t('home.runningLog', { pid: dLaunch.pid ?? '—' })) : ''
 
   if (!inst) {
     return (
@@ -154,7 +158,7 @@ export default function Home() {
             icon="grid"
             title={t('home.emptyTitle')}
             hint={t('home.emptyHint')}
-            action={<button className="btn primary sm" onClick={() => app.openModal({ type: 'new-instance' })}><Icon name="plus" size={14} />{t('home.newInstance')}</button>}
+            action={<button className="btn primary sm" onClick={() => ui.openModal({ type: 'new-instance' })}><Icon name="plus" size={14} />{t('home.newInstance')}</button>}
           />
         </div>
       </div>
@@ -170,7 +174,7 @@ export default function Home() {
           <div
             className="card home-acc-pill"
             ref={accMenuRef}
-            title={app.accounts.length > 1 ? t('home.wheelAccHint') : undefined}
+            title={accounts.length > 1 ? t('home.wheelAccHint') : undefined}
           >
             <button
               type="button"
@@ -208,8 +212,8 @@ export default function Home() {
                   aria-label={t('home.refreshMs')}
                   onClick={() => {
                     refreshMsAccount(acc.id)
-                      .then(() => { app.refreshAccounts(); app.toast(t('home.msRefreshed'), 'success') })
-                      .catch(e => app.toast(t('home.refreshFailed', { err: String(e) }), 'danger'))
+                      .then(() => { refreshAccounts(); ui.toast(t('home.msRefreshed'), 'success') })
+                      .catch(e => ui.toast(t('home.refreshFailed', { err: String(e) }), 'danger'))
                   }}
                 >
                   <Icon name="refresh" size={13} />
@@ -220,7 +224,7 @@ export default function Home() {
                 className="iconbtn"
                 title={t('common.manage')}
                 aria-label={t('common.manage')}
-                onClick={() => app.go('accounts')}
+                onClick={() => ui.go('accounts')}
               >
                 <Icon name="settings" size={13} />
               </button>
@@ -229,7 +233,7 @@ export default function Home() {
             {openMenu === 'account' && (
               <div className="home-popover home-popover-acc home-popover-down" role="listbox" aria-label={t('nav.accounts')}>
                 <div className="home-popover-list">
-                  {app.accounts.map(item => {
+                  {accounts.map(item => {
                     const active = item.id === acc?.id
                     return (
                       <button
@@ -239,7 +243,7 @@ export default function Home() {
                         aria-selected={active}
                         className={`home-popover-item${active ? ' active' : ''}`}
                         onClick={() => {
-                          app.setCurrentAccId(item.id)
+                          setCurrentAccId(item.id)
                           setOpenMenu(null)
                         }}
                       >
@@ -271,7 +275,7 @@ export default function Home() {
                   <button
                     type="button"
                     className="btn quiet sm"
-                    onClick={() => { setOpenMenu(null); app.go('accounts') }}
+                    onClick={() => { setOpenMenu(null); ui.go('accounts') }}
                   >
                     {t('common.manage')} <Icon name="chevron-right" size={13} />
                   </button>
@@ -306,12 +310,12 @@ export default function Home() {
             <div ref={launchInnerRef} className="home-launch-inner">
               <div key={launchMode} className="home-launch-stage">
                 {!running && !isLaunching && inst.installed === false && (
-                  <button type="button" className="btn primary launch-btn home-launch-shadow" onClick={() => app.installGame(inst.id)}>
+                  <button type="button" className="btn primary launch-btn home-launch-shadow" onClick={() => installGame(inst.id)}>
                     <Icon name="download" />{t('home.installFiles')}
                   </button>
                 )}
                 {!running && !isLaunching && inst.installed !== false && (
-                  <button type="button" className="btn primary launch-btn home-launch-shadow" onClick={() => app.startLaunch()}>
+                  <button type="button" className="btn primary launch-btn home-launch-shadow" onClick={() => startLaunch()}>
                     <Icon name="play" />{t('home.launchGame')}
                   </button>
                 )}
@@ -322,7 +326,7 @@ export default function Home() {
                       <span className="launch-panel-title">{t('launch.launchingTitle', { name: inst.name })}</span>
                       <span className="chip primary num">{lp.step}/{lp.total}</span>
                       <span className="launch-pct num">{lp.percent}%</span>
-                      <button type="button" className="btn ghost sm" onClick={app.cancelCurrentLaunch}>{t('common.cancel')}</button>
+                      <button type="button" className="btn ghost sm" onClick={cancelCurrentLaunch}>{t('common.cancel')}</button>
                     </div>
                     <div className={`progress launch-progress-bar${lp.percent >= 100 ? ' done' : ''}`}>
                       <i style={{ width: `${Math.max(4, Math.min(100, lp.percent))}%` }} />
@@ -357,8 +361,8 @@ export default function Home() {
                       <p>{launchErr}</p>
                     </div>
                     <div className="launch-err-ops">
-                      <button type="button" className="btn soft sm" onClick={() => app.repairAndRelaunch(inst.id)}>{t('launch.repairRetry')}</button>
-                      <button type="button" className="iconbtn" aria-label={t('common.close')} onClick={app.dismissLaunchError}><Icon name="x" size={14} /></button>
+                      <button type="button" className="btn soft sm" onClick={() => repairAndRelaunch(inst.id)}>{t('launch.repairRetry')}</button>
+                      <button type="button" className="iconbtn" aria-label={t('common.close')} onClick={dismissLaunchError}><Icon name="x" size={14} /></button>
                     </div>
                   </div>
                 )}
@@ -366,7 +370,7 @@ export default function Home() {
                   <div className="card home-run-card">
                     <div className="run-row">
                       <span className="run-pill"><span className="dot" />{t('home.runningPill')} <span className="num">{mmss}</span></span>
-                      <button type="button" className="btn danger-soft launch-btn" onClick={app.stopLaunch}><Icon name="stop" />{t('home.stopGame')}</button>
+                      <button type="button" className="btn danger-soft launch-btn" onClick={stopLaunch}><Icon name="stop" />{t('home.stopGame')}</button>
                     </div>
                     <div className="log-ticker">{lastLog}</div>
                   </div>
@@ -379,9 +383,9 @@ export default function Home() {
         {/* 右侧：弧形轮盘式实例选择器（启动中自动收起锁定并向角色侧微拢） */}
         <section className="home-wheel-col">
           <InstanceWheel
-            instances={app.instances}
+            instances={instances}
             current={inst}
-            onSelect={id => app.setCurrentId(id)}
+            onSelect={id => setCurrentId(id)}
             menuOpen={openMenu === 'instance'}
             onToggleMenu={() => setOpenMenu(m => (m === 'instance' ? null : 'instance'))}
             onCloseMenu={() => setOpenMenu(null)}
@@ -394,7 +398,7 @@ export default function Home() {
 
       {/* 仅在有进行中下载时浮现的紧凑进度条 */}
       {activeDls.length > 0 && (
-        <button type="button" className="card home-dl-strip home-dl-float" onClick={() => app.go('downloads')}>
+        <button type="button" className="card home-dl-strip home-dl-float" onClick={() => ui.go('downloads')}>
           <Icon name="download" size={14} />
           <span className="home-dl-name">{activeDls[0].name}</span>
           {activeDls.length > 1 && <span className="chip outline num">+{activeDls.length - 1}</span>}
@@ -405,13 +409,13 @@ export default function Home() {
       )}
 
       {/* 多背景图轮换时，右下角常驻轻量「下一张背景」小图标按钮 */}
-      {app.settings.wallpaperMode === 'custom' && app.wallpaperList.length > 1 && (
+      {settings.wallpaperMode === 'custom' && wallpaperList.length > 1 && (
         <button
           type="button"
           className="home-wp-next"
           title={t('set.wpNext')}
           aria-label={t('set.wpNext')}
-          onClick={() => void app.nextWallpaper()}
+          onClick={() => void nextWallpaper()}
         >
           <Icon name="refresh" size={14} />
         </button>
