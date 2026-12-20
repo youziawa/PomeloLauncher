@@ -7,8 +7,12 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-21
+
+> 核心下载可用性与提速修订版：修复 Modrinth 资源/整合包列表解码失败，并大幅加速 CurseForge / Modrinth 整合包清单解析与多文件下载。
+
 ### Changed
-- **大幅提升整合包与多文件下载速度**：下载引擎专用客户端切换为 HTTP/1.1 多连接并行（避免高并发与多线程分片在 Cloudflare/S3 国际 CDN 上被 HTTP/2 复用到单一 TCP 连接而限速在 2~3MB/s）；分片探测保留 302 最终 CDN 地址消除重复重定向，超大整合包自动提升至最多 10 分片并行；CurseForge 整合包清单解析升级为官方批量接口（`POST /v1/mods/files` + `POST /v1/mods`），将数百次逐模组查询压缩为 1~3 次请求。
+- **大幅提升整合包与多文件下载速度**：下载引擎专用客户端切换为 HTTP/1.1 多连接并行（避免高并发与多线程分片在 Cloudflare/S3 国际 CDN 上被 HTTP/2 复用到单一 TCP 连接而限速）；分片探测保留 302 最终 CDN 地址消除重复重定向，超大整合包自动提升至最多 10 分片并行；CurseForge 整合包清单解析升级为官方批量接口（`POST /v1/mods/files` + `POST /v1/mods`，内置短退避重试与 `.zip` 分类回退），将数百次逐模组查询压缩为 1~3 次请求。
 
 ### Fixed
 - **修复 Modrinth 资源/整合包列表报 `error decoding response body` 导致加载失败**：为 Modrinth 搜索结果与版本依赖反序列化补全 JSON `null` 字段容错，新增断流自动重试（重试时回退 `Accept-Encoding: identity`），并将 API 客户端切换为 HTTP/1.1 连接池以规避系统代理经 Cloudflare 时的 HTTP/2 流重置问题。
