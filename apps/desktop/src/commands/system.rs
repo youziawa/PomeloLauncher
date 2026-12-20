@@ -94,53 +94,45 @@ pub(crate) fn clear_cache(state: State<AppState>) -> Result<u64, String> {
     pomelo_core::config::clear_temp_cache(&state.data_root, &store.shared_dir()).map_err(|e| e.to_string())
 }
 
-/* ---------------- 壁纸 ---------------- */
+/* ---------------- 壁纸（PMCL/background/） ---------------- */
 
 #[tauri::command]
-pub(crate) fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<String> {
+pub(crate) fn list_wallpapers(state: State<AppState>) -> Vec<String> {
+    let dir = pomelo_core::config::background_dir(&state.data_root);
+    let _ = std::fs::create_dir_all(&dir);
+    pomelo_core::config::list_background_files(&state.data_root)
+}
+
+#[tauri::command]
+pub(crate) fn read_wallpaper_file(state: State<AppState>, name: String) -> Option<String> {
+    pomelo_core::config::read_background_data_url(&state.data_root, &name)
+}
+
+#[tauri::command]
+pub(crate) fn pick_wallpaper(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<Vec<String>> {
     use tauri_plugin_dialog::DialogExt;
     let picked = app
         .dialog()
         .file()
-        .set_title("选择背景图片")
+        .set_title("添加背景图片到 PMCL/background")
         .add_filter("图片", &["png", "jpg", "jpeg", "webp", "gif"])
-        .blocking_pick_file();
-    let Some(file) = picked else {
+        .blocking_pick_files();
+    let Some(files) = picked else {
         return Err(IpcError::cancelled_default());
     };
-    let path = file.into_path().map_err(|_| "无效的图片路径".to_string())?;
-    pomelo_core::config::set_custom_wallpaper(&state.data_root, &path).map_err(|e| IpcError::from(e.to_string()))
+    let mut paths = Vec::with_capacity(files.len());
+    for file in files {
+        paths.push(file.into_path().map_err(|_| "无效的图片路径".to_string())?);
+    }
+    pomelo_core::config::import_background_images(&state.data_root, &paths)
+        .map_err(|e| IpcError::from(e.to_string()))
 }
 
 #[tauri::command]
-pub(crate) fn pick_wallpaper_folder(app: tauri::AppHandle, state: State<AppState>) -> IpcResult<String> {
-    use tauri_plugin_dialog::DialogExt;
-    let picked = app
-        .dialog()
-        .file()
-        .set_title("选择随机壁纸文件夹")
-        .blocking_pick_folder();
-    let Some(folder) = picked else {
-        return Err(IpcError::cancelled_default());
-    };
-    let path = folder.into_path().map_err(|_| "无效的文件夹路径".to_string())?;
-    let mut cfg = pomelo_core::config::load_config(&state.data_root);
-    cfg.wallpaper_folder = path.display().to_string();
-    cfg.wallpaper_mode = "folder".into();
-    cfg.wallpaper = true;
-    pomelo_core::config::save_config(&state.data_root, &cfg).map_err(|e| e.to_string())?;
-    pomelo_core::config::read_wallpaper_data_url(&state.data_root)
-        .ok_or_else(|| IpcError::from("所选文件夹中没有支持的图片（PNG / JPG / WEBP / GIF）"))
-}
-
-#[tauri::command]
-pub(crate) fn read_wallpaper(state: State<AppState>) -> Option<String> {
-    pomelo_core::config::read_wallpaper_data_url(&state.data_root)
-}
-
-#[tauri::command]
-pub(crate) fn clear_wallpaper(state: State<AppState>) -> Result<(), String> {
-    pomelo_core::config::clear_custom_wallpaper(&state.data_root).map_err(|e| e.to_string())
+pub(crate) fn open_background_dir(state: State<AppState>) -> Result<(), String> {
+    let dir = pomelo_core::config::background_dir(&state.data_root);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    open_path(&dir)
 }
 
 /* ---------------- 下载任务控制 ---------------- */

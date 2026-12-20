@@ -19,6 +19,8 @@ pub struct AppConfig {
     pub wallpaper_mode: String,
     pub wallpaper_opacity: u32,
     pub wallpaper_blur: u32,
+    #[serde(default = "default_wallpaper_interval")]
+    pub wallpaper_interval: u32,
     pub wallpaper_folder: String,
     pub motion: bool,
     pub font_scale: u32,
@@ -62,6 +64,10 @@ fn default_true_cfg() -> bool {
     true
 }
 
+fn default_wallpaper_interval() -> u32 {
+    60
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -70,8 +76,9 @@ impl Default for AppConfig {
             language: "zh-Hans".into(),
             wallpaper: false,
             wallpaper_mode: "off".into(),
-            wallpaper_opacity: 18,
+            wallpaper_opacity: 65,
             wallpaper_blur: 0,
+            wallpaper_interval: 60,
             wallpaper_folder: String::new(),
             motion: true,
             font_scale: 100,
@@ -106,22 +113,21 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn normalized(mut self) -> Self {
-        if self.wallpaper_mode.trim().is_empty() {
-            self.wallpaper_mode = if self.wallpaper { "builtin".into() } else { "off".into() };
-        }
-        if !matches!(self.wallpaper_mode.as_str(), "off" | "builtin" | "custom" | "folder") {
+        // 移除旧版 builtin/folder 模式：仅保留 off 与 custom（统一读取 PMCL/background/）
+        if !matches!(self.wallpaper_mode.as_str(), "off" | "custom") {
             self.wallpaper_mode = "off".into();
         }
-        self.wallpaper = self.wallpaper_mode != "off";
+        self.wallpaper = self.wallpaper_mode == "custom";
         if !matches!(self.language.as_str(), "system" | "zh-Hans" | "zh-Hant" | "en") {
             self.language = "zh-Hans".into();
         }
         self.wallpaper_opacity = if self.wallpaper_opacity == 0 {
-            18
+            65
         } else {
-            self.wallpaper_opacity.clamp(5, 85)
+            self.wallpaper_opacity.clamp(10, 100)
         };
         self.wallpaper_blur = self.wallpaper_blur.min(24);
+        self.wallpaper_interval = self.wallpaper_interval.min(3600);
         self.concurrency = self.concurrency.clamp(1, 64);
         self.font_scale = self.font_scale.clamp(85, 115);
         self.memory = self.memory.clamp(512, 65536);
@@ -134,12 +140,20 @@ impl AppConfig {
     }
 }
 
-/// 启动器专属数据文件夹名（存放全部 JSON 配置、Java 运行时、规则库、缓存、求助包等）。
+/// 启动器专属数据文件夹名（存放全部 JSON 配置、Java 运行时、规则库、缓存、背景图、求助包等）。
 pub const PMCL_DIR_NAME: &str = "PMCL";
+
+/// 自定义背景图片子目录名（位于 `PMCL/background/`）。
+pub const BACKGROUND_DIR_NAME: &str = "background";
 
 /// 返回 `<launcher_root>/PMCL` 路径。
 pub fn pmcl_dir(launcher_root: &Path) -> PathBuf {
     launcher_root.join(PMCL_DIR_NAME)
+}
+
+/// 返回 `<data_root>/background` 路径。
+pub fn background_dir(root: &Path) -> PathBuf {
+    root.join(BACKGROUND_DIR_NAME)
 }
 
 fn rewrite_legacy_java_path(raw: &str, old_java_dir: &Path, new_java_dir: &Path) -> Option<String> {
@@ -158,6 +172,8 @@ fn rewrite_legacy_java_path(raw: &str, old_java_dir: &Path, new_java_dir: &Path)
 pub fn migrate_legacy_layout(launcher_root: &Path) -> PathBuf {
     let pmcl = pmcl_dir(launcher_root);
     let _ = std::fs::create_dir_all(&pmcl);
+    let bg_dir = background_dir(&pmcl);
+    let _ = std::fs::create_dir_all(&bg_dir);
 
     const LEGACY_ITEMS: &[&str] = &[
         "config.json",
@@ -178,6 +194,20 @@ pub fn migrate_legacy_layout(launcher_root: &Path) -> PathBuf {
         let new = pmcl.join(name);
         if old.exists() && !new.exists() {
             let _ = std::fs::rename(&old, &new);
+        }
+    }
+
+    // 将旧版单文件 PMCL/wallpaper.img 无感迁入 PMCL/background/
+    let legacy_wp = wallpaper_file_path(&pmcl);
+    if legacy_wp.is_file() && list_background_files(&pmcl).is_empty() {
+        if let Ok(bytes) = std::fs::read(&legacy_wp) {
+            if let Some((_, ext)) = detect_image_mime_and_ext(&bytes) {
+                let target = bg_dir.join(format!("wallpaper.{ext}"));
+                if !target.exists() && std::fs::rename(&legacy_wp, &target).is_err() {
+                    let _ = std::fs::write(&target, &bytes);
+                    let _ = std::fs::remove_file(&legacy_wp);
+                }
+            }
         }
     }
 
@@ -256,99 +286,136 @@ pub fn wallpaper_file_path(root: &Path) -> PathBuf {
     root.join("wallpaper.img")
 }
 
+const MAX_WALLPAPER_BYTES: u64 = 25 * 1024 * 1024;
+
+fn detect_image_mime_and_ext(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("image/png", "png"))
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some(("image/jpeg", "jpg"))
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(("image/webp", "webp"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("image/gif", "gif"))
+    } else {
+        None
+    }
+}
+
 pub fn encode_image_data_url(bytes: &[u8]) -> Option<String> {
     use base64::Engine as _;
-    let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "image/jpeg"
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        "image/webp"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "image/gif"
-    } else {
-        return None;
-    };
+    let (mime, _) = detect_image_mime_and_ext(bytes)?;
     Some(format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
 }
 
-pub fn set_custom_wallpaper(root: &Path, src: &Path) -> Result<String> {
-    const MAX_WALLPAPER_BYTES: u64 = 25 * 1024 * 1024;
-    let meta = std::fs::metadata(src)?;
-    if meta.len() > MAX_WALLPAPER_BYTES {
-        return Err(PomeloError::Verify("背景图片不能超过 25MB".into()));
-    }
-    let bytes = std::fs::read(src)?;
-    let data_url = encode_image_data_url(&bytes)
-        .ok_or_else(|| PomeloError::Verify("不支持的图片格式（支持 PNG / JPG / WEBP / GIF）".into()))?;
-    std::fs::create_dir_all(root)?;
-    std::fs::write(wallpaper_file_path(root), &bytes)?;
-    let mut cfg = load_config(root);
-    cfg.wallpaper_mode = "custom".into();
-    cfg.wallpaper = true;
-    save_config(root, &cfg)?;
-    Ok(data_url)
+fn is_valid_single_filename(name: &str) -> bool {
+    let p = Path::new(name);
+    let mut comps = p.components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
 }
 
-pub fn clear_custom_wallpaper(root: &Path) -> Result<()> {
-    let dst = wallpaper_file_path(root);
-    if dst.is_file() {
-        let _ = std::fs::remove_file(dst);
+/// 列出 `PMCL/background/` 下全部有效背景图片文件名（按名称排序）。
+pub fn list_background_files(root: &Path) -> Vec<String> {
+    let dir = background_dir(root);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_file() {
+                return None;
+            }
+            let meta = std::fs::metadata(&p).ok()?;
+            if meta.len() == 0 || meta.len() > MAX_WALLPAPER_BYTES {
+                return None;
+            }
+            let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+                return None;
+            }
+            p.file_name()?.to_str().map(str::to_string)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// 按文件名读取 `PMCL/background/<filename>` 并编码为 data URL（拒绝路径穿越）。
+pub fn read_background_data_url(root: &Path, filename: &str) -> Option<String> {
+    if !is_valid_single_filename(filename) {
+        return None;
     }
-    let mut cfg = load_config(root);
-    if cfg.wallpaper_mode == "custom" {
-        cfg.wallpaper_mode = "off".into();
-        cfg.wallpaper = false;
+    let path = background_dir(root).join(filename);
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_WALLPAPER_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    encode_image_data_url(&bytes)
+}
+
+/// 将用户选择的 1 张或多张图片复制导入至 `PMCL/background/` 并开启自定义背景模式。
+pub fn import_background_images(root: &Path, srcs: &[PathBuf]) -> Result<Vec<String>> {
+    if srcs.is_empty() {
+        return Err(PomeloError::Verify("未选择任何图片".into()));
+    }
+    let bg_dir = background_dir(root);
+    std::fs::create_dir_all(&bg_dir)?;
+
+    let mut imported = 0usize;
+    for src in srcs {
+        let meta = std::fs::metadata(src)?;
+        if meta.len() > MAX_WALLPAPER_BYTES {
+            return Err(PomeloError::Verify("背景图片不能超过 25MB".into()));
+        }
+        let bytes = std::fs::read(src)?;
+        let Some((_, ext)) = detect_image_mime_and_ext(&bytes) else {
+            return Err(PomeloError::Verify("不支持的图片格式（支持 PNG / JPG / WEBP / GIF）".into()));
+        };
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && !s.contains(['/', '\\', '\0']))
+            .unwrap_or("background");
+        let mut target = bg_dir.join(format!("{stem}.{ext}"));
+        let mut suffix = 1u32;
+        while target.exists() {
+            // 若目标已是同一内容则跳过重复制
+            if std::fs::read(&target).ok().as_deref() == Some(bytes.as_slice()) {
+                break;
+            }
+            target = bg_dir.join(format!("{stem}_{suffix}.{ext}"));
+            suffix += 1;
+        }
+        if !target.exists() {
+            std::fs::write(&target, &bytes)?;
+        }
+        imported += 1;
+    }
+
+    if imported > 0 {
+        let mut cfg = load_config(root);
+        cfg.wallpaper_mode = "custom".into();
+        cfg.wallpaper = true;
         save_config(root, &cfg)?;
     }
-    Ok(())
+    Ok(list_background_files(root))
 }
 
 pub fn read_wallpaper_data_url(root: &Path) -> Option<String> {
-    const MAX_WALLPAPER_BYTES: u64 = 25 * 1024 * 1024;
     let cfg = load_config(root);
-    match cfg.wallpaper_mode.as_str() {
-        "custom" => {
-            let bytes = std::fs::read(wallpaper_file_path(root)).ok()?;
-            encode_image_data_url(&bytes)
-        }
-        "folder" => {
-            let folder = cfg.wallpaper_folder.trim();
-            if folder.is_empty() {
-                return None;
-            }
-            let entries = std::fs::read_dir(folder).ok()?;
-            let mut candidates: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    if !p.is_file() {
-                        return false;
-                    }
-                    let Ok(meta) = std::fs::metadata(p) else { return false };
-                    if meta.len() == 0 || meta.len() > MAX_WALLPAPER_BYTES {
-                        return false;
-                    }
-                    p.extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
-                })
-                .collect();
-            if candidates.is_empty() {
-                return None;
-            }
-            candidates.sort();
-            let mut buf = [0u8; 8];
-            let _ = getrandom::getrandom(&mut buf);
-            let idx = (u64::from_le_bytes(buf) as usize) % candidates.len();
-            let bytes = std::fs::read(&candidates[idx]).ok()?;
-            encode_image_data_url(&bytes)
-        }
-        _ => None,
+    if cfg.wallpaper_mode != "custom" {
+        return None;
     }
+    let files = list_background_files(root);
+    let first = files.first()?;
+    read_background_data_url(root, first)
 }
 
 pub fn load_config(root: &Path) -> AppConfig {
@@ -792,43 +859,42 @@ mod tests {
     }
 
     #[test]
-    fn legacy_wallpaper_upgrades_and_custom_wallpaper_roundtrips() {
-        let root = std::env::temp_dir().join(format!("pomelo-wp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+    fn legacy_wallpaper_upgrades_and_background_dir_roundtrips() {
+        let launcher_root = std::env::temp_dir().join(format!("pomelo-wp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&launcher_root);
+        std::fs::create_dir_all(&launcher_root).unwrap();
 
-        std::fs::write(config_path(&root), r#"{"wallpaper":true,"language":"en"}"#).unwrap();
-        let upgraded = load_config(&root);
-        assert_eq!(upgraded.wallpaper_mode, "builtin");
-        assert!(upgraded.wallpaper);
+        // 模拟旧版散落的 wallpaper.img 与 builtin 配置
+        std::fs::write(launcher_root.join("wallpaper.img"), b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        std::fs::write(launcher_root.join("config.json"), r#"{"wallpaper":true,"wallpaper_mode":"builtin","language":"en"}"#).unwrap();
+
+        let pmcl = migrate_legacy_layout(&launcher_root);
+        assert!(background_dir(&pmcl).is_dir());
+        assert_eq!(list_background_files(&pmcl), vec!["wallpaper.png".to_string()]);
+
+        // 旧 builtin 自动平滑回退为 off
+        let upgraded = load_config(&pmcl);
+        assert_eq!(upgraded.wallpaper_mode, "off");
+        assert!(!upgraded.wallpaper);
         assert_eq!(upgraded.language, "en");
-        assert_eq!(upgraded.wallpaper_opacity, 18);
+        assert_eq!(upgraded.wallpaper_opacity, 65);
+        assert_eq!(upgraded.wallpaper_interval, 60);
 
-        let png = root.join("sample.png");
-        std::fs::write(&png, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
-        let url = set_custom_wallpaper(&root, &png).unwrap();
-        assert!(url.starts_with("data:image/png;base64,"));
-        assert_eq!(load_config(&root).wallpaper_mode, "custom");
-        assert_eq!(read_wallpaper_data_url(&root).as_deref(), Some(url.as_str()));
+        // 导入新图片到 PMCL/background/ 并按名读取
+        let jpg = launcher_root.join("scenery.jpg");
+        std::fs::write(&jpg, &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).unwrap();
+        let files = import_background_images(&pmcl, &[jpg]).unwrap();
+        assert_eq!(files, vec!["scenery.jpg".to_string(), "wallpaper.png".to_string()]);
+        assert_eq!(load_config(&pmcl).wallpaper_mode, "custom");
+        assert!(read_background_data_url(&pmcl, "scenery.jpg").unwrap().starts_with("data:image/jpeg;base64,"));
 
-        let bad = root.join("not_img.txt");
+        // 拒绝路径穿越与非法格式
+        assert!(read_background_data_url(&pmcl, "../config.json").is_none());
+        let bad = launcher_root.join("not_img.txt");
         std::fs::write(&bad, b"hello world").unwrap();
-        assert!(set_custom_wallpaper(&root, &bad).is_err());
+        assert!(import_background_images(&pmcl, &[bad]).is_err());
 
-        clear_custom_wallpaper(&root).unwrap();
-        assert_eq!(load_config(&root).wallpaper_mode, "off");
-        assert!(read_wallpaper_data_url(&root).is_none());
-
-        let folder = root.join("wallpapers");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("bg1.png"), b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
-        let mut cfg = load_config(&root);
-        cfg.wallpaper_mode = "folder".into();
-        cfg.wallpaper_folder = folder.display().to_string();
-        save_config(&root, &cfg).unwrap();
-        assert!(read_wallpaper_data_url(&root).is_some());
-
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&launcher_root);
     }
 
     #[test]

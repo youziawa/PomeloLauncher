@@ -13,6 +13,7 @@
     "check:ipc": "node ../../scripts/check-ipc-contract.mjs"
   },
   "dependencies": {
+    "@material/material-color-utilities": "^0.4.0",
     "@tauri-apps/api": "^2.1.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
