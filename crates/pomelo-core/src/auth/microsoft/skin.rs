@@ -1,7 +1,6 @@
 //! Minecraft 正版皮肤上传/重置与官方披风切换 API。
 
 use super::http;
-use super::oauth::random_token;
 use crate::error::{PomeloError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -51,20 +50,6 @@ pub fn validate_skin_png(png_bytes: &[u8]) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
-pub(crate) fn build_skin_multipart_body(boundary: &str, variant: &str, png_bytes: &[u8]) -> Vec<u8> {
-    let mut body = Vec::with_capacity(png_bytes.len() + 256);
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"variant\"\r\n\r\n{variant}\r\n\
-             --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\nContent-Type: image/png\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(png_bytes);
-    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    body
-}
-
 /// 获取完整 Minecraft 正版档案（含当前皮肤列表与所有可用披风）。
 pub async fn fetch_full_profile(mc_access_token: &str) -> Result<McFullProfile> {
     let client = http()?;
@@ -96,17 +81,18 @@ pub async fn upload_mc_skin(
     } else {
         "classic"
     };
-    let boundary = format!("----PomeloSkinBoundary{}", random_token(12));
-    let body = build_skin_multipart_body(&boundary, norm_variant, png_bytes);
+    let file_part = reqwest::multipart::Part::bytes(png_bytes.to_vec())
+        .file_name("skin.png")
+        .mime_str("image/png")
+        .map_err(|e| PomeloError::Auth(format!("构造皮肤上传请求失败：{e}")))?;
+    let form = reqwest::multipart::Form::new()
+        .text("variant", norm_variant.to_string())
+        .part("file", file_part);
     let client = http()?;
     let resp = client
         .post("https://api.minecraftservices.com/minecraft/profile/skins")
         .bearer_auth(mc_access_token)
-        .header(
-            reqwest::header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .body(body)
+        .multipart(form)
         .send()
         .await?;
     if resp.status() == reqwest::StatusCode::UNAUTHORIZED {

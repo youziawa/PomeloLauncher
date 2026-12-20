@@ -358,18 +358,7 @@ pub fn decode_process_line(raw: &[u8]) -> String {
     }
     #[cfg(windows)]
     {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn MultiByteToWideChar(
-                code_page: u32,
-                flags: u32,
-                mb_str: *const u8,
-                cb_mb: i32,
-                wc_str: *mut u16,
-                cch_wc: i32,
-            ) -> i32;
-        }
-        const CP_ACP: u32 = 0;
+        use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP};
         if let Ok(len) = i32::try_from(trimmed.len()) {
             // SAFETY: trimmed 为有效只读切片，先查询所需 UTF-16 长度再写入对应容量缓冲区。
             unsafe {

@@ -1,5 +1,4 @@
 use super::oauth::{parse_query, pkce_challenge};
-use super::skin::build_skin_multipart_body;
 use super::texture_cache::texture_cache_key;
 use super::*;
 
@@ -31,7 +30,7 @@ fn query_keeps_code_and_state() {
 }
 
 #[test]
-fn validates_skin_png_and_builds_multipart_and_classifies_errors() {
+fn validates_skin_png_and_classifies_errors() {
     let mut png = Vec::new();
     png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     png.extend_from_slice(&13u32.to_be_bytes());
@@ -44,11 +43,6 @@ fn validates_skin_png_and_builds_multipart_and_classifies_errors() {
     bad_dim[16..20].copy_from_slice(&128u32.to_be_bytes());
     assert!(validate_skin_png(&bad_dim).is_err());
     assert!(validate_skin_png(b"not-a-png").is_err());
-
-    let body = build_skin_multipart_body("BOUND", "slim", &png);
-    let text = String::from_utf8_lossy(&body);
-    assert!(text.contains("name=\"variant\"\r\n\r\nslim\r\n"));
-    assert!(text.contains("filename=\"skin.png\""));
 
     assert_eq!(classify_auth_error("该微软账户尚未购买 Minecraft Java 版"), "not_owned");
     assert_eq!(classify_auth_error("Xbox XSTS 授权失败"), "xbox_profile");

@@ -40,7 +40,11 @@ pub fn parse_dnd_payload(raw: &str) -> Result<String> {
     if encoded.is_empty() {
         return Err(PomeloError::Auth("拖拽配置里没有皮肤站地址".into()));
     }
-    let url = percent_decode(encoded).trim().trim_end_matches('/').to_string();
+    let url = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8_lossy()
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err(PomeloError::Auth("拖拽配置里的地址不是 http(s) URL".into()));
     }
@@ -49,24 +53,6 @@ pub fn parse_dnd_payload(raw: &str) -> Result<String> {
         return Err(PomeloError::Auth("拖拽配置里的地址没有主机名".into()));
     }
     Ok(url)
-}
-
-fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(v) = u8::from_str_radix(std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or(""), 16) {
-                out.push(v);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `X-Authlib-Injector-API-Indication` 的下一跳。与当前地址相同（忽略末尾斜杠）时返回 None。

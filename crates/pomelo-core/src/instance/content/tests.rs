@@ -73,6 +73,31 @@ fn servers_dat_roundtrip() {
 }
 
 #[test]
+fn servers_dat_reads_both_plain_and_legacy_gzip() {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("pomelo-servers-nbt-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let entries = vec![ServerEntry {
+        name: "柚子服".into(),
+        ip: "play.example.com".into(),
+    }];
+    save_servers(&dir, &entries).unwrap();
+    let plain_bytes = fs::read(dir.join("servers.dat")).unwrap();
+    assert!(!(plain_bytes.len() >= 2 && plain_bytes[0] == 0x1f && plain_bytes[1] == 0x8b));
+    assert_eq!(list_servers(&dir), entries);
+
+    // 兼容旧版 Gzip 压缩的 servers.dat
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&plain_bytes).unwrap();
+    fs::write(dir.join("servers.dat"), enc.finish().unwrap()).unwrap();
+    assert_eq!(list_servers(&dir), entries);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn inspects_fabric_and_forge_mod_jars() {
     use std::io::Write;
     let dir = std::env::temp_dir().join(format!("pomelo-mod-meta-{}", std::process::id()));
