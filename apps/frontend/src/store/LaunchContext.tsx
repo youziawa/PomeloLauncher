@@ -109,6 +109,8 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
     onLaunchProgress(p => {
       if (disposed) return
       setLaunchProgress(prev => {
+        // 游戏已进入运行态且启动面板已收起时，忽略 JVM 延迟输出补发的 launch-progress，避免重新盖回「启动中」
+        if (!prev && dLaunchRef.current.instanceId === p.instance_id) return null
         if (prev && prev.instanceId !== p.instance_id && prev.active) return prev
         const instName = prev?.instanceId === p.instance_id
           ? prev.instanceName
@@ -238,7 +240,9 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
       })
       launchDesktopInstance(inst.id, acc.id, inst.memoryMB, settings.preflight, serverOverride, settings.visibility)
         .then(pid => {
-          setDLaunch({ instanceId: inst.id, pid, startedAt: Date.now() })
+          const runningState = { instanceId: inst.id, pid, startedAt: Date.now() }
+          dLaunchRef.current = runningState
+          setDLaunch(runningState)
           setLaunchProgress(prev => prev ? {
             ...prev,
             active: true,

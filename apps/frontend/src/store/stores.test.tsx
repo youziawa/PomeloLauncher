@@ -54,7 +54,9 @@ describe('AppProvider domain stores integration', () => {
             },
           ]
         case 'list_accounts':
-          return [{ uuid: 'acc-1', name: 'Steve', kind: 'offline', skin: 'steve' }]
+          return [{ uuid: 'acc-1', name: 'Steve', kind: 'microsoft', skin: 'steve' }]
+        case 'launch_instance':
+          return 4242
         case 'set_net_config':
         case 'save_config':
         case 'cancel_launch':
@@ -116,5 +118,38 @@ describe('AppProvider domain stores integration', () => {
       listeners.get('game-log')?.({ payload: { id: '1.21.4', line: '[main/INFO] Started' } })
     })
     expect(launchSnap!.liveLogs['1.21.4']).toEqual(['[main/INFO] Started'])
+
+    // 模拟游戏启动后已切入运行态，迟到的 launch-progress 不应重新盖回「启动中」
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        launchSnap!.startLaunch('1.21.4', undefined, true)
+      })
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(launchSnap!.dLaunch.instanceId).toBe('1.21.4')
+      act(() => {
+        vi.advanceTimersByTime(1500)
+      })
+      expect(launchSnap!.launchProgress).toBeNull()
+
+      act(() => {
+        listeners.get('launch-progress')?.({
+          payload: {
+            instance_id: '1.21.4',
+            step: 6,
+            total: 6,
+            percent: 100,
+            phase: 'ready',
+            message: 'JVM 已响应，正在打开游戏窗口…',
+          },
+        })
+      })
+      expect(launchSnap!.launchProgress).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
