@@ -216,6 +216,7 @@ export function Skin3D({
   name,
   texture,
   slim,
+  loading = false,
   width = 92,
   height = 132,
   mode = 'walk',
@@ -224,18 +225,22 @@ export function Skin3D({
   name?: string
   texture?: string
   slim?: boolean
+  loading?: boolean
   width?: number
   height?: number
   mode?: 'walk' | 'poses'
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const viewerRef = useRef<SkinViewer | null>(null)
   const poseNextRef = useRef<(() => void) | null>(null)
+  const [skinReady, setSkinReady] = useState(false)
   const { settings } = useApp()
   const motionOff = !settings.motion
+
+  // WebGL SkinViewer 实例按画布尺寸与动效模式常驻，避免贴图/账号就绪时销毁重建闪烁
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    let disposed = false
     const viewer = new SkinViewer({ canvas, width, height })
     viewer.zoom = mode === 'poses' ? 0.86 : 0.9
     viewer.autoRotate = mode === 'walk' && !motionOff
@@ -250,27 +255,67 @@ export function Skin3D({
       viewer.animation = new WalkingAnimation()
       poseNextRef.current = null
     }
-    const modelSlim = slim ?? skin === 'alex'
+    viewerRef.current = viewer
+    return () => {
+      poseNextRef.current = null
+      viewerRef.current = null
+      viewer.dispose()
+    }
+  }, [motionOff, width, height, mode])
+
+  // 独立更新皮肤贴图与模型：远端/磁盘缓存皮肤加载中时等待真实 model，不先渲染粗臂占位
+  useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer) return
+    if (loading && !texture) {
+      setSkinReady(false)
+      return
+    }
+    let cancelled = false
+    const apply = (url: string, model: 'default' | 'slim' | 'auto-detect') => {
+      viewer
+        .loadSkin(url, { model })
+        .then(() => { if (!cancelled) setSkinReady(true) })
+        .catch(() => { if (!cancelled) setSkinReady(true) })
+    }
+    if (texture) {
+      apply(texture, slim === undefined ? 'auto-detect' : (slim ? 'slim' : 'default'))
+      return () => { cancelled = true }
+    }
     const classic = classicSkinUrl(skin === 'alex' ? 'alex' : 'steve')
-    const apply = (url: string, useSlim: boolean) => {
-      if (!disposed) viewer.loadSkin(url, { model: useSlim ? 'slim' : 'default' }).catch(() => {})
-    }
-    apply(texture || classic, modelSlim)
-    if (!texture && name && !isSkinRemoteDisabled()) {
+    const classicModel = (slim ?? skin === 'alex') ? 'slim' : 'default'
+    if (name && !isSkinRemoteDisabled()) {
       preloadImage(skinUrl(name)).then(u => {
-        if (!u) disableSkinRemote()
-        if (!disposed && u) apply(u, modelSlim)
+        if (cancelled) return
+        if (!u) {
+          disableSkinRemote()
+          apply(classic, classicModel)
+        } else {
+          apply(u, slim === undefined ? 'auto-detect' : (slim ? 'slim' : 'default'))
+        }
       })
+    } else {
+      apply(classic, classicModel)
     }
-    return () => { disposed = true; poseNextRef.current = null; viewer.dispose() }
-  }, [skin, name, texture, slim, motionOff, width, height, mode])
+    return () => { cancelled = true }
+  }, [skin, name, texture, slim, loading, motionOff, width, height, mode])
+
   return (
     <div
       className={`skin-stage${mode === 'poses' ? ' interactive' : ''}`}
       style={{ width, height }}
       onClick={() => poseNextRef.current?.()}
     >
-      <canvas ref={canvasRef} style={{ width, height }} aria-label={t('ui.skin3dAria')} />
+      <canvas
+        ref={canvasRef}
+        style={{
+          width,
+          height,
+          opacity: skinReady ? 1 : 0,
+          transition: motionOff ? 'none' : 'opacity 220ms ease',
+        }}
+        aria-label={t('ui.skin3dAria')}
+      />
     </div>
   )
 }
@@ -295,24 +340,36 @@ export function invalidateAccountSkin(uuid?: string, replacement?: { dataUrl: st
   skinListeners.forEach(fn => fn())
 }
 
-export function useAccountSkin(account?: Account) {
+export function useAccountSkinState(account?: Account) {
   const api = account?.kind === 'authlib' ? account.yggdrasil : undefined
   const uuid = account && (account.kind === 'authlib' || account.kind === 'microsoft') ? account.id : undefined
   const key = account?.kind === 'microsoft' && uuid
     ? `ms|${uuid}`
     : api && uuid ? `ygg|${api}|${uuid}` : ''
   const [rev, setRev] = useState(0)
-  const [skin, setSkin] = useState<{ dataUrl: string; slim: boolean } | null>(key ? yggSkinCache.get(key) ?? null : null)
+  const cachedNow = key ? yggSkinCache.get(key) ?? null : null
+  const [state, setState] = useState<{ key: string; skin: { dataUrl: string; slim: boolean } | null; loading: boolean }>(() => ({
+    key,
+    skin: cachedNow,
+    loading: Boolean(key && !cachedNow),
+  }))
   useEffect(() => {
     const bump = () => setRev(v => v + 1)
     skinListeners.add(bump)
     return () => { skinListeners.delete(bump) }
   }, [])
   useEffect(() => {
-    if (!key || !uuid) { setSkin(null); return }
+    if (!key || !uuid) {
+      setState({ key: '', skin: null, loading: false })
+      return
+    }
     const cached = yggSkinCache.get(key)
-    if (cached) { setSkin(cached); return }
+    if (cached) {
+      setState({ key, skin: cached, loading: false })
+      return
+    }
     let on = true
+    setState({ key, skin: null, loading: true })
     const job = account?.kind === 'microsoft'
       ? mojangSkin(uuid)
       : api ? yggdrasilSkin(api, uuid) : Promise.reject(new Error('没有皮肤来源'))
@@ -320,12 +377,23 @@ export function useAccountSkin(account?: Account) {
       .then(s => {
         const next = { dataUrl: s.data_url, slim: s.model === 'slim' }
         yggSkinCache.set(key, next)
-        if (on) setSkin(next)
+        if (on) setState({ key, skin: next, loading: false })
       })
-      .catch(() => { if (on) setSkin(null) })
+      .catch(() => {
+        if (on) setState({ key, skin: null, loading: false })
+      })
     return () => { on = false }
   }, [account?.kind, api, key, uuid, rev])
-  return skin
+
+  // 当 key 刚切换而 effect 尚未触发时，直接按缓存判定是否处于加载中，杜绝首帧错用旧皮肤或粗臂兜底
+  if (state.key !== key) {
+    return { skin: cachedNow, loading: Boolean(key && !cachedNow) }
+  }
+  return { skin: state.skin, loading: state.loading }
+}
+
+export function useAccountSkin(account?: Account) {
+  return useAccountSkinState(account).skin
 }
 
 function SkinFace({ src, size }: { src: string; size: number }) {

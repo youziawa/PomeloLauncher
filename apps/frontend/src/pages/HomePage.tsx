@@ -1,7 +1,7 @@
 /* 首页：左侧 3D 多姿态角色启动台 + 右侧弧形轮盘实例选择器 */
 import React, { useEffect, useRef, useState } from 'react'
 import { useApp } from '../store/AppStore'
-import { Icon, Empty, PlayerHead, Skin3D, useAccountSkin } from '../components/Primitives'
+import { Icon, Empty, PlayerHead, Skin3D, useAccountSkinState } from '../components/Primitives'
 import { refreshMsAccount } from '../api/desktop'
 import { InstanceWheel } from './home/InstanceWheel'
 
@@ -10,7 +10,7 @@ export default function Home() {
   const t = app.t
   const inst = app.instances.find(i => i.id === app.currentId) ?? app.instances[0]
   const acc = app.accounts.find(a => a.id === app.currentAccId) ?? app.accounts[0]
-  const accountSkin = useAccountSkin(acc)
+  const { skin: accountSkin, loading: skinLoading } = useAccountSkinState(acc)
 
   const [openMenu, setOpenMenu] = useState<'instance' | 'account' | null>(null)
   const instMenuRef = useRef<HTMLDivElement>(null)
@@ -284,7 +284,8 @@ export default function Home() {
                 skin={acc?.skin ?? 'steve'}
                 name={accountSkin ? undefined : (acc?.kind === 'microsoft' ? acc.name : undefined)}
                 texture={accountSkin?.dataUrl}
-                slim={accountSkin ? accountSkin.slim : acc?.skin === 'alex'}
+                slim={accountSkin ? accountSkin.slim : (acc?.kind === 'offline' ? acc.skin === 'alex' : undefined)}
+                loading={skinLoading || !acc}
                 width={220}
                 height={292}
               />
