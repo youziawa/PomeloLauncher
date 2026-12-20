@@ -9,5 +9,10 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
     globals: false,
+    server: {
+      deps: {
+        inline: ['@material/material-color-utilities'],
+      },
+    },
   },
 })

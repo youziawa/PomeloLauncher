@@ -23,9 +23,10 @@ export interface AppConfig {
   accent: string
   language: 'system' | 'zh-Hans' | 'zh-Hant' | 'en'
   wallpaper: boolean
-  wallpaper_mode: 'off' | 'builtin' | 'custom' | 'folder'
+  wallpaper_mode: 'off' | 'custom'
   wallpaper_opacity: number
   wallpaper_blur: number
+  wallpaper_interval: number
   wallpaper_folder: string
   motion: boolean
   font_scale: number
@@ -189,10 +190,10 @@ export const importConfig = () => invoke<AppConfig>('import_config')
 export const getCacheStats = () => invoke<CacheStats>('get_cache_stats')
 export const getSystemMemory = () => invoke<SystemMemoryStats>('get_system_memory')
 export const clearCache = () => invoke<number>('clear_cache')
-export const pickWallpaper = () => invoke<string>('pick_wallpaper')
-export const pickWallpaperFolder = () => invoke<string>('pick_wallpaper_folder')
-export const readWallpaper = () => invoke<string | null>('read_wallpaper')
-export const clearWallpaper = () => invoke<void>('clear_wallpaper')
+export const listWallpapers = () => invoke<string[]>('list_wallpapers')
+export const readWallpaperFile = (name: string) => invoke<string | null>('read_wallpaper_file', { name })
+export const pickWallpaper = () => invoke<string[]>('pick_wallpaper')
+export const openBackgroundDir = () => invoke<void>('open_background_dir')
 export const pauseDownloadTask = (taskId: string) => invoke<boolean>('pause_download_task', { taskId })
 export const resumeDownloadTask = (taskId: string) => invoke<boolean>('resume_download_task', { taskId })
 export const cancelDownloadTask = (taskId: string) => invoke<boolean>('cancel_download_task', { taskId })

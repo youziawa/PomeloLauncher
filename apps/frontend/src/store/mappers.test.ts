@@ -16,10 +16,11 @@ describe('store/mappers', () => {
       theme: 'dark' as const,
       language: 'en' as const,
       wallpaper: true,
-      wallpaperMode: 'folder' as const,
-      wallpaperOpacity: 42,
+      wallpaperMode: 'custom' as const,
+      wallpaperOpacity: 65,
       wallpaperBlur: 6,
-      wallpaperFolder: 'D:\\Wallpapers',
+      wallpaperInterval: 30,
+      wallpaperFolder: '',
       memory: 6144,
       autoMemory: false,
       isolation: 'saves' as const,
@@ -34,13 +35,14 @@ describe('store/mappers', () => {
   it('falls back safely on legacy or unknown AppConfig values', () => {
     const cfg = {
       ...toAppConfig(defaultSettings),
-      wallpaper_mode: 'invalid-mode',
+      wallpaper_mode: 'builtin',
       wallpaper: true,
       theme: 'weird',
       isolation: 'weird',
     } as unknown as ReturnType<typeof toAppConfig>
     const mapped = fromAppConfig(cfg)
-    expect(mapped.wallpaperMode).toBe('builtin')
+    expect(mapped.wallpaperMode).toBe('off')
+    expect(mapped.wallpaper).toBe(false)
     expect(mapped.theme).toBe('light')
     expect(mapped.isolation).toBe('full')
   })

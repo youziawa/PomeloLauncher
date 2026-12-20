@@ -1,7 +1,6 @@
 /* 设置：左侧分类，右侧只显示当前一类。搜索会跳到有匹配项的分类。 */
 import React, { useEffect, useState } from 'react'
 import { useApp, fromAppConfig, WallpaperMode } from '../store/AppStore'
-import builtinWallpaper from '../assets/wallpapers/pomelo-garden.jpg'
 import { Icon, Toggle, Select, MemoryAllocator } from '../components/Primitives'
 import { ACCENTS, accentLabel, IsolationMode } from '../types'
 import { LocaleSetting } from '../i18n'
@@ -279,16 +278,27 @@ export default function Settings() {
                         <button className={s.theme === 'system' ? 'active' : ''} onClick={() => app.setSettings({ theme: 'system' })}><Icon name="monitor" />{t('set.themeSystem')}</button>
                       </div>
                     } />
-                    <Row q={q} t={t('set.accent')} hint={t('set.accentHint')} ctl={
-                      <div className="swatches">
-                        {ACCENTS.map(a => {
-                          const label = accentLabel(a.key)
-                          return (
-                            <button key={a.key} className={`swatch ${s.accent === a.key ? 'active' : ''}`} style={{ background: a.l }}
-                              title={label} aria-label={`${t('set.accent')}: ${label}`} onClick={() => app.setSettings({ accent: a.key })} />
-                          )
-                        })}
-                      </div>
+                    <Row q={q} t={t('set.accent')} hint={app.monetActive ? t('set.monetAccentHint') : t('set.accentHint')} ctl={
+                      app.monetActive ? (
+                        <div className="monet-badge-row">
+                          <span className="chip primary">Monet</span>
+                          <div className="monet-swatches" aria-label="Monet palette">
+                            {app.monetSwatches.map((hex, i) => (
+                              <span key={`${hex}-${i}`} className="monet-dot" style={{ background: hex }} title={hex} />
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="swatches">
+                          {ACCENTS.map(a => {
+                            const label = accentLabel(a.key)
+                            return (
+                              <button key={a.key} className={`swatch ${s.accent === a.key ? 'active' : ''}`} style={{ background: a.l }}
+                                title={label} aria-label={`${t('set.accent')}: ${label}`} onClick={() => app.setSettings({ accent: a.key })} />
+                            )
+                          })}
+                        </div>
+                      )
                     } />
                   </Group>
 
@@ -297,65 +307,67 @@ export default function Settings() {
                       <div className="segmented">
                         {([
                           ['off', t('set.wpOff')],
-                          ['builtin', t('set.wpBuiltin')],
                           ['custom', t('set.wpCustom')],
-                          ['folder', t('set.wpFolder')],
                         ] as [WallpaperMode, string][]).map(([mode, label]) => (
                           <button key={mode} type="button" className={s.wallpaperMode === mode ? 'active' : ''}
-                            onClick={() => app.setSettings({ wallpaperMode: mode, wallpaper: mode !== 'off' })}>
+                            onClick={() => app.setSettings({ wallpaperMode: mode, wallpaper: mode === 'custom' })}>
                             {label}
                           </button>
                         ))}
                       </div>
                     } />
 
-                    {s.wallpaperMode === 'builtin' && (
-                      <Row q={q} t={t('set.wpBuiltinPreview')} hint={t('set.wpBuiltinDesc')} ctl={
-                        <div className="wp-preview" style={{ backgroundImage: `url("${builtinWallpaper}")` }} />
-                      } />
-                    )}
-
                     {s.wallpaperMode === 'custom' && (
-                      <Row q={q} t={t('set.wpCustomAction')} hint={t('set.wpCustomHint')} ctl={
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          {app.wallpaperUrl && (
-                            <div className="wp-preview" style={{ backgroundImage: `url("${app.wallpaperUrl}")` }} />
-                          )}
-                          <button type="button" className="btn soft sm" onClick={() => void app.pickCustomWallpaper()}>
-                            <Icon name="image" size={13} />{t('set.wpPickImg')}
-                          </button>
-                          {app.wallpaperUrl && (
-                            <button type="button" className="btn ghost sm" onClick={() => void app.clearCustomWallpaper()}>
-                              <Icon name="trash" size={13} />{t('set.wpClearImg')}
-                            </button>
-                          )}
-                        </div>
-                      } />
-                    )}
-
-                    {s.wallpaperMode === 'folder' && (
-                      <Row q={q} t={t('set.wpFolderAction')} hint={s.wallpaperFolder || t('set.wpFolderEmpty')} ctl={
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                          {app.wallpaperUrl && (
-                            <div className="wp-preview" style={{ backgroundImage: `url("${app.wallpaperUrl}")` }} />
-                          )}
-                          <button type="button" className="btn soft sm" onClick={() => void app.pickRandomWallpaperFolder()}>
-                            <Icon name="folder" size={13} />{t('set.wpPickFolder')}
-                          </button>
-                          {s.wallpaperFolder && (
-                            <button type="button" className="btn ghost sm" onClick={() => void app.rerollWallpaper()}>
-                              <Icon name="refresh" size={13} />{t('set.wpReroll')}
-                            </button>
-                          )}
-                        </div>
-                      } />
-                    )}
-
-                    {s.wallpaperMode !== 'off' && (
                       <>
+                        <Row
+                          q={q}
+                          t={t('set.wpCustomAction')}
+                          hint={
+                            app.wallpaperList.length > 0
+                              ? t('set.wpDirCount', { count: app.wallpaperList.length })
+                              : t('set.wpDirEmpty')
+                          }
+                          ctl={
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                              {app.wallpaperUrl && (
+                                <div className="wp-preview" style={{ backgroundImage: `url("${app.wallpaperUrl}")` }} title={app.wallpaperName ?? undefined} />
+                              )}
+                              <button type="button" className="btn soft sm" onClick={() => void app.pickCustomWallpaper()}>
+                                <Icon name="image" size={13} />{t('set.wpPickImg')}
+                              </button>
+                              <button type="button" className="btn ghost sm" onClick={() => void app.openBackgroundDir()}>
+                                <Icon name="folder" size={13} />{t('set.wpOpenDir')}
+                              </button>
+                              {app.wallpaperList.length > 1 && (
+                                <button type="button" className="btn ghost sm" onClick={() => void app.nextWallpaper()}>
+                                  <Icon name="refresh" size={13} />{t('set.wpNext')}
+                                </button>
+                              )}
+                              <button type="button" className="iconbtn" title={t('common.refresh')} aria-label={t('common.refresh')} onClick={() => void app.refreshWallpapers()}>
+                                <Icon name="refresh" size={13} />
+                              </button>
+                            </div>
+                          }
+                        />
+                        <Row q={q} t={t('set.wpInterval')} hint={t('set.wpIntervalHint')} ctl={
+                          <Select
+                            ariaLabel={t('set.wpInterval')}
+                            width={180}
+                            value={String(s.wallpaperInterval)}
+                            onChange={v => app.setSettings({ wallpaperInterval: Number(v) })}
+                            options={[
+                              { value: '15', label: t('set.wpInt15s') },
+                              { value: '30', label: t('set.wpInt30s') },
+                              { value: '60', label: t('set.wpInt60s') },
+                              { value: '180', label: t('set.wpInt3m') },
+                              { value: '300', label: t('set.wpInt5m') },
+                              { value: '0', label: t('set.wpIntStartup') },
+                            ]}
+                          />
+                        } />
                         <Row q={q} t={t('set.wpOpacity')} hint={t('set.wpOpacityHint')} ctl={
                           <span className="set-slider">
-                            <input type="range" min={5} max={85} step={5} value={s.wallpaperOpacity}
+                            <input type="range" min={10} max={100} step={5} value={s.wallpaperOpacity}
                               onChange={e => app.setSettings({ wallpaperOpacity: Number(e.target.value) })} />
                             <span className="num small">{s.wallpaperOpacity}%</span>
                           </span>

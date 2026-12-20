@@ -3,13 +3,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import type { Instance } from '../types'
 import {
   loadConfig, saveConfig, setNetConfig, getSystemMemory, getSystemInfo,
+  listWallpapers as listDesktopWallpapers,
+  readWallpaperFile as readDesktopWallpaperFile,
   pickWallpaper as pickDesktopWallpaper,
-  pickWallpaperFolder as pickDesktopWallpaperFolder,
-  readWallpaper as readDesktopWallpaper,
-  clearWallpaper as clearDesktopWallpaper,
+  openBackgroundDir as openDesktopBackgroundDir,
   checkAppUpdate, getCrashRulesStatus, updateCrashRules, isCancelledError,
   SystemMemoryStats, AppUpdateInfo,
 } from '../api/desktop'
+import { extractMonetSeedFromUrl, buildMonetTokens, applyMonetToRoot } from '../utils/monet'
 import { I18nKey, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from '../i18n'
 import {
   Settings, SETTINGS_KEY, loadLocalFallback, fromAppConfig, toAppConfig,
@@ -25,10 +26,14 @@ export interface SettingsContextValue {
   locale: ResolvedLocale
   t: (key: I18nKey, vars?: Record<string, string | number>) => string
   wallpaperUrl: string | null
+  wallpaperList: string[]
+  wallpaperName: string | null
+  monetSwatches: string[]
+  monetActive: boolean
   pickCustomWallpaper: () => Promise<void>
-  pickRandomWallpaperFolder: () => Promise<void>
-  rerollWallpaper: () => Promise<void>
-  clearCustomWallpaper: () => Promise<void>
+  openBackgroundDir: () => Promise<void>
+  nextWallpaper: () => Promise<void>
+  refreshWallpapers: () => Promise<void>
   sysMemory: SystemMemoryStats | null
   refreshSysMemory: () => void
   resolveInstanceDisplay: (inst: Instance) => ResolvedInstanceDisplay
@@ -46,7 +51,12 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const { toast, setShowOnboarding } = useUi()
   const [settings, setSettingsState] = useState<Settings>(loadLocalFallback)
   const [configLoaded, setConfigLoaded] = useState(false)
+  const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light')
+  const [wallpaperList, setWallpaperList] = useState<string[]>([])
+  const [wallpaperIndex, setWallpaperIndex] = useState(0)
   const [wallpaperUrl, setWallpaperUrl] = useState<string | null>(null)
+  const [monetSeed, setMonetSeed] = useState<number | null>(null)
+  const [monetSwatches, setMonetSwatches] = useState<string[]>([])
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
   const [appVersion, setAppVersion] = useState('0.2.1')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
@@ -62,7 +72,8 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     const root = document.documentElement
     const mq = window.matchMedia('(prefers-color-scheme: dark)')
     const apply = () => {
-      const theme = settings.theme === 'system' ? (mq.matches ? 'dark' : 'light') : settings.theme
+      const theme: 'light' | 'dark' = settings.theme === 'system' ? (mq.matches ? 'dark' : 'light') : settings.theme
+      setResolvedTheme(theme)
       root.dataset.theme = theme
       root.dataset.accent = settings.accent
       root.dataset.motion = settings.motion ? 'on' : 'off'
@@ -125,14 +136,124 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     return () => { alive = false }
   }, [setShowOnboarding])
 
+  const wpReqSeqRef = useRef(0)
+  const wpListRef = useRef<string[]>([])
+  wpListRef.current = wallpaperList
+  const wpIndexRef = useRef(0)
+  wpIndexRef.current = wallpaperIndex
+
+  const loadWallpaperByIndex = useCallback(async (list: string[], idx: number) => {
+    const seq = ++wpReqSeqRef.current
+    if (list.length === 0) {
+      setWallpaperUrl(null)
+      setMonetSeed(null)
+      return
+    }
+    const safeIdx = ((idx % list.length) + list.length) % list.length
+    const name = list[safeIdx]
+    try {
+      const url = await readDesktopWallpaperFile(name)
+      if (seq !== wpReqSeqRef.current) return
+      if (!url) {
+        setWallpaperUrl(null)
+        setMonetSeed(null)
+        return
+      }
+      // 预先提取 Monet 种子色再同步更新壁纸与配色，让交叉淡入与主题色渐变同步衔接
+      let seed: number | null = null
+      try {
+        seed = await extractMonetSeedFromUrl(url, name)
+      } catch {
+        seed = null
+      }
+      if (seq !== wpReqSeqRef.current) return
+      setWallpaperIndex(safeIdx)
+      setWallpaperUrl(url)
+      setMonetSeed(seed)
+    } catch {
+      if (seq === wpReqSeqRef.current) {
+        setWallpaperUrl(null)
+        setMonetSeed(null)
+      }
+    }
+  }, [])
+
+  const refreshWallpapers = useCallback(async () => {
+    try {
+      const raw = await listDesktopWallpapers()
+      const list = Array.isArray(raw) ? raw : []
+      setWallpaperList(list)
+      if (settings.wallpaperMode !== 'custom' || list.length === 0) {
+        setWallpaperUrl(null)
+        setMonetSeed(null)
+        return
+      }
+      const nextIdx = wpIndexRef.current < list.length ? wpIndexRef.current : 0
+      await loadWallpaperByIndex(list, nextIdx)
+    } catch {
+      setWallpaperList([])
+    }
+  }, [settings.wallpaperMode, loadWallpaperByIndex])
+
+  /* 启动或切换背景模式时扫描 PMCL/background/ */
   useEffect(() => {
     if (!configLoaded) return
-    if (settings.wallpaperMode === 'custom' || settings.wallpaperMode === 'folder') {
-      readDesktopWallpaper().then(setWallpaperUrl).catch(() => setWallpaperUrl(null))
-    } else {
+    if (settings.wallpaperMode !== 'custom') {
+      ++wpReqSeqRef.current
       setWallpaperUrl(null)
+      setMonetSeed(null)
+      void listDesktopWallpapers().then(raw => setWallpaperList(Array.isArray(raw) ? raw : [])).catch(() => {})
+      return
     }
-  }, [configLoaded, settings.wallpaperMode, settings.wallpaperFolder])
+    let alive = true
+    listDesktopWallpapers()
+      .then(raw => {
+        if (!alive) return
+        const list = Array.isArray(raw) ? raw : []
+        setWallpaperList(list)
+        if (list.length === 0) {
+          setWallpaperUrl(null)
+          setMonetSeed(null)
+          return
+        }
+        // 多图时首次进入随机选一张作为起始壁纸
+        const startIdx = list.length > 1 ? Math.floor(Math.random() * list.length) : 0
+        void loadWallpaperByIndex(list, startIdx)
+      })
+      .catch(() => {
+        if (alive) {
+          setWallpaperList([])
+          setWallpaperUrl(null)
+          setMonetSeed(null)
+        }
+      })
+    return () => { alive = false }
+  }, [configLoaded, settings.wallpaperMode, loadWallpaperByIndex])
+
+  /* 多图自动轮换定时器（页面隐藏时自动跳过） */
+  useEffect(() => {
+    if (!configLoaded || settings.wallpaperMode !== 'custom') return
+    if (wallpaperList.length < 2 || settings.wallpaperInterval <= 0) return
+    const timer = window.setInterval(() => {
+      if (document.hidden) return
+      const list = wpListRef.current
+      if (list.length < 2) return
+      void loadWallpaperByIndex(list, wpIndexRef.current + 1)
+    }, settings.wallpaperInterval * 1000)
+    return () => window.clearInterval(timer)
+  }, [configLoaded, settings.wallpaperMode, settings.wallpaperInterval, wallpaperList.length, loadWallpaperByIndex])
+
+  /* Monet 主题色同步应用到根元素（浅/深色切换时实时重算映射） */
+  useEffect(() => {
+    if (settings.wallpaperMode === 'custom' && wallpaperUrl && monetSeed !== null) {
+      const tokens = buildMonetTokens(monetSeed, resolvedTheme)
+      applyMonetToRoot(tokens)
+      setMonetSwatches(tokens.swatches)
+    } else {
+      applyMonetToRoot(null)
+      setMonetSwatches([])
+    }
+  }, [settings.wallpaperMode, wallpaperUrl, monetSeed, resolvedTheme])
 
   useEffect(() => {
     void setNetConfig(
@@ -145,9 +266,9 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const setSettings = useCallback((patch: Partial<Settings>) => setSettingsState(s => {
     const next = { ...s, ...patch }
     if (patch.wallpaperMode !== undefined) {
-      next.wallpaper = patch.wallpaperMode !== 'off'
+      next.wallpaper = patch.wallpaperMode === 'custom'
     } else if (patch.wallpaper !== undefined) {
-      next.wallpaperMode = patch.wallpaper ? (s.wallpaperMode === 'off' ? 'builtin' : s.wallpaperMode) : 'off'
+      next.wallpaperMode = patch.wallpaper ? 'custom' : 'off'
     }
     return next
   }), [])
@@ -165,44 +286,41 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
 
   const pickCustomWallpaper = useCallback(async () => {
     try {
-      const url = await pickDesktopWallpaper()
-      setWallpaperUrl(url)
+      const raw = await pickDesktopWallpaper()
+      const list = Array.isArray(raw) ? raw : []
+      setWallpaperList(list)
       setSettings({ wallpaperMode: 'custom', wallpaper: true })
+      if (list.length > 0) {
+        await loadWallpaperByIndex(list, list.length - 1)
+      }
       toast(translate('set.wpSavedToast'), 'success')
     } catch (e) {
       if (!isCancelledError(e)) toast(String(e), 'danger')
     }
-  }, [setSettings, toast])
+  }, [setSettings, loadWallpaperByIndex, toast])
 
-  const pickRandomWallpaperFolder = useCallback(async () => {
+  const openBackgroundDir = useCallback(async () => {
     try {
-      const url = await pickDesktopWallpaperFolder()
-      const cfg = await loadConfig()
-      setSettings({ wallpaperMode: 'folder', wallpaper: true, wallpaperFolder: cfg.wallpaper_folder || '' })
-      setWallpaperUrl(url)
-      toast(translate('set.wpSavedToast'), 'success')
-    } catch (e) {
-      if (!isCancelledError(e)) toast(String(e), 'danger')
-    }
-  }, [setSettings, toast])
-
-  const rerollWallpaper = useCallback(async () => {
-    try {
-      const url = await readDesktopWallpaper()
-      if (url) setWallpaperUrl(url)
-    } catch { /* ignore */ }
-  }, [])
-
-  const clearCustomWallpaper = useCallback(async () => {
-    try {
-      await clearDesktopWallpaper()
-      setWallpaperUrl(null)
-      setSettings({ wallpaperMode: 'off', wallpaper: false })
-      toast(translate('set.wpClearedToast'), 'info')
+      await openDesktopBackgroundDir()
     } catch (e) {
       toast(String(e), 'danger')
     }
-  }, [setSettings, toast])
+  }, [toast])
+
+  const nextWallpaper = useCallback(async () => {
+    try {
+      const raw = await listDesktopWallpapers()
+      const list = Array.isArray(raw) ? raw : []
+      setWallpaperList(list)
+      if (list.length === 0) {
+        setWallpaperUrl(null)
+        setMonetSeed(null)
+        return
+      }
+      const nextIdx = list.length > 1 ? (wpIndexRef.current + 1) % list.length : 0
+      await loadWallpaperByIndex(list, nextIdx)
+    } catch { /* ignore */ }
+  }, [loadWallpaperByIndex])
 
   const refreshSysMemory = useCallback(() => {
     void getSystemMemory().then(setSysMemory).catch(() => {})
@@ -234,17 +352,22 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     }
   }, [settings.updateChannel, toast])
 
+  const wallpaperName = wallpaperList[wallpaperIndex] ?? null
+  const monetActive = settings.wallpaperMode === 'custom' && !!wallpaperUrl && monetSeed !== null
+
   const value = useMemo<SettingsContextValue>(() => ({
     settings, setSettings, replaceSettings, completeOnboarding,
     locale, t,
-    wallpaperUrl, pickCustomWallpaper, pickRandomWallpaperFolder, rerollWallpaper, clearCustomWallpaper,
+    wallpaperUrl, wallpaperList, wallpaperName, monetSwatches, monetActive,
+    pickCustomWallpaper, openBackgroundDir, nextWallpaper, refreshWallpapers,
     sysMemory, refreshSysMemory, resolveInstanceDisplay,
     appVersion, appUpdate, checkingUpdate, checkForUpdate,
     globalIsoVersion,
   }), [
     settings, setSettings, replaceSettings, completeOnboarding,
     locale, t,
-    wallpaperUrl, pickCustomWallpaper, pickRandomWallpaperFolder, rerollWallpaper, clearCustomWallpaper,
+    wallpaperUrl, wallpaperList, wallpaperName, monetSwatches, monetActive,
+    pickCustomWallpaper, openBackgroundDir, nextWallpaper, refreshWallpapers,
     sysMemory, refreshSysMemory, resolveInstanceDisplay,
     appVersion, appUpdate, checkingUpdate, checkForUpdate,
     globalIsoVersion,

@@ -12,7 +12,6 @@ import About from './pages/AboutPage'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal, PreflightModal } from './components/Modals'
 import { OnboardingWizard } from './components/OnboardingWizard'
 import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview, installDroppedContent, importDroppedModpack } from './api/desktop'
-import builtinWallpaper from './assets/wallpapers/pomelo-garden.jpg'
 
 const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings' | 'nav.about'; icon: string }[] = [
   { key: 'home', labelKey: 'nav.home', icon: 'home' },
@@ -23,9 +22,6 @@ const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources'
   { key: 'settings', labelKey: 'nav.settings', icon: 'settings' },
   { key: 'about', labelKey: 'nav.about', icon: 'info' },
 ]
-
-/* 壁纸：高精细像素柚园（与 Pomelo Garden 视觉体系统一） */
-const WALLPAPER = builtinWallpaper
 
 class PageErrorBoundary extends React.Component<
   { resetKey: string; retryLabel: string; failTitle: string; children: React.ReactNode },
@@ -223,14 +219,54 @@ function Shell() {
     downloads: <Downloads />, accounts: <Accounts />, settings: <Settings />, about: <About />,
   }
 
-  const wpMode = app.settings.wallpaperMode
-  const wpSrc = wpMode === 'builtin' ? WALLPAPER : (wpMode === 'custom' || wpMode === 'folder') ? app.wallpaperUrl : null
-  const wpOpacity = (app.settings.wallpaperOpacity ?? 18) / 100
+  const wpSrc = app.settings.wallpaperMode === 'custom' ? app.wallpaperUrl : null
+  const wpOpacity = (app.settings.wallpaperOpacity ?? 65) / 100
   const wpBlur = app.settings.wallpaperBlur ?? 0
+
+  /* 双层壁纸交叉淡入淡出状态（多图轮换时无闪黑平滑切换） */
+  const [wpLayers, setWpLayers] = useState<[string | null, string | null]>([null, null])
+  const [wpSlot, setWpSlot] = useState<0 | 1>(0)
+  const lastWpRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (wpSrc === lastWpRef.current) return
+    lastWpRef.current = wpSrc
+    if (!wpSrc) {
+      setWpLayers([null, null])
+      return
+    }
+    setWpSlot(prev => {
+      const next: 0 | 1 = prev === 0 ? 1 : 0
+      setWpLayers(layers => (next === 0 ? [wpSrc, layers[1]] : [layers[0], wpSrc]))
+      return next
+    })
+  }, [wpSrc])
 
   return (
     <div className="desktop desktop-mode">
       <div className="window">
+        {/* 全窗底层壁纸（双层交叉淡入淡出，配合 Monet 毛玻璃卡片与导航栏） */}
+        {(wpLayers[0] || wpLayers[1]) && (
+          <div className="wallpaper-backdrop" aria-hidden="true">
+            {([0, 1] as const).map(idx => {
+              const src = wpLayers[idx]
+              if (!src) return null
+              const active = wpSlot === idx && !!wpSrc
+              return (
+                <div
+                  key={idx}
+                  className="wallpaper-layer"
+                  style={{
+                    backgroundImage: `url("${src}")`,
+                    opacity: active ? wpOpacity : 0,
+                    filter: wpBlur > 0 ? `blur(${wpBlur}px)` : undefined,
+                    transform: wpBlur > 0 ? 'scale(1.06)' : undefined,
+                  }}
+                />
+              )
+            })}
+          </div>
+        )}
+
         {/* 自定义标题栏 */}
         <div className="titlebar" data-tauri-drag-region
           onMouseDown={e => {
@@ -275,18 +311,6 @@ function Shell() {
 
           {/* 内容区 */}
           <div className="content">
-            {wpSrc && (
-              <div
-                className={`wallpaper${wpMode === 'builtin' ? '' : ' custom-wp'}`}
-                style={{
-                  backgroundImage: `url("${wpSrc}")`,
-                  backgroundPosition: wpMode === 'builtin' ? 'bottom center' : 'center',
-                  opacity: wpOpacity,
-                  filter: wpBlur > 0 ? `blur(${wpBlur}px)` : undefined,
-                  transform: wpBlur > 0 ? 'scale(1.05)' : undefined,
-                }}
-              />
-            )}
             <div className="page-scroll">
               <div className="page-enter" key={app.page + (app.detailId ?? '')}>
                 <PageErrorBoundary

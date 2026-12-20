@@ -394,6 +394,19 @@ export default function Home() {
           <Icon name="chevron-right" size={13} className="recent-arrow" />
         </button>
       )}
+
+      {/* 多背景图轮换时，右下角常驻轻量「下一张背景」小图标按钮 */}
+      {app.settings.wallpaperMode === 'custom' && app.wallpaperList.length > 1 && (
+        <button
+          type="button"
+          className="home-wp-next"
+          title={t('set.wpNext')}
+          aria-label={t('set.wpNext')}
+          onClick={() => void app.nextWallpaper()}
+        >
+          <Icon name="refresh" size={14} />
+        </button>
+      )}
     </div>
   )
 }

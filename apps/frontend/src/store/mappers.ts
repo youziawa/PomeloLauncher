@@ -11,7 +11,7 @@ import { t as translate } from '../i18n'
 
 export type Page = 'home' | 'instances' | 'resources' | 'downloads' | 'accounts' | 'settings' | 'about'
 
-export type WallpaperMode = 'off' | 'builtin' | 'custom' | 'folder'
+export type WallpaperMode = 'off' | 'custom'
 
 export interface Settings {
   theme: 'light' | 'dark' | 'system'
@@ -21,6 +21,7 @@ export interface Settings {
   wallpaperMode: WallpaperMode
   wallpaperOpacity: number
   wallpaperBlur: number
+  wallpaperInterval: number
   wallpaperFolder: string
   motion: boolean
   fontScale: number
@@ -55,7 +56,7 @@ export const SETTINGS_KEY = 'pomelo-settings'
 
 export const defaultSettings: Settings = {
   theme: 'light', accent: 'green', language: 'zh-Hans',
-  wallpaper: false, wallpaperMode: 'off', wallpaperOpacity: 18, wallpaperBlur: 0, wallpaperFolder: '',
+  wallpaper: false, wallpaperMode: 'off', wallpaperOpacity: 65, wallpaperBlur: 0, wallpaperInterval: 60, wallpaperFolder: '',
   motion: true, fontScale: 100,
   visibility: 'hide', memory: 4096, autoMemory: true, preflight: true,
   source: 'bmclapi', customMirror: '', concurrency: 32, proxy: 'system', proxyUrl: '',
@@ -73,10 +74,7 @@ export function loadLocalFallback(): Settings {
 }
 
 export function fromAppConfig(c: AppConfig): Settings {
-  const mode: WallpaperMode =
-    c.wallpaper_mode === 'builtin' || c.wallpaper_mode === 'custom' || c.wallpaper_mode === 'folder' || c.wallpaper_mode === 'off'
-      ? c.wallpaper_mode
-      : (c.wallpaper ? 'builtin' : 'off')
+  const mode: WallpaperMode = c.wallpaper_mode === 'custom' ? 'custom' : 'off'
   const lang: LocaleSetting =
     c.language === 'system' || c.language === 'zh-Hans' || c.language === 'zh-Hant' || c.language === 'en'
       ? c.language
@@ -85,10 +83,11 @@ export function fromAppConfig(c: AppConfig): Settings {
     theme: c.theme === 'dark' || c.theme === 'system' ? c.theme : 'light',
     accent: c.accent || 'green',
     language: lang,
-    wallpaper: mode !== 'off',
+    wallpaper: mode === 'custom',
     wallpaperMode: mode,
-    wallpaperOpacity: c.wallpaper_opacity || 18,
+    wallpaperOpacity: c.wallpaper_opacity || 65,
     wallpaperBlur: c.wallpaper_blur ?? 0,
+    wallpaperInterval: c.wallpaper_interval ?? 60,
     wallpaperFolder: c.wallpaper_folder || '',
     motion: c.motion !== false,
     fontScale: c.font_scale || 100,
@@ -125,10 +124,11 @@ export function toAppConfig(s: Settings): AppConfig {
     theme: s.theme,
     accent: s.accent,
     language: s.language,
-    wallpaper: s.wallpaperMode !== 'off',
+    wallpaper: s.wallpaperMode === 'custom',
     wallpaper_mode: s.wallpaperMode,
     wallpaper_opacity: s.wallpaperOpacity,
     wallpaper_blur: s.wallpaperBlur,
+    wallpaper_interval: s.wallpaperInterval,
     wallpaper_folder: s.wallpaperFolder,
     motion: s.motion,
     font_scale: s.fontScale,
