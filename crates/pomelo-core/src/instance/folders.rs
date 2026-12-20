@@ -234,7 +234,10 @@ pub fn adopt_versions(store: &InstanceStore) -> usize {
                 let needs_mc_heal = existing_by_id
                     .get(&name)
                     .is_some_and(|i| i.mc_version == name && !looks_like_mc_version(&i.mc_version));
-                if mtime_newer || needs_mc_heal {
+                let needs_loader_heal = existing_by_id
+                    .get(&name)
+                    .is_some_and(|i| i.loader == "forge" && i.loader_version.is_none());
+                if mtime_newer || needs_mc_heal || needs_loader_heal {
                     if let Ok(mut inst) = store.load(&name) {
                         let (mc_version, loader, loader_version, launch_version) =
                             inspect_version(&store.versions_dir(), &name);

@@ -197,21 +197,53 @@ pub fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option
         }
     }
 
-    if detected_mc.is_none() {
-        if let Some(args) = &vj.arguments {
-            for win in args.game.windows(2) {
-                if win[0].as_str() == Some("--fml.mcVersion") {
-                    if let Some(v) = win[1].as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                        detected_mc = Some(v.to_string());
-                        break;
-                    }
+    let mut fml_forge_group: Option<String> = None;
+    let mut fml_forge_ver: Option<String> = None;
+    let mut neoforge_ver: Option<String> = None;
+    if let Some(args) = &vj.arguments {
+        for win in args.game.windows(2) {
+            let key = win[0].as_str();
+            let val = win[1].as_str().map(str::trim).filter(|s| !s.is_empty());
+            match (key, val) {
+                (Some("--fml.mcVersion"), Some(v)) if detected_mc.is_none() => {
+                    detected_mc = Some(v.to_string());
                 }
+                (Some("--fml.neoForgeVersion"), Some(v)) => {
+                    loader = "neoforge".into();
+                    neoforge_ver = Some(v.to_string());
+                    loader_version = Some(v.to_string());
+                    launch_version = Some(id.to_string());
+                }
+                (Some("--fml.forgeGroup"), Some(v)) => {
+                    fml_forge_group = Some(v.to_string());
+                }
+                (Some("--fml.forgeVersion"), Some(v)) => {
+                    fml_forge_ver = Some(v.to_string());
+                }
+                _ => {}
             }
+        }
+    }
+    if loader == "vanilla" {
+        if fml_forge_group.as_deref() == Some("net.neoforged") {
+            loader = "neoforge".into();
+            if let Some(v) = fml_forge_ver.clone() {
+                neoforge_ver = Some(v.clone());
+                loader_version = Some(v);
+            }
+            launch_version = Some(id.to_string());
+        } else if let Some(v) = fml_forge_ver {
+            loader = "forge".into();
+            loader_version = Some(v);
+            launch_version = Some(id.to_string());
         }
     }
 
     let mut lib_mc: Option<String> = None;
-    let mut neoforge_ver: Option<String> = None;
+    let mut saw_neoforged_lib = false;
+    let mut lib_neoforge_ver: Option<String> = None;
+    let mut lib_forge_ver: Option<String> = None;
+    let mut saw_forge_lib = false;
     for lib in &vj.libraries {
         if loader == "vanilla" {
             if let Some(ver) = lib.name.strip_prefix("net.fabricmc:fabric-loader:") {
@@ -222,20 +254,25 @@ pub fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option
                 loader = "quilt".into();
                 loader_version = Some(ver.split(':').next().unwrap_or(ver).to_string());
                 launch_version = Some(id.to_string());
-            } else if lib.name.starts_with("net.neoforged:neoforge:") {
-                loader = "neoforge".into();
-                let v = lib.name.split(':').nth(2).map(str::to_string);
-                neoforge_ver = v.clone();
-                loader_version = v;
-                launch_version = Some(id.to_string());
-            } else if lib.name.starts_with("net.minecraftforge:forge:")
-                || lib.name.starts_with("net.minecraftforge:fmlloader:")
-            {
-                loader = "forge".into();
+            }
+        }
+        if lib.name.starts_with("net.neoforged:neoforge:")
+            || lib.name.starts_with("net.neoforged:forge:")
+        {
+            saw_neoforged_lib = true;
+            if lib_neoforge_ver.is_none() {
+                lib_neoforge_ver = lib.name.split(':').nth(2).map(str::to_string);
+            }
+        } else if lib.name.starts_with("net.neoforged:") || lib.name.starts_with("net.neoforged.") {
+            saw_neoforged_lib = true;
+        } else if lib.name.starts_with("net.minecraftforge:forge:")
+            || lib.name.starts_with("net.minecraftforge:fmlloader:")
+        {
+            saw_forge_lib = true;
+            if lib_forge_ver.is_none() {
                 if let Some(v) = lib.name.split(':').nth(2) {
-                    loader_version = Some(v.split('-').nth(1).unwrap_or(v).to_string());
+                    lib_forge_ver = Some(v.split('-').nth(1).unwrap_or(v).to_string());
                 }
-                launch_version = Some(id.to_string());
             }
         }
         if detected_mc.is_none() && lib_mc.is_none() {
@@ -259,6 +296,22 @@ pub fn inspect_version(versions_dir: &Path, id: &str) -> (String, String, Option
                 }
             }
         }
+    }
+    if saw_neoforged_lib && (loader == "vanilla" || loader == "forge") {
+        loader = "neoforge".into();
+        if loader_version.is_none() {
+            loader_version = lib_neoforge_ver.clone();
+        }
+        if neoforge_ver.is_none() {
+            neoforge_ver = lib_neoforge_ver;
+        }
+        launch_version = Some(id.to_string());
+    } else if saw_forge_lib && loader == "vanilla" {
+        loader = "forge".into();
+        if loader_version.is_none() {
+            loader_version = lib_forge_ver;
+        }
+        launch_version = Some(id.to_string());
     }
     if detected_mc.is_none() {
         detected_mc = lib_mc;

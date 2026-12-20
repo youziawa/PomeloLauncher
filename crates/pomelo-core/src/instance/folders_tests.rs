@@ -299,3 +299,65 @@ fn adopt_versions_extracts_mc_version_from_merged_json_jar_and_heals_stale_pomel
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn detects_neoforge_1_21_fancymodloader_and_heals_misclassified_forge_meta() {
+    let root = std::env::temp_dir().join(format!("pomelo-neoforge-heal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let versions = root.join(".minecraft").join("versions");
+    let atm_id = "All the Mods 10";
+    let atm_dir = versions.join(atm_id);
+    std::fs::create_dir_all(&atm_dir).unwrap();
+    std::fs::write(
+        atm_dir.join(format!("{atm_id}.json")),
+        serde_json::json!({
+            "id": atm_id,
+            "inheritsFrom": "1.21.1",
+            "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "arguments": {
+                "game": [
+                    "--fml.neoForgeVersion", "21.1.172",
+                    "--fml.fmlVersion", "4.0.38",
+                    "--fml.mcVersion", "1.21.1",
+                    "--fml.neoFormVersion", "20240808.144430"
+                ]
+            },
+            "libraries": [
+                { "name": "net.neoforged.fancymodloader:loader:4.0.38" },
+                { "name": "net.neoforged:bus:8.0.2" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // 模拟旧版启动器将 NeoForge 误判并写入 pomelo.json 为无版本号 forge
+    std::fs::write(
+        atm_dir.join("pomelo.json"),
+        serde_json::json!({
+            "id": atm_id,
+            "name": atm_id,
+            "mc_version": "1.21.1",
+            "loader": "forge",
+            "loader_version": null,
+            "created_at": "2026-12-20 18:00",
+            "memory_mb": 4096,
+            "installed": true,
+            "launch_version": atm_id,
+            "uses_global": true,
+            "isolation": "full",
+            "version_isolated_layout": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let store = InstanceStore::new(&root);
+    let _ = adopt_versions(&store);
+    let healed = store.load(atm_id).unwrap();
+    assert_eq!(healed.mc_version, "1.21.1");
+    assert_eq!(healed.loader, "neoforge");
+    assert_eq!(healed.loader_version.as_deref(), Some("21.1.172"));
+    assert_eq!(healed.launch_version.as_deref(), Some(atm_id));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
