@@ -322,6 +322,14 @@ pub async fn run_official_installer(
     }
     ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
 
+    sink.emit_install(InstallProgressEvent {
+        task_id: tid.clone(),
+        phase: "download".into(),
+        current: 0,
+        total: 1,
+        bytes: 0,
+        message: "检查并准备 Java 运行时...".into(),
+    });
     let java_path = match resolve_installer_java(launcher_root, &inst.mc_version).await {
         Ok(p) => p,
         Err(e) => {

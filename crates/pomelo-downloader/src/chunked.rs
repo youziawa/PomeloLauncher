@@ -82,18 +82,17 @@ impl Downloader {
         }
 
         let part_buf = part.to_path_buf();
-        let results: Vec<DlResult<()>> = futures::future::join_all(ranges.iter().map(|(s, e)| {
+        let mut futs = futures::stream::FuturesUnordered::new();
+        for (s, e) in ranges {
             let client = self.client.clone();
             let url = url.to_string();
             let part_path = part_buf.clone();
-            let s = *s;
-            let e = *e;
             let expected = (e - s) + 1;
             let ctrl = ctrl.clone();
             let on_bytes = on_bytes.cloned();
-            async move {
+            futs.push(async move {
                 let mut seg_err: Option<DlError> = None;
-                for seg_attempt in 0..3usize {
+                for seg_attempt in 0..2usize {
                     if seg_attempt > 0 {
                         tokio::select! {
                             biased;
@@ -124,7 +123,7 @@ impl Downloader {
                         }
                     };
                     if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                        return Err(DlError::Verify("missing 206".into()));
+                        return Err(DlError::Verify(format!("missing 206 (HTTP {})", resp.status().as_u16())));
                     }
                     let mut raw_file = std::fs::OpenOptions::new().write(true).open(&part_path)?;
                     raw_file.seek(SeekFrom::Start(s))?;
@@ -210,18 +209,16 @@ impl Downloader {
                     return Ok(());
                 }
                 Err(seg_err.unwrap_or_else(|| DlError::Verify("segment failed".into())))
-            }
-        }))
-        .await;
+            });
+        }
 
-        let cancelled = results.iter().any(|r| matches!(r, Err(DlError::Cancelled)));
-        let ok = results.iter().all(|r| r.is_ok());
-        if !ok {
-            let _ = std::fs::remove_file(part);
-            if cancelled {
-                return Err(DlError::Cancelled);
+        // fail-fast：任一分片耗尽重试或被拒立即取消其余分片，避免尾部分片长期卡在 0 MB/s。
+        while let Some(res) = futs.next().await {
+            if let Err(err) = res {
+                drop(futs);
+                let _ = std::fs::remove_file(part);
+                return Err(err);
             }
-            return Err(DlError::Verify("chunked download failed".into()));
         }
         Ok(())
     }

@@ -40,9 +40,9 @@ pub(crate) const PROGRESS_THROTTLE_MS: u64 = 80;
 pub(crate) const CONNECT_TIMEOUT_SECS: u64 = 8;
 pub(crate) const SMALL_HEADER_TIMEOUT_SECS: u64 = 10;
 pub(crate) const SMALL_CHUNK_READ_TIMEOUT_SECS: u64 = 10;
-pub(crate) const SMALL_FILE_MAX_SECS: u64 = 30;
-pub(crate) const LARGE_HEADER_TIMEOUT_SECS: u64 = 12;
-pub(crate) const LARGE_CHUNK_READ_TIMEOUT_SECS: u64 = 15;
+pub(crate) const SMALL_FILE_MAX_SECS: u64 = 20;
+pub(crate) const LARGE_HEADER_TIMEOUT_SECS: u64 = 10;
+pub(crate) const LARGE_CHUNK_READ_TIMEOUT_SECS: u64 = 10;
 pub(crate) const STALL_WINDOW_SECS: u64 = 10;
 pub(crate) const STALL_MIN_BYTES_PER_WINDOW: u64 = 80 * 1024;
 
@@ -174,7 +174,7 @@ impl Downloader {
             } else {
                 (primary.clone(), mirror.clone())
             };
-            vec![first.clone(), second.clone(), first, second]
+            vec![first.clone(), second, first]
         } else {
             vec![primary.clone(), primary.clone()]
         };
@@ -196,6 +196,7 @@ impl Downloader {
                     discovered_total,
                     &was_paused,
                     probe_unknown_size,
+                    is_mirror_attempt,
                 )
                 .await
             {
@@ -239,6 +240,7 @@ impl Downloader {
         discovered_total: Option<&AtomicU64>,
         saw_pause: &AtomicBool,
         probe_unknown_size: bool,
+        is_mirror_attempt: bool,
     ) -> DlResult<()> {
         ctrl.wait_if_paused().await?;
         let part = part_path(&item.target);
@@ -261,8 +263,15 @@ impl Downloader {
                     }
                 }
                 if total >= CHUNK_THRESHOLD {
+                    // BMCLAPI 等镜像会把 HEAD 302 到单个 OpenBMCLAPI 签名节点；固定该 URL 会让全部分片
+                    // 打到同一社区节点并触发限流/卡死，因此镜像或带签名参数的跳转保持原 URL 以便负载均衡。
+                    let chunk_url = if is_mirror_attempt || resolved_url.contains("sign=") {
+                        url
+                    } else {
+                        resolved_url.as_str()
+                    };
                     match self
-                        .fetch_chunked_inplace(&resolved_url, &part, total, bytes_done, ctrl, on_bytes)
+                        .fetch_chunked_inplace(chunk_url, &part, total, bytes_done, ctrl, on_bytes)
                         .await
                     {
                         Ok(()) => return self.finish_part_async(&part, item, None).await,
@@ -270,8 +279,11 @@ impl Downloader {
                             let _ = std::fs::remove_file(&part);
                             return Err(DlError::Cancelled);
                         }
-                        Err(_) => {
+                        Err(e) => {
                             let _ = std::fs::remove_file(&part);
+                            if is_mirror_attempt {
+                                return Err(e);
+                            }
                         }
                     }
                 }
