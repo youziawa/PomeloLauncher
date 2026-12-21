@@ -105,10 +105,19 @@ fn read_named(pack: &Path, wanted: &str) -> Result<String> {
 
 pub fn parse_curse(json: &str) -> Result<CursePack> {
     let raw: RawCurse = serde_json::from_str(json)?;
-    if raw.manifest_type.as_deref().is_some_and(|kind| kind != "minecraftModpack") {
+    if raw
+        .manifest_type
+        .as_deref()
+        .is_some_and(|kind| kind != "minecraftModpack" && kind != "MCBBS")
+    {
         return Err(PomeloError::Verify("manifest.json 不是 Minecraft 整合包".into()));
     }
-    let minecraft = raw.minecraft.version;
+    let mut minecraft = raw.minecraft.version;
+    if minecraft.is_empty() {
+        if let Some(game) = raw.addons.iter().find(|a| a.id == "game") {
+            minecraft = game.version.clone();
+        }
+    }
     if minecraft.is_empty() {
         return Err(PomeloError::Verify("整合包没有 Minecraft 版本".into()));
     }
@@ -118,14 +127,30 @@ pub fn parse_curse(json: &str) -> Result<CursePack> {
         .iter()
         .find(|l| l.primary)
         .or_else(|| raw.minecraft.mod_loaders.first());
-    let (loader, loader_version) = match chosen {
+    let (mut loader, mut loader_version) = match chosen {
         Some(item) => split_loader(&item.id),
         None => ("vanilla".into(), None),
     };
+    if loader == "vanilla" {
+        for addon in &raw.addons {
+            let mapped = match addon.id.as_str() {
+                "neoforge" => Some("neoforge"),
+                "forge" => Some("forge"),
+                "fabric" => Some("fabric"),
+                "quilt" => Some("quilt"),
+                _ => None,
+            };
+            if let Some(name) = mapped {
+                loader = name.into();
+                loader_version = (!addon.version.trim().is_empty()).then(|| addon.version.clone());
+                break;
+            }
+        }
+    }
     let files = raw
         .files
         .into_iter()
-        .filter(|f| f.required)
+        .filter(|f| f.required && f.project_id > 0 && f.file_id > 0)
         .map(|f| CurseFileRef { project_id: f.project_id, file_id: f.file_id })
         .collect();
     let overrides = if raw.overrides.is_empty() { "overrides".into() } else { raw.overrides };
@@ -150,16 +175,27 @@ struct RawCurse {
     name: String,
     #[serde(default)]
     overrides: String,
+    #[serde(default)]
     minecraft: RawMc,
+    #[serde(default)]
+    addons: Vec<RawAddon>,
     #[serde(default)]
     files: Vec<RawCurseFile>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct RawMc {
+    #[serde(default)]
     version: String,
     #[serde(default, rename = "modLoaders")]
     mod_loaders: Vec<RawLoader>,
+}
+
+#[derive(Deserialize)]
+struct RawAddon {
+    id: String,
+    #[serde(default)]
+    version: String,
 }
 
 #[derive(Deserialize)]
@@ -171,9 +207,9 @@ struct RawLoader {
 
 #[derive(Deserialize)]
 struct RawCurseFile {
-    #[serde(rename = "projectID")]
+    #[serde(default, rename = "projectID")]
     project_id: i64,
-    #[serde(rename = "fileID")]
+    #[serde(default, rename = "fileID")]
     file_id: i64,
     #[serde(default = "yes")]
     required: bool,
@@ -305,6 +341,25 @@ mod tests {
         assert_eq!(pack.loader, "forge");
         assert_eq!(pack.loader_version.as_deref(), Some("47.3.0"));
         assert_eq!(pack.files.len(), 1);
+    }
+
+    #[test]
+    fn parses_mcbbs_addons_loader() {
+        let json = r#"{
+            "manifestType": "MCBBS",
+            "manifestVersion": 2,
+            "name": "HMCL整合包",
+            "addons": [
+                { "id": "game", "version": "1.20.1" },
+                { "id": "neoforge", "version": "21.1.72" }
+            ],
+            "files": []
+        }"#;
+        let pack = parse_curse(json).unwrap();
+        assert_eq!(pack.name, "HMCL整合包");
+        assert_eq!(pack.minecraft, "1.20.1");
+        assert_eq!(pack.loader, "neoforge");
+        assert_eq!(pack.loader_version.as_deref(), Some("21.1.72"));
     }
 
     #[test]

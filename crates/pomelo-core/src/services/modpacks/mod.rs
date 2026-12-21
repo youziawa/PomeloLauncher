@@ -12,7 +12,7 @@ pub(crate) use curse_resolve::{resolve_curse_pack_files, write_restricted_manife
 use crate::config::AppConfig;
 use crate::instance::InstanceStore;
 use crate::progress::{InstallProgressEvent, ProgressSink};
-use crate::services::install::{install_chain, materialize_loader};
+use crate::services::install::materialize_loader;
 use pomelo_downloader::{DownloadControl, DownloadItem, Downloader};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -84,6 +84,14 @@ pub async fn import_local_pack(
     installer_active: &Arc<AtomicUsize>,
     installing_set: Option<&Arc<Mutex<HashSet<String>>>>,
 ) -> Result<(String, String, Vec<String>), String> {
+    sink.emit_install(InstallProgressEvent {
+        task_id: task_id.map(str::to_string),
+        phase: "resolve".into(),
+        current: 0,
+        total: 1,
+        bytes: 0,
+        message: "正在解析整合包清单...".into(),
+    });
     match crate::packs::sniff(path).map_err(|e| e.to_string())? {
         crate::packs::PackKind::Mrpack => {
             import_modrinth_pack(
@@ -153,11 +161,18 @@ pub async fn import_modrinth_pack(
     let _inst_guard = enter_installing(installing_set, &inst.id);
     inst.loader_version = index.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
-    let res = if index.loader == "vanilla" {
-        install_chain(sink, store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
-    } else {
-        materialize_loader(sink, data_root, store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, installer_active).await
-    };
+    let res = materialize_loader(
+        sink,
+        data_root,
+        store,
+        &mut inst,
+        cfg.source != "official",
+        cfg.concurrency,
+        task_id,
+        ctrl,
+        installer_active,
+    )
+    .await;
     if let Err(e) = res {
         let _ = store.delete_version(&inst.id);
         return Err(e);
@@ -250,11 +265,18 @@ pub async fn import_curse_pack(
     let _inst_guard = enter_installing(installing_set, &inst.id);
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
-    let res = if pack.loader == "vanilla" {
-        install_chain(sink, store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
-    } else {
-        materialize_loader(sink, data_root, store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, installer_active).await
-    };
+    let res = materialize_loader(
+        sink,
+        data_root,
+        store,
+        &mut inst,
+        cfg.source != "official",
+        cfg.concurrency,
+        task_id,
+        ctrl,
+        installer_active,
+    )
+    .await;
     if let Err(e) = res {
         let _ = store.delete_version(&inst.id);
         return Err(e);
@@ -346,17 +368,38 @@ pub async fn import_multi_pack(
     let _inst_guard = enter_installing(installing_set, &inst.id);
     inst.loader_version = pack.loader_version.clone();
     store.save(&inst).map_err(|e| e.to_string())?;
-    let res = if pack.loader == "vanilla" {
-        install_chain(sink, store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
-    } else {
-        materialize_loader(sink, data_root, store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, installer_active).await
-    };
+    let res = materialize_loader(
+        sink,
+        data_root,
+        store,
+        &mut inst,
+        cfg.source != "official",
+        cfg.concurrency,
+        task_id,
+        ctrl,
+        installer_active,
+    )
+    .await;
     if let Err(e) = res {
         let _ = store.delete_version(&inst.id);
         return Err(e);
     }
     let game = store.game_dir_for(&inst.id, cfg);
-    let copied = crate::packs::extract_prefixes(path, &game, &[".minecraft", "minecraft", "overrides"])
-        .map_err(|e| e.to_string())?;
+    sink.emit_install(InstallProgressEvent {
+        task_id: task_id.map(str::to_string),
+        phase: "resolve".into(),
+        current: 0,
+        total: 1,
+        bytes: 0,
+        message: "解压整合包覆盖文件...".into(),
+    });
+    let path_owned = path.to_path_buf();
+    let game_owned = game.clone();
+    let copied = tokio::task::spawn_blocking(move || {
+        crate::packs::extract_prefixes(&path_owned, &game_owned, &[".minecraft", "minecraft", "overrides"])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     Ok(format!("{}（解出 {copied} 个文件）", pack.name))
 }

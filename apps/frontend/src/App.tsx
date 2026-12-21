@@ -12,7 +12,7 @@ import About from './pages/AboutPage'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal, PreflightModal } from './components/Modals'
 import { UpdateModal } from './components/UpdateModal'
 import { OnboardingWizard } from './components/OnboardingWizard'
-import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview, installDroppedContent, importDroppedModpack } from './api/desktop'
+import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview, installDroppedContent } from './api/desktop'
 
 const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings' | 'nav.about'; icon: string }[] = [
   { key: 'home', labelKey: 'nav.home', icon: 'home' },
@@ -124,15 +124,7 @@ function Shell() {
           const lower = f.name.toLowerCase()
           const isPackZip = lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')
           if (isPackZip) {
-            try {
-              appRef.current.toast(t('shell.dropImportingPack', { name: f.name }), 'info')
-              const bytes = Array.from(new Uint8Array(await f.arrayBuffer()))
-              const summary = await importDroppedModpack(f.name, bytes)
-              appRef.current.toast(summary || t('shell.dropPackSuccess', { name: f.name }), 'success')
-              await appRef.current.reloadInstances()
-            } catch (err) {
-              appRef.current.toast(t('shell.dropFailed', { name: f.name, err: String(err) }), 'danger')
-            }
+            appRef.current.importDroppedPack(f)
             continue
           }
 

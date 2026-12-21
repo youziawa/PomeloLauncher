@@ -15,11 +15,11 @@ pub(crate) async fn import_dropped_modpack(
     file_name: String,
     bytes: Vec<u8>,
     task_id: Option<String>,
-) -> Result<String, String> {
-    let safe_name = validate_safe_file(&file_name)?;
+) -> IpcResult<String> {
+    let safe_name = validate_safe_file(&file_name).map_err(IpcError::from)?;
     let lower = safe_name.to_ascii_lowercase();
     if !lower.ends_with(".mrpack") && !lower.ends_with(".zip") {
-        return Err("仅支持拖入 .mrpack 或 .zip 格式的整合包".into());
+        return Err(IpcError::from("仅支持拖入 .mrpack 或 .zip 格式的整合包"));
     }
     let cache_dir = state.data_root.join("cache").join("packs");
     let _ = std::fs::create_dir_all(&cache_dir);
@@ -28,7 +28,9 @@ pub(crate) async fn import_dropped_modpack(
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let tmp_path = cache_dir.join(format!("dropped-{ts}-{safe_name}"));
-    std::fs::write(&tmp_path, &bytes).map_err(|e| format!("写入临时整合包失败：{e}"))?;
+    tokio::fs::write(&tmp_path, &bytes)
+        .await
+        .map_err(|e| IpcError::from(format!("写入临时整合包失败：{e}")))?;
 
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let sink = tauri_progress_sink(&app);
@@ -48,7 +50,8 @@ pub(crate) async fn import_dropped_modpack(
         Some(&state.installing_instances),
     )
     .await
-    .map(|(_, s, _)| s);
+    .map(|(_, s, _)| s)
+    .map_err(IpcError::from);
     let _ = std::fs::remove_file(&tmp_path);
     res
 }

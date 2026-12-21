@@ -954,6 +954,7 @@ export const zhHant: Record<I18nKey, string> = {
   'store.preparingLoader': '{name}（切換 {loader}{ver}…）',
   'store.preparingRepair': '{name}（完整性校驗與修復…）',
   'store.importingPack': '匯入整合包…',
+  'store.importingDroppedPack': '匯入整合包：{name}…',
 
   'shell.fileDropHint': '放開滑鼠以安裝：支援 .jar 模組、.mrpack / .zip 整合包，或在對應分頁拖入資源包與光影',
   'shell.dropImportingPack': '正在匯入整合包「{name}」…',

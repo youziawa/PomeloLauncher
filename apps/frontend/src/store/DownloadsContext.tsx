@@ -5,7 +5,7 @@ import {
   listInstances as listDesktopInstances,
   installInstance as installDesktopInstance,
   installMod as installDesktopMod,
-  installCurseFile, installCurseDep, importMrpack,
+  installCurseFile, installCurseDep, importMrpack, importDroppedModpack,
   installOnlineModpack as installDesktopOnlineModpack,
   createInstance as createDesktopInstance,
   changeInstanceLoader,
@@ -38,6 +38,7 @@ export interface DownloadsContextValue {
   installOnlineModpack: (res: ResourceItem, instanceName: string, versionId?: string) => void
   createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => void
   importPack: () => void
+  importDroppedPack: (file: File) => void
   installGame: (id: string) => void
   changeLoader: (id: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => Promise<void>
   runRepair: (id: string) => Promise<void>
@@ -327,9 +328,16 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
     toast(translate('toast.importPickHint'), 'info')
     const taskId = `real-pack-${Date.now()}`
     let off: (() => void) | undefined
+    let switchedToDownloads = false
     ;(async () => {
       try {
-        off = await attachTaskProgress(taskId, msg => msg)
+        off = await attachTaskProgress(taskId, msg => {
+          if (!switchedToDownloads) {
+            switchedToDownloads = true
+            setPage('downloads')
+          }
+          return msg
+        })
         taskStatusRef.current[taskId] = 'downloading'
         setDownloads(ts => [
           {
@@ -337,7 +345,7 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
             name: translate('store.importingPack'),
             kind: 'pack',
             sizeMB: 0, progress: 2, speedMBs: 0, status: 'downloading',
-            source: 'Modrinth',
+            source: 'Local',
             canControl: true, canRetry: false,
           },
           ...ts,
@@ -362,7 +370,56 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
         off?.()
       }
     })()
-  }, [setInstances, toast, attachTaskProgress, isCancelErr])
+  }, [setInstances, setPage, toast, attachTaskProgress, isCancelErr])
+
+  const importDroppedPack = useCallback((file: File) => {
+    const baseName = file.name.replace(/\.(mrpack|zip)$/i, '') || file.name
+    const isMrpack = file.name.toLowerCase().endsWith('.mrpack')
+    const taskId = `real-pack-drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    setPage('downloads')
+    toast(translate('shell.dropImportingPack', { name: file.name }), 'info')
+    taskStatusRef.current[taskId] = 'downloading'
+    setDownloads(ts => [
+      {
+        id: taskId,
+        name: translate('store.importingDroppedPack', { name: baseName }),
+        kind: 'pack',
+        sizeMB: Number((file.size / (1024 * 1024)).toFixed(1)),
+        progress: 2,
+        speedMBs: 0,
+        status: 'downloading',
+        source: isMrpack ? 'Modrinth' : 'Local',
+        instanceName: baseName,
+        canControl: true,
+        canRetry: false,
+      },
+      ...ts.filter(t => t.id !== taskId),
+    ])
+    ;(async () => {
+      let off: (() => void) | undefined
+      try {
+        off = await attachTaskProgress(taskId, msg => `${baseName}（${msg}）`)
+        const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
+        const summary = await importDroppedModpack(file.name, bytes, taskId)
+        const list = await listDesktopInstances()
+        setInstances(list.map(mapDesktopInstance))
+        setDownloads(ts => ts.map(t => t.id === taskId ? {
+          ...t, progress: 100, speedMBs: 0, status: 'done', name: summary || baseName,
+        } : t))
+        toast(summary || translate('shell.dropPackSuccess', { name: file.name }), 'success')
+      } catch (e) {
+        if (isCancelErr(e, taskId)) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+          toast(translate('toast.importCancelled'), 'info')
+        } else {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+          toast(translate('shell.dropFailed', { name: file.name, err: String(e) }), 'danger')
+        }
+      } finally {
+        off?.()
+      }
+    })()
+  }, [setInstances, setPage, toast, attachTaskProgress, isCancelErr])
 
   const installGame = useCallback((id: string) => {
     const inst = instances.find(i => i.id === id)
@@ -643,12 +700,12 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<DownloadsContextValue>(() => ({
     downloads, clearDone, pauseDownload, resumeDownload, cancelDownload, retryDownload, removeDownload,
     applyingUpdate, applyAppUpdate,
-    installResource, installOnlineModpack, createInstance, importPack, installGame,
+    installResource, installOnlineModpack, createInstance, importPack, importDroppedPack, installGame,
     changeLoader, runRepair, updateInstanceModpack, installZulu,
   }), [
     downloads, clearDone, pauseDownload, resumeDownload, cancelDownload, retryDownload, removeDownload,
     applyingUpdate, applyAppUpdate,
-    installResource, installOnlineModpack, createInstance, importPack, installGame,
+    installResource, installOnlineModpack, createInstance, importPack, importDroppedPack, installGame,
     changeLoader, runRepair, updateInstanceModpack, installZulu,
   ])
 

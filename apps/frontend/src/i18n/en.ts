@@ -954,6 +954,7 @@ export const en: Record<I18nKey, string> = {
   'store.preparingLoader': '{name} (switching {loader}{ver}…)',
   'store.preparingRepair': '{name} (verifying & repairing…)',
   'store.importingPack': 'Importing modpack…',
+  'store.importingDroppedPack': 'Importing modpack: {name}…',
 
   'shell.fileDropHint': 'Drop to install: .jar mods, .mrpack / .zip modpacks, or resource packs & shaders in their tabs',
   'shell.dropImportingPack': 'Importing modpack "{name}"…',

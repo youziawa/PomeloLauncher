@@ -2,7 +2,7 @@
 
 use super::installer_proc::execute_installer_process;
 use super::load_vanilla_json_for;
-use crate::instance::{launch_id, Instance, InstanceStore};
+use crate::instance::{Instance, InstanceStore};
 use crate::java::scan_java_with_root;
 use crate::progress::{InstallProgressEvent, ProgressSink};
 use pomelo_downloader::{DlError, DownloadControl, DownloadItem, Downloader};
@@ -246,6 +246,20 @@ pub async fn run_official_installer(
         .map(|e| e.file_name().to_string_lossy().to_string())
         .collect();
 
+    let remove_dir_retry = |dir: PathBuf| {
+        if !dir.exists() {
+            return;
+        }
+        for attempt in 0..4 {
+            if std::fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+                return;
+            }
+            if attempt < 3 {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+        }
+    };
+
     let cleanup_temp = |found_id: Option<&str>| {
         let _ = std::fs::remove_file(&jar_path);
         let _ = std::fs::remove_file(
@@ -260,26 +274,29 @@ pub async fn run_official_installer(
                 candidates.push(fid.to_string());
             }
         }
+        if !candidates.iter().any(|c| c == &inst.mc_version) {
+            candidates.push(inst.mc_version.clone());
+        }
+        if let Ok(entries) = std::fs::read_dir(&versions) {
+            for entry in entries.flatten() {
+                if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name != inst.id
+                    && !existing_versions.contains(&name)
+                    && !entry.path().join("pomelo.json").is_file()
+                    && !candidates.iter().any(|c| c == &name)
+                {
+                    candidates.push(name);
+                }
+            }
+        }
         for vid in candidates {
             if vid == inst.id || existing_versions.contains(&vid) {
                 continue;
             }
-            let used_by_other = store
-                .list()
-                .iter()
-                .any(|o| o.id != inst.id && launch_id(o) == vid);
-            if !used_by_other {
-                let _ = std::fs::remove_dir_all(versions.join(&vid));
-            }
-        }
-        if !existing_versions.contains(&inst.mc_version) && inst.mc_version != inst.id {
-            let used_by_other = store
-                .list()
-                .iter()
-                .any(|o| o.id != inst.id && launch_id(o) == inst.mc_version);
-            if !used_by_other {
-                let _ = std::fs::remove_dir_all(versions.join(&inst.mc_version));
-            }
+            remove_dir_retry(versions.join(&vid));
         }
     };
 
@@ -413,11 +430,17 @@ pub async fn run_official_installer(
         serde_json::to_vec_pretty(&standalone).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    if version_id != inst.id {
+    let dst_jar = inst_ver_dir.join(format!("{}.jar", inst.id));
+    if version_id != inst.id && !dst_jar.is_file() {
         let src_jar = versions.join(&version_id).join(format!("{version_id}.jar"));
-        let dst_jar = inst_ver_dir.join(format!("{}.jar", inst.id));
-        if src_jar.is_file() && !dst_jar.is_file() {
+        if src_jar.is_file() {
             let _ = std::fs::copy(&src_jar, &dst_jar);
+        }
+    }
+    if inst.mc_version != inst.id && !dst_jar.is_file() {
+        let vanilla_jar = vanilla_dir.join(format!("{}.jar", inst.mc_version));
+        if vanilla_jar.is_file() {
+            let _ = std::fs::copy(&vanilla_jar, &dst_jar);
         }
     }
     cleanup_temp(Some(&version_id));

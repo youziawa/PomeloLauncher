@@ -4,7 +4,7 @@ use super::{resolve_curse_pack_files, validate_safe_file};
 use crate::config::AppConfig;
 use crate::instance::{InstanceStore, ModpackMeta};
 use crate::progress::{InstallProgressEvent, ProgressSink};
-use crate::services::install::{install_chain, materialize_loader};
+use crate::services::install::materialize_loader;
 use pomelo_downloader::{DownloadControl, DownloadItem, Downloader};
 use serde::Serialize;
 use std::path::Path;
@@ -297,15 +297,19 @@ pub async fn update_modpack(
             inst.mc_version = new_mc;
             inst.loader = new_loader.clone();
             inst.loader_version = new_loader_ver;
-            if new_loader == "vanilla" {
-                inst.launch_version = None;
-            }
             store.save(&inst).map_err(|e| e.to_string())?;
-            let loader_res = if new_loader == "vanilla" {
-                install_chain(sink, store, &inst, cfg.source != "official", cfg.concurrency, task_id, ctrl).await
-            } else {
-                materialize_loader(sink, data_root, store, &mut inst, cfg.source != "official", cfg.concurrency, task_id, ctrl, installer_active).await
-            };
+            let loader_res = materialize_loader(
+                sink,
+                data_root,
+                store,
+                &mut inst,
+                cfg.source != "official",
+                cfg.concurrency,
+                task_id,
+                ctrl,
+                installer_active,
+            )
+            .await;
             if let Err(e) = loader_res {
                 let _ = store.save(&old_inst_snapshot);
                 return Err(e);

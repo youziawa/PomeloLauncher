@@ -131,6 +131,7 @@ export function useApp() {
     installOnlineModpack: downloads.installOnlineModpack,
     createInstance: downloads.createInstance,
     importPack: downloads.importPack,
+    importDroppedPack: downloads.importDroppedPack,
     installGame: downloads.installGame,
     changeLoader: downloads.changeLoader,
     runRepair: downloads.runRepair,

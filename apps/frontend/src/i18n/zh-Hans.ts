@@ -974,6 +974,7 @@ export const zhHans = {
   'store.preparingLoader': '{name}（切换 {loader}{ver}…）',
   'store.preparingRepair': '{name}（完整性校验与修复…）',
   'store.importingPack': '导入整合包…',
+  'store.importingDroppedPack': '导入整合包：{name}…',
 
   // 第二梯队新增：拖拽安装、双平台模组批量更新、崩溃规则库远程更新、首次运行向导
   'shell.fileDropHint': '松开鼠标以安装：支持 .jar 模组、.mrpack / .zip 整合包，或在对应标签页拖入资源包与光影',
