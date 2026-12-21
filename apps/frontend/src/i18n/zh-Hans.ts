@@ -776,6 +776,11 @@ export const zhHans = {
   'upd.applyFailed': '自动更新失败：{err}',
   'upd.noAsset': '该版本暂未提供当前平台的自动更新包，请前往发布页手动下载。',
   'upd.navBadge': '有新版本',
+  'upd.modalTitle': '发现新版本',
+  'upd.whatsNew': '本次更新内容',
+  'upd.noNotes': '本次发布未附带更新说明。',
+  'upd.later': '稍后提醒',
+  'upd.viewDetails': '弹窗查看详情',
 
   // Modpack Delta Update
   'mp.title': '整合包更新',

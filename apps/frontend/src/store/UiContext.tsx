@@ -1,7 +1,7 @@
 /* 导航、弹窗、Toast 提示与页面跳转请求 */
 import React, { createContext, useCallback, useContext, useMemo, useState } from 'react'
 import { Instance, ResourceItem, uid } from '../types'
-import type { PreflightReport } from '../api/desktop'
+import type { AppUpdateInfo, PreflightReport } from '../api/desktop'
 import type { Page } from './mappers'
 
 export interface Toast {
@@ -18,6 +18,7 @@ export type ModalState =
   | { type: 'crash' }
   | { type: 'export-pack'; inst: Instance }
   | { type: 'preflight'; inst: Instance; report: PreflightReport; serverOverride?: string }
+  | { type: 'app-update'; info: AppUpdateInfo }
 
 export type InstanceDetailTab =
   | 'mods'

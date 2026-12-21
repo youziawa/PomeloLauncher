@@ -758,6 +758,11 @@ export const en: Record<I18nKey, string> = {
   'upd.applyFailed': 'Auto-update failed: {err}',
   'upd.noAsset': 'No automatic update binary for this platform. Please download from the release page.',
   'upd.navBadge': 'Update',
+  'upd.modalTitle': 'Update Available',
+  'upd.whatsNew': "What's New",
+  'upd.noNotes': 'No release notes provided for this version.',
+  'upd.later': 'Later',
+  'upd.viewDetails': 'View Details',
 
   // Modpack Delta Update
   'mp.title': 'Modpack Updates',

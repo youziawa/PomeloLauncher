@@ -48,7 +48,7 @@ export interface SettingsContextValue {
 const SettingsCtx = createContext<SettingsContextValue>(null as unknown as SettingsContextValue)
 
 export function SettingsProvider({ children }: { children: React.ReactNode }) {
-  const { toast, setShowOnboarding } = useUi()
+  const { toast, setShowOnboarding, openModal } = useUi()
   const [settings, setSettingsState] = useState<Settings>(loadLocalFallback)
   const [configLoaded, setConfigLoaded] = useState(false)
   const [resolvedTheme, setResolvedTheme] = useState<'light' | 'dark'>('light')
@@ -114,7 +114,11 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
         if (mapped.autoCheckUpdate) {
           checkAppUpdate(mapped.updateChannel)
             .then(info => {
-              if (alive && info.has_update) setAppUpdate(info)
+              if (!alive || !info.has_update) return
+              setAppUpdate(info)
+              if (mapped.onboardingCompleted) {
+                openModal({ type: 'app-update', info })
+              }
             })
             .catch(() => {})
         }
@@ -134,7 +138,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     getSystemMemory().then(m => { if (alive) setSysMemory(m) }).catch(() => {})
     getSystemInfo().then(info => { if (alive && info.app_version) setAppVersion(info.app_version) }).catch(() => {})
     return () => { alive = false }
-  }, [setShowOnboarding])
+  }, [setShowOnboarding, openModal])
 
   const wpReqSeqRef = useRef(0)
   const wpListRef = useRef<string[]>([])
@@ -336,12 +340,10 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     try {
       const info = await checkAppUpdate(channelOverride ?? settings.updateChannel)
       setAppUpdate(info)
-      if (!silent) {
-        if (info.has_update) {
-          toast(translate('upd.foundTitle', { ver: info.latest_version }), 'info')
-        } else {
-          toast(translate('upd.upToDate', { ver: info.current_version }), 'success')
-        }
+      if (info.has_update) {
+        openModal({ type: 'app-update', info })
+      } else if (!silent) {
+        toast(translate('upd.upToDate', { ver: info.current_version }), 'success')
       }
       return info
     } catch (e) {
@@ -350,7 +352,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setCheckingUpdate(false)
     }
-  }, [settings.updateChannel, toast])
+  }, [settings.updateChannel, toast, openModal])
 
   const wallpaperName = wallpaperList[wallpaperIndex] ?? null
   const monetActive = settings.wallpaperMode === 'custom' && !!wallpaperUrl && monetSeed !== null

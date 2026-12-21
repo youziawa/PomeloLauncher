@@ -758,6 +758,11 @@ export const zhHant: Record<I18nKey, string> = {
   'upd.applyFailed': '自動更新失敗：{err}',
   'upd.noAsset': '該版本暫未提供目前平台的自動更新包，請前往發布頁手動下載。',
   'upd.navBadge': '有新版本',
+  'upd.modalTitle': '發現新版本',
+  'upd.whatsNew': '本次更新內容',
+  'upd.noNotes': '本次發布未附帶更新說明。',
+  'upd.later': '稍後提醒',
+  'upd.viewDetails': '彈窗查看詳情',
 
   // Modpack Delta Update
   'mp.title': '整合包更新',
