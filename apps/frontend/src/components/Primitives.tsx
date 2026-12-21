@@ -7,7 +7,7 @@ import { fetchModrinthIcon } from '../utils/network'
 import { t } from '../i18n'
 import { readInstanceIcon, SystemMemoryStats } from '../api/desktop'
 
-export { Skin3D, PlayerHead, invalidateAccountSkin, useAccountSkinState, useAccountSkin } from './skin'
+export { Skin3D, PlayerHead, AccountHead, invalidateAccountSkin, useAccountSkinState, useAccountSkin } from './skin'
 
 /* ---------------- 图标系统：手绘 SVG，统一 1.8 描边 ---------------- */
 const P: Record<string, React.ReactNode> = {

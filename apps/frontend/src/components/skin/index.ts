@@ -1,4 +1,4 @@
-export { Skin3D, PlayerHead } from './SkinView'
+export { Skin3D, PlayerHead, AccountHead } from './SkinView'
 export {
   invalidateAccountSkin,
   useAccountSkinState,

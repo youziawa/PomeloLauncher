@@ -6,6 +6,8 @@ import { ClassicFace, classicSkinUrl } from '../SkinAssets'
 import { headUrl, skinUrl, preloadImage, isSkinRemoteDisabled, disableSkinRemote } from '../../utils/network'
 import { useSettings } from '../../store/AppStore'
 import { t } from '../../i18n'
+import type { Account } from '../../types'
+import { useAccountSkin } from './skinCache'
 
 export function Skin3D({
   skin = 'steve',
@@ -153,4 +155,17 @@ export function PlayerHead({ name, skin, texture, size = 52 }: { name?: string; 
     return <ClassicFace skin={skin} size={size} />
   }
   return <img className="acc-head" style={{ width: size, height: size }} src={src} alt={name || t('ui.skinHeadAria')} onError={() => setFailed(true)} />
+}
+
+/** 自动读取并缓存微软正版 / 外置登录（Yggdrasil）真实皮肤的 2D 头像组件 */
+export function AccountHead({ account, size = 52 }: { account: Account; size?: number }) {
+  const skin = useAccountSkin(account)
+  return (
+    <PlayerHead
+      skin={account.skin ?? 'steve'}
+      name={skin ? undefined : (account.kind === 'microsoft' ? account.name : undefined)}
+      texture={skin?.dataUrl}
+      size={size}
+    />
+  )
 }

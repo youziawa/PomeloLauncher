@@ -1,7 +1,7 @@
 /* 首页：左侧 3D 多姿态角色启动台 + 右侧弧形轮盘实例选择器 */
 import React, { useEffect, useRef, useState } from 'react'
 import { useAccounts, useDownloads, useInstances, useLaunch, useSettings, useUi } from '../store/AppStore'
-import { Icon, Empty, PlayerHead, Skin3D, useAccountSkinState } from '../components/Primitives'
+import { Icon, Empty, PlayerHead, AccountHead, Skin3D, useAccountSkinState } from '../components/Primitives'
 import { refreshMsAccount } from '../api/desktop'
 import { InstanceWheel } from './home/InstanceWheel'
 
@@ -247,11 +247,7 @@ export default function Home() {
                           setOpenMenu(null)
                         }}
                       >
-                        <PlayerHead
-                          skin={item.skin ?? 'steve'}
-                          name={item.kind === 'microsoft' ? item.name : undefined}
-                          size={28}
-                        />
+                        <AccountHead account={item} size={28} />
                         <div className="home-popover-meta">
                           <div className="home-popover-title">
                             <span>{item.name}</span>
