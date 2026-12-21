@@ -10,6 +10,7 @@ import Accounts, { AddAccountModal } from './pages/AccountsPage'
 import Settings from './pages/SettingsPage'
 import About from './pages/AboutPage'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal, PreflightModal } from './components/Modals'
+import { UpdateModal } from './components/UpdateModal'
 import { OnboardingWizard } from './components/OnboardingWizard'
 import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview, installDroppedContent, importDroppedModpack } from './api/desktop'
 
@@ -336,6 +337,7 @@ function Shell() {
       {app.modal?.type === 'preflight' && (
         <PreflightModal inst={app.modal.inst} report={app.modal.report} serverOverride={app.modal.serverOverride} />
       )}
+      {app.modal?.type === 'app-update' && <UpdateModal info={app.modal.info} />}
       {dragKind && (
         <div className="ygg-drop-overlay" aria-hidden>
           <div className="ygg-drop-box">

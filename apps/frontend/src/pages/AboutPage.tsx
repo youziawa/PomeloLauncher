@@ -2,6 +2,7 @@
 import React, { useEffect, useState } from 'react'
 import { useDownloads, useSettings, useUi } from '../store/AppStore'
 import { Icon, Logo, Select, Toggle } from '../components/Primitives'
+import { MarkdownView } from '../components/MarkdownView'
 import { getSystemInfo, openExternalUrl, SystemInfo } from '../api/desktop'
 import bangbangAvatar from '../assets/credits/bangbang93.png'
 import mcmodLogo from '../assets/credits/mcmod.png'
@@ -178,9 +179,9 @@ export default function About() {
                 )}
               </div>
               {app.appUpdate.notes && (
-                <pre className="small muted" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '6px 0 10px', maxHeight: 160, overflowY: 'auto', fontFamily: 'inherit' }}>
-                  {app.appUpdate.notes}
-                </pre>
+                <div className="about-update-notes">
+                  <MarkdownView content={app.appUpdate.notes} />
+                </div>
               )}
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 {app.appUpdate.download_url ? (
@@ -194,6 +195,12 @@ export default function About() {
                 ) : (
                   <span className="small muted">{t('upd.noAsset')}</span>
                 )}
+                <button
+                  className="btn soft sm"
+                  onClick={() => app.appUpdate && app.openModal({ type: 'app-update', info: app.appUpdate })}
+                >
+                  {t('upd.viewDetails')}
+                </button>
                 <button className="btn ghost sm" onClick={() => app.appUpdate && openUrl(app.appUpdate.html_url)}>
                   <Icon name="external" size={14} />{t('upd.openRelease')}
                 </button>
