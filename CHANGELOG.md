@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- **修复拖拽整合包静默安装无进度提示**：拖拽 `.mrpack` / `.zip` 整合包进入窗口后，自动跳转至「下载」页面并创建带实时阶段进度、速度、已下载体积及暂停/继续/取消控制的导入任务卡（同时优化本地选择导入按钮在选完文件后自动跳转下载页），不再静默后台安装；`import_dropped_modpack` 升级为结构化 `IpcResult` 与异步落盘。
+- **修复导入整合包在 `.minecraft/versions/` 下多出一个版本号目录**：Modrinth / CurseForge / MultiMC 整合包导入及更新统一经 `materialize_loader` 生成独立自包含版本（不再对 `vanilla` 路径旁路调用 `install_chain` 导致额外创建 `versions/<mc_version>/`）；兼容 MCBBS/HMCL `manifest.json` 的 `addons` 加载器字段解析；同时加固 Forge/NeoForge 官方安装器临时目录清理（直接清理本次新建的非实例临时目录、复用预下载的原版客户端 JAR 并加入短重试避免 Windows 句柄残留）。
+
 ## [0.3.3] - 2026-12-21
 
 > 更新体验与界面细节修订版：新增检测更新自动弹窗与 Markdown 更新日志渲染，并修复主页账户切换下拉列表的真实皮肤头像显示。
