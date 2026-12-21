@@ -355,22 +355,59 @@ pub async fn check_updates(
     Ok(resp.json().await?)
 }
 
-/// 批量按本地模组 SHA1 反查对应的 Modrinth 版本与所属项目 ID（POST /v2/version_files）。
+/// 批量按本地模组 SHA1 反查对应的 Modrinth 版本与所属项目 ID（POST /v2/version_files，自动分块与重试）。
 pub async fn lookup_hashes(hashes: &[String]) -> Result<HashMap<String, ModrinthVersion>> {
+    let mut out = HashMap::new();
     if hashes.is_empty() {
-        return Ok(HashMap::new());
+        return Ok(out);
     }
-    let body = serde_json::json!({
-        "hashes": hashes,
-        "algorithm": "sha1",
-    });
-    let resp = client()?
-        .post(format!("{MODRINTH_API}/version_files"))
-        .json(&body)
-        .send()
-        .await?
-        .error_for_status()?;
-    Ok(resp.json().await?)
+    let cli = client()?;
+    let url = format!("{MODRINTH_API}/version_files");
+    for chunk in hashes.chunks(200) {
+        let body = serde_json::json!({
+            "hashes": chunk,
+            "algorithm": "sha1",
+        });
+        let mut last_err: Option<PomeloError> = None;
+        let mut batch: Option<HashMap<String, ModrinthVersion>> = None;
+        for attempt in 0..3usize {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_millis(250 * attempt as u64)).await;
+            }
+            let mut req = cli.post(&url).json(&body).timeout(Duration::from_secs(20));
+            if attempt > 0 {
+                req = req.header(reqwest::header::ACCEPT_ENCODING, "identity");
+            }
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(PomeloError::Http(e));
+                    continue;
+                }
+            };
+            let resp = match resp.error_for_status() {
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(PomeloError::Http(e));
+                    continue;
+                }
+            };
+            let bytes = match resp.bytes().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = Some(PomeloError::Http(e));
+                    continue;
+                }
+            };
+            batch = Some(serde_json::from_slice(&bytes).map_err(PomeloError::Json)?);
+            break;
+        }
+        match batch {
+            Some(map) => out.extend(map),
+            None => return Err(last_err.unwrap_or_else(|| PomeloError::Verify("Modrinth SHA1 反查失败".into()))),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

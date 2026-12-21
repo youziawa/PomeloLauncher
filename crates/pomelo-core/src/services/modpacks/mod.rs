@@ -1,10 +1,13 @@
 //! 整合包导入与在线安装编排（Modrinth `.mrpack` / CurseForge / MultiMC，UI 无关）。
 
+pub mod curse_resolve;
 pub mod online;
 pub mod update;
 
 pub use online::install_online_modpack;
 pub use update::{check_modpack_update, update_modpack, ModpackUpdateInfo, ModpackUpdateResult};
+
+pub(crate) use curse_resolve::{resolve_curse_pack_files, write_restricted_manifest};
 
 use crate::config::AppConfig;
 use crate::instance::InstanceStore;
@@ -65,168 +68,6 @@ pub(crate) fn validate_safe_file(name: &str) -> Result<String, String> {
     crate::content::safe_file_name(name)
         .map(str::to_string)
         .ok_or_else(|| format!("远端返回了不安全的文件名：{name}"))
-}
-
-/// 批量解析 CurseForge 整合包文件列表（优先 `POST /v1/mods/files` + `POST /v1/mods`，缺失项再逐个回退），
-/// 返回 `(DownloadItem 列表, 托管相对路径列表)`。
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn resolve_curse_pack_files(
-    sink: &Arc<dyn ProgressSink>,
-    task_id: Option<&str>,
-    files: &[crate::packs::CurseFileRef],
-    api_key: &str,
-    game: &Path,
-    ctrl: &DownloadControl,
-    emit_progress: bool,
-) -> Result<(Vec<DownloadItem>, Vec<String>), String> {
-    let total = files.len();
-    if total == 0 {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let tid = task_id.map(str::to_string);
-    let emit = |resolved: usize| {
-        if emit_progress {
-            sink.emit_install(InstallProgressEvent {
-                task_id: tid.clone(),
-                phase: "resolve".into(),
-                current: resolved,
-                total,
-                bytes: 0,
-                message: format!("解析整合包清单 {resolved}/{total}"),
-            });
-        }
-    };
-    ctrl.wait_if_paused().await.map_err(|e| e.to_string())?;
-    emit(0);
-
-    let file_ids: Vec<i64> = files.iter().map(|f| f.file_id).collect();
-    let mut batch_map = match crate::curseforge::batch_resolve_files(api_key, &file_ids).await {
-        Ok(map) => map,
-        Err(crate::error::PomeloError::Auth(msg)) => return Err(msg),
-        Err(e) => {
-            tracing::warn!("CurseForge 批量解析文件清单失败，回退逐项查询：{e}");
-            std::collections::HashMap::new()
-        }
-    };
-
-    let mut ready: Vec<(crate::packs::CurseFileRef, String, crate::curseforge::CurseFile)> =
-        Vec::with_capacity(total);
-    let mut fallback: Vec<crate::packs::CurseFileRef> = Vec::new();
-    for file in files {
-        match batch_map.remove(&file.file_id) {
-            Some((Some(url), meta)) => ready.push((file.clone(), url, meta)),
-            _ => fallback.push(file.clone()),
-        }
-    }
-    emit(ready.len());
-
-    if !fallback.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(12));
-        let mut join_set = tokio::task::JoinSet::new();
-        for file in fallback {
-            let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-            let key = api_key.to_string();
-            let ctrl_c = ctrl.clone();
-            join_set.spawn(async move {
-                let _permit = permit;
-                ctrl_c.wait_if_paused().await.map_err(|e| e.to_string())?;
-                let (url, meta) = crate::curseforge::resolve_download(&key, file.project_id, file.file_id)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                Ok::<(crate::packs::CurseFileRef, String, crate::curseforge::CurseFile), String>((file, url, meta))
-            });
-        }
-        while let Some(res) = join_set.join_next().await {
-            if ctrl.is_cancelled() {
-                join_set.abort_all();
-                return Err("已取消".into());
-            }
-            let item = match res {
-                Ok(Ok(v)) => v,
-                Ok(Err(e)) => {
-                    join_set.abort_all();
-                    return Err(e);
-                }
-                Err(e) => {
-                    join_set.abort_all();
-                    return Err(e.to_string());
-                }
-            };
-            ready.push(item);
-            emit(ready.len());
-        }
-    }
-
-    let zip_mod_ids: Vec<i64> = ready
-        .iter()
-        .filter(|(_, _, m)| m.file_name.to_ascii_lowercase().ends_with(".zip"))
-        .map(|(f, _, _)| f.project_id)
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    let mut class_map = if zip_mod_ids.is_empty() {
-        std::collections::HashMap::new()
-    } else {
-        match crate::curseforge::batch_project_class_ids(api_key, &zip_mod_ids).await {
-            Ok(map) => map,
-            Err(e) => {
-                tracing::warn!("CurseForge 批量查询 .zip 项目分类失败，回退逐项查询：{e}");
-                std::collections::HashMap::new()
-            }
-        }
-    };
-    let missing_zip_ids: Vec<i64> = zip_mod_ids
-        .into_iter()
-        .filter(|id| !class_map.contains_key(id))
-        .collect();
-    if !missing_zip_ids.is_empty() {
-        let sem = Arc::new(tokio::sync::Semaphore::new(8));
-        let mut js = tokio::task::JoinSet::new();
-        for mid in missing_zip_ids {
-            let permit = sem.clone().acquire_owned().await.map_err(|e| e.to_string())?;
-            let key = api_key.to_string();
-            js.spawn(async move {
-                let _permit = permit;
-                (mid, crate::curseforge::project_class_id(&key, mid).await)
-            });
-        }
-        while let Some(res) = js.join_next().await {
-            if let Ok((mid, Some(cid))) = res {
-                class_map.insert(mid, cid);
-            }
-        }
-    }
-
-    let mut items = Vec::with_capacity(total);
-    let mut managed = Vec::with_capacity(total);
-    let mut created_dirs: HashSet<std::path::PathBuf> = HashSet::new();
-    for (file, url, meta) in ready {
-        let safe_name = validate_safe_file(&meta.file_name)?;
-        let subdir = if safe_name.to_ascii_lowercase().ends_with(".zip") {
-            match class_map.get(&file.project_id).copied() {
-                Some(12) => "resourcepacks",
-                Some(6552) => "shaderpacks",
-                _ => "mods",
-            }
-        } else {
-            "mods"
-        };
-        managed.push(format!("{subdir}/{safe_name}"));
-        let dest = game.join(subdir).join(&safe_name);
-        if let Some(parent) = dest.parent() {
-            if created_dirs.insert(parent.to_path_buf()) {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-        }
-        items.push(DownloadItem {
-            url,
-            target: dest,
-            sha1: meta.sha1,
-            size: if meta.size > 0 { Some(meta.size) } else { None },
-        });
-    }
-    emit(total);
-    Ok((items, managed))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -322,7 +163,22 @@ pub async fn import_modrinth_pack(
         return Err(e);
     }
     let game = store.game_dir_for(&inst.id, cfg);
-    let override_files = crate::mrpack::extract_overrides_tracked(path, &game, false).map_err(|e| e.to_string())?;
+    sink.emit_install(InstallProgressEvent {
+        task_id: task_id.map(str::to_string),
+        phase: "resolve".into(),
+        current: 0,
+        total: 1,
+        bytes: 0,
+        message: "解压整合包覆盖文件...".into(),
+    });
+    let path_owned = path.to_path_buf();
+    let game_owned = game.clone();
+    let override_files = tokio::task::spawn_blocking(move || {
+        crate::mrpack::extract_overrides_tracked(&path_owned, &game_owned, false)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     let overrides = override_files.len();
     let total = index.files.len();
     let mut managed_files = override_files;
@@ -404,19 +260,37 @@ pub async fn import_curse_pack(
         return Err(e);
     }
     let game = store.game_dir_for(&inst.id, cfg);
-    let override_files = crate::packs::extract_prefixes_tracked(path, &game, &[&pack.overrides], false).map_err(|e| e.to_string())?;
+    sink.emit_install(InstallProgressEvent {
+        task_id: task_id.map(str::to_string),
+        phase: "resolve".into(),
+        current: 0,
+        total: 1,
+        bytes: 0,
+        message: "解压整合包覆盖文件...".into(),
+    });
+    let path_owned = path.to_path_buf();
+    let game_owned = game.clone();
+    let overrides_prefix = pack.overrides.clone();
+    let override_files = tokio::task::spawn_blocking(move || {
+        crate::packs::extract_prefixes_tracked(&path_owned, &game_owned, &[overrides_prefix.as_str()], false)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
     let overrides = override_files.len();
-    let total = pack.files.len();
     let mut managed_files = override_files;
 
-    let (items, resolved_managed) = match resolve_curse_pack_files(sink, task_id, &pack.files, api_key, &game, ctrl, true).await {
+    let resolved = match resolve_curse_pack_files(sink, task_id, &pack.files, api_key, &game, ctrl, true).await {
         Ok(v) => v,
         Err(e) => {
             let _ = store.delete_version(&inst.id);
             return Err(e);
         }
     };
-    managed_files.extend(resolved_managed);
+    managed_files.extend(resolved.managed);
+    let items = resolved.items;
+    let downloaded_count = items.len();
+    let restricted_count = resolved.restricted.len();
 
     if !items.is_empty() {
         let sink_dl = Arc::clone(sink);
@@ -442,7 +316,15 @@ pub async fn import_curse_pack(
             return Err(format!("整合包「{pack_title}」有 {} 个文件下载失败，请检查网络或重试", summary.failed));
         }
     }
-    Ok((inst.id, format!("{pack_title}（覆盖 {overrides} 个文件，下载 {total} 个文件）"), managed_files))
+    write_restricted_manifest(&game, &resolved.restricted);
+    let summary = if restricted_count > 0 {
+        format!(
+            "{pack_title}（覆盖 {overrides} 个，下载 {downloaded_count} 个；另有 {restricted_count} 个被作者禁直链，详见 手动下载清单.txt）"
+        )
+    } else {
+        format!("{pack_title}（覆盖 {overrides} 个文件，下载 {downloaded_count} 个文件）")
+    };
+    Ok((inst.id, summary, managed_files))
 }
 
 #[allow(clippy::too_many_arguments)]

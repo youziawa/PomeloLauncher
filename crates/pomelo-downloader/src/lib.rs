@@ -176,7 +176,7 @@ impl Downloader {
             };
             vec![first.clone(), second, first]
         } else {
-            vec![primary.clone(), primary.clone()]
+            vec![primary.clone(), primary.clone(), primary.clone()]
         };
 
         let mut last_err: Option<DlError> = None;
@@ -217,10 +217,11 @@ impl Downloader {
                     last_err = Some(e);
                     idx += 1;
                     if idx < schedule.len() && schedule[idx] == url {
+                        let backoff_ms = if idx >= 2 { 1000 } else { 300 };
                         tokio::select! {
                             biased;
                             _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                            _ = tokio::time::sleep(Duration::from_millis(150)) => {}
+                            _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
                         }
                     }
                 }

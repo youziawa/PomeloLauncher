@@ -272,16 +272,41 @@ pub async fn resolve_download(api_key: &str, mod_id: i64, file_id: i64) -> Resul
     let mut file = CurseFile::from(wrapped.data);
     file.file_name = safe_file_name(&file.file_name)?;
     let dl_url = format!("{CURSEFORGE_API}/mods/{mod_id}/files/{file_id}/download-url");
-    let link: ApiOne<Option<String>> = get_json(api_key, &dl_url, &[]).await?;
+    let restricted_err = || {
+        PomeloError::Verify(format!(
+            "文件「{}」已被作者限制第三方启动器直接下载，请在 CurseForge 网页手动下载或更换其他版本",
+            file.file_name
+        ))
+    };
+    let owned = {
+        let trimmed = api_key.trim();
+        if trimmed.is_empty() { BUNDLED_API_KEY.to_string() } else { trimmed.to_string() }
+    };
+    let resp = client()?
+        .get(&dl_url)
+        .header("x-api-key", owned.as_str())
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await?;
+    let status = resp.status();
+    if status.as_u16() == 401 {
+        return Err(PomeloError::Auth(
+            "CurseForge 拒绝了当前 API key。可以在设置 → 下载里换成另一把。".into(),
+        ));
+    }
+    // CurseForge 对作者禁用第三方分发的模组在 `/download-url` 返回 HTTP 403，并非 API key 无效。
+    if status.as_u16() == 403 {
+        return Err(restricted_err());
+    }
+    if !status.is_success() {
+        return Err(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
+    }
+    let link: ApiOne<Option<String>> = resp.json().await?;
     let url = link
         .data
         .filter(|u| u.starts_with("https://"))
-        .ok_or_else(|| {
-            PomeloError::Verify(format!(
-                "文件「{}」已被作者限制第三方启动器直接下载，请在 CurseForge 网页手动下载或更换其他版本",
-                file.file_name
-            ))
-        })?;
+        .ok_or_else(restricted_err)?;
     Ok((url, file))
 }
 
@@ -560,25 +585,50 @@ async fn get_json<T: serde::de::DeserializeOwned>(
         let trimmed = api_key.trim();
         if trimmed.is_empty() { BUNDLED_API_KEY.to_string() } else { trimmed.to_string() }
     };
-    let api_key = owned.as_str();
-    let resp = client()?
-        .get(url)
-        .header("x-api-key", api_key)
-        .header("Accept", "application/json")
-        .query(query)
-        .timeout(std::time::Duration::from_secs(15))
-        .send()
-        .await?;
-    let status = resp.status();
-    if status.as_u16() == 401 || status.as_u16() == 403 {
-        return Err(PomeloError::Auth(
-            "CurseForge 拒绝了当前 API key。可以在设置 → 下载里换成另一把。".into(),
-        ));
+    let cli = client()?;
+    let mut last_err: Option<PomeloError> = None;
+    for attempt in 0..3usize {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(250 * attempt as u64)).await;
+        }
+        let resp = match cli
+            .get(url)
+            .header("x-api-key", owned.as_str())
+            .header("Accept", "application/json")
+            .query(query)
+            .timeout(std::time::Duration::from_secs(15))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(PomeloError::Http(e));
+                continue;
+            }
+        };
+        let status = resp.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err(PomeloError::Auth(
+                "CurseForge 拒绝了当前 API key。可以在设置 → 下载里换成另一把。".into(),
+            ));
+        }
+        if status.as_u16() == 429 || status.is_server_error() {
+            last_err = Some(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
+            continue;
+        }
+        if !status.is_success() {
+            return Err(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
+        }
+        let bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = Some(PomeloError::Http(e));
+                continue;
+            }
+        };
+        return serde_json::from_slice(&bytes).map_err(PomeloError::Json);
     }
-    if !status.is_success() {
-        return Err(PomeloError::NotFound(format!("CurseForge 返回 HTTP {status}")));
-    }
-    Ok(resp.json().await?)
+    Err(last_err.unwrap_or_else(|| PomeloError::Verify("CurseForge 请求失败".into())))
 }
 
 async fn post_json<B: Serialize, T: serde::de::DeserializeOwned>(

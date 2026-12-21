@@ -246,7 +246,7 @@ pub async fn update_modpack(
                 }
                 crate::packs::PackKind::Curse => {
                     let pack = crate::packs::read_curse(&pack_path).map_err(|e| e.to_string())?;
-                    let (items, managed) = resolve_curse_pack_files(
+                    let resolved = resolve_curse_pack_files(
                         sink,
                         task_id,
                         &pack.files,
@@ -256,14 +256,15 @@ pub async fn update_modpack(
                         false,
                     )
                     .await?;
-                    new_managed.extend(managed);
+                    super::write_restricted_manifest(&game, &resolved.restricted);
+                    new_managed.extend(resolved.managed);
                     (
                         crate::packs::PackKind::Curse,
                         pack.minecraft,
                         pack.loader,
                         pack.loader_version,
                         pack.overrides,
-                        items,
+                        resolved.items,
                     )
                 }
                 crate::packs::PackKind::MultiMc => {
