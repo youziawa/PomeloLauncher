@@ -4,7 +4,9 @@ use crate::control::DownloadControl;
 use crate::error::{DlError, DlResult};
 use crate::{
     Downloader, CHUNK_THRESHOLD, LARGE_CHUNK_READ_TIMEOUT_SECS, LARGE_HEADER_TIMEOUT_SECS,
-    SMALL_HEADER_TIMEOUT_SECS, STALL_MIN_BYTES_PER_WINDOW, STALL_WINDOW_SECS, WRITE_BUF_SIZE,
+    MIRROR_CHUNK_READ_TIMEOUT_SECS, MIRROR_CHUNK_STALL_MIN_BYTES, MIRROR_HEADER_TIMEOUT_SECS,
+    MIRROR_STALL_WINDOW_SECS, SMALL_HEADER_TIMEOUT_SECS, STALL_MIN_BYTES_PER_WINDOW,
+    STALL_WINDOW_SECS, WRITE_BUF_SIZE,
 };
 use futures::stream::StreamExt;
 use std::io::{BufWriter, Seek, SeekFrom, Write};
@@ -26,11 +28,21 @@ pub(crate) fn chunk_parts_for(total: u64) -> u64 {
 }
 
 impl Downloader {
-    pub(crate) async fn probe_range_size(&self, url: &str, ctrl: &DownloadControl) -> DlResult<(u64, String)> {
+    pub(crate) async fn probe_range_size(
+        &self,
+        url: &str,
+        ctrl: &DownloadControl,
+        is_mirror: bool,
+    ) -> DlResult<(u64, String)> {
+        let head_timeout = Duration::from_secs(if is_mirror {
+            MIRROR_HEADER_TIMEOUT_SECS
+        } else {
+            SMALL_HEADER_TIMEOUT_SECS
+        });
         let resp = tokio::select! {
             biased;
             _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-            r = tokio::time::timeout(Duration::from_secs(SMALL_HEADER_TIMEOUT_SECS), self.client.head(url).send()) => {
+            r = tokio::time::timeout(head_timeout, self.client.head(url).send()) => {
                 r.map_err(|_| DlError::Verify("HEAD 超时".into()))??
             }
         };
@@ -57,6 +69,7 @@ impl Downloader {
     }
 
     /// 预分配目标 `.part` 文件，各分片通过独立句柄 `Seek` 原地并行写入，单分片支持独立重试与龟速看门狗。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn fetch_chunked_inplace(
         &self,
         url: &str,
@@ -65,6 +78,7 @@ impl Downloader {
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
+        is_mirror: bool,
     ) -> DlResult<()> {
         {
             let f = std::fs::File::create(part)?;
@@ -81,6 +95,26 @@ impl Downloader {
             start = end + 1;
         }
 
+        let header_timeout = Duration::from_secs(if is_mirror {
+            MIRROR_HEADER_TIMEOUT_SECS
+        } else {
+            LARGE_HEADER_TIMEOUT_SECS
+        });
+        let read_timeout = Duration::from_secs(if is_mirror {
+            MIRROR_CHUNK_READ_TIMEOUT_SECS
+        } else {
+            LARGE_CHUNK_READ_TIMEOUT_SECS
+        });
+        let stall_window = Duration::from_secs(if is_mirror {
+            MIRROR_STALL_WINDOW_SECS
+        } else {
+            STALL_WINDOW_SECS
+        });
+        let stall_min_bytes = if is_mirror {
+            MIRROR_CHUNK_STALL_MIN_BYTES
+        } else {
+            STALL_MIN_BYTES_PER_WINDOW
+        };
         let part_buf = part.to_path_buf();
         let mut futs = futures::stream::FuturesUnordered::new();
         for (s, e) in ranges {
@@ -105,7 +139,7 @@ impl Downloader {
                         biased;
                         _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
                         r = tokio::time::timeout(
-                            Duration::from_secs(LARGE_HEADER_TIMEOUT_SECS),
+                            header_timeout,
                             client
                                 .get(&url)
                                 .header(reqwest::header::RANGE, format!("bytes={s}-{e}"))
@@ -147,10 +181,7 @@ impl Downloader {
                         let next = tokio::select! {
                             biased;
                             _ = ctrl.wait_cancelled() => return Err(DlError::Cancelled),
-                            item = tokio::time::timeout(
-                                Duration::from_secs(LARGE_CHUNK_READ_TIMEOUT_SECS),
-                                stream.next()
-                            ) => item,
+                            item = tokio::time::timeout(read_timeout, stream.next()) => item,
                         };
                         let chunk = match next {
                             Ok(Some(c)) => c,
@@ -183,8 +214,8 @@ impl Downloader {
                                 cb(total_now);
                             }
                         }
-                        if win_start.elapsed() >= Duration::from_secs(STALL_WINDOW_SECS) {
-                            if win_bytes < STALL_MIN_BYTES_PER_WINDOW {
+                        if win_start.elapsed() >= stall_window {
+                            if win_bytes < stall_min_bytes {
                                 failed_seg = Some(DlError::Verify("分片连接过慢，自动重试".into()));
                                 break;
                             }

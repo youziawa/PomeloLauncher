@@ -277,8 +277,12 @@ async fn fetch_asset_index(url: &str, mirror: bool) -> Result<crate::meta::Asset
         vec![url.to_string()]
     };
     let mut last_err = String::from("资产索引获取失败");
-    for u in urls {
-        match client.get(&u).send().await {
+    for (idx, u) in urls.iter().enumerate() {
+        let mut req = client.get(u);
+        if mirror && idx == 0 {
+            req = req.timeout(Duration::from_secs(10));
+        }
+        match req.send().await {
             Ok(resp) => match resp.json::<crate::meta::AssetIndex>().await {
                 Ok(v) => return Ok(v),
                 Err(e) => last_err = e.to_string(),

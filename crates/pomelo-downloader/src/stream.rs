@@ -4,8 +4,9 @@ use crate::control::DownloadControl;
 use crate::error::{DlError, DlResult};
 use crate::{
     DownloadItem, Downloader, CHUNK_THRESHOLD, LARGE_CHUNK_READ_TIMEOUT_SECS,
-    SMALL_CHUNK_READ_TIMEOUT_SECS, SMALL_FILE_MAX_SECS, STALL_MIN_BYTES_PER_WINDOW,
-    STALL_WINDOW_SECS, WRITE_BUF_SIZE,
+    MIRROR_CHUNK_READ_TIMEOUT_SECS, MIRROR_SMALL_FILE_MAX_SECS, MIRROR_STALL_WINDOW_SECS,
+    MIRROR_STREAM_STALL_MIN_BYTES, SMALL_CHUNK_READ_TIMEOUT_SECS, SMALL_FILE_MAX_SECS,
+    STALL_MIN_BYTES_PER_WINDOW, STALL_WINDOW_SECS, WRITE_BUF_SIZE,
 };
 use futures::stream::StreamExt;
 use sha1::{Digest, Sha1};
@@ -69,6 +70,7 @@ impl Downloader {
         expected_existing: u64,
         compute_sha1: bool,
         is_known_small: bool,
+        is_mirror: bool,
         bytes_done: &AtomicU64,
         ctrl: &DownloadControl,
         on_bytes: Option<&Arc<dyn Fn(u64) + Send + Sync>>,
@@ -107,11 +109,28 @@ impl Downloader {
         }
         let treat_small = is_known_small
             || expected_chunk_len.is_some_and(|len| len < CHUNK_THRESHOLD);
-        let chunk_timeout = Duration::from_secs(if treat_small {
+        let chunk_timeout = Duration::from_secs(if is_mirror {
+            MIRROR_CHUNK_READ_TIMEOUT_SECS
+        } else if treat_small {
             SMALL_CHUNK_READ_TIMEOUT_SECS
         } else {
             LARGE_CHUNK_READ_TIMEOUT_SECS
         });
+        let small_max = Duration::from_secs(if is_mirror {
+            MIRROR_SMALL_FILE_MAX_SECS
+        } else {
+            SMALL_FILE_MAX_SECS
+        });
+        let stall_window = Duration::from_secs(if is_mirror {
+            MIRROR_STALL_WINDOW_SECS
+        } else {
+            STALL_WINDOW_SECS
+        });
+        let stall_min_bytes = if is_mirror {
+            MIRROR_STREAM_STALL_MIN_BYTES
+        } else {
+            STALL_MIN_BYTES_PER_WINDOW
+        };
         let mut active_elapsed = Duration::ZERO;
         let mut active_since = Instant::now();
         let mut win_start = Instant::now();
@@ -174,15 +193,15 @@ impl Downloader {
                     cb(total_now);
                 }
             }
-            if treat_small && active_elapsed + active_since.elapsed() >= Duration::from_secs(SMALL_FILE_MAX_SECS) {
+            if treat_small && active_elapsed + active_since.elapsed() >= small_max {
                 drop(writer);
                 if !append {
                     let _ = std::fs::remove_file(part);
                 }
                 return Err(DlError::Verify("小文件下载超时，自动切换备用源".into()));
             }
-            if !treat_small && win_start.elapsed() >= Duration::from_secs(STALL_WINDOW_SECS) {
-                if win_bytes < STALL_MIN_BYTES_PER_WINDOW {
+            if !treat_small && win_start.elapsed() >= stall_window {
+                if win_bytes < stall_min_bytes {
                     drop(writer);
                     return Err(DlError::Verify("连接速率过低，自动切换备用源".into()));
                 }

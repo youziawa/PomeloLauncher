@@ -43,8 +43,15 @@ pub(crate) const SMALL_CHUNK_READ_TIMEOUT_SECS: u64 = 10;
 pub(crate) const SMALL_FILE_MAX_SECS: u64 = 20;
 pub(crate) const LARGE_HEADER_TIMEOUT_SECS: u64 = 10;
 pub(crate) const LARGE_CHUNK_READ_TIMEOUT_SECS: u64 = 10;
-pub(crate) const STALL_WINDOW_SECS: u64 = 10;
-pub(crate) const STALL_MIN_BYTES_PER_WINDOW: u64 = 80 * 1024;
+pub(crate) const STALL_WINDOW_SECS: u64 = 8;
+pub(crate) const STALL_MIN_BYTES_PER_WINDOW: u64 = 128 * 1024;
+// 镜像源（如 BMCLAPI 社区节点）有官方源兜底，使用更激进的慢节点熔断阈值，5 秒内切回官方源。
+pub(crate) const MIRROR_HEADER_TIMEOUT_SECS: u64 = 6;
+pub(crate) const MIRROR_CHUNK_READ_TIMEOUT_SECS: u64 = 6;
+pub(crate) const MIRROR_SMALL_FILE_MAX_SECS: u64 = 8;
+pub(crate) const MIRROR_STALL_WINDOW_SECS: u64 = 5;
+pub(crate) const MIRROR_STREAM_STALL_MIN_BYTES: u64 = 768 * 1024;
+pub(crate) const MIRROR_CHUNK_STALL_MIN_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadItem {
@@ -247,7 +254,9 @@ impl Downloader {
         let part = part_path(&item.target);
         let have = if part.is_file() { std::fs::metadata(&part)?.len() } else { 0 };
         let is_known_small = item.size.is_some_and(|s| s < CHUNK_THRESHOLD);
-        let header_timeout = Duration::from_secs(if is_known_small {
+        let header_timeout = Duration::from_secs(if is_mirror_attempt {
+            MIRROR_HEADER_TIMEOUT_SECS
+        } else if is_known_small {
             SMALL_HEADER_TIMEOUT_SECS
         } else {
             LARGE_HEADER_TIMEOUT_SECS
@@ -257,7 +266,7 @@ impl Downloader {
             && (item.size.is_some_and(|s| s >= CHUNK_THRESHOLD)
                 || (item.size.is_none() && probe_unknown_size));
         if should_try_chunked {
-            if let Ok((total, resolved_url)) = self.probe_range_size(url, ctrl).await {
+            if let Ok((total, resolved_url)) = self.probe_range_size(url, ctrl, is_mirror_attempt).await {
                 if let Some(dt) = discovered_total {
                     if total > 0 {
                         dt.store(total, Ordering::Relaxed);
@@ -272,7 +281,15 @@ impl Downloader {
                         resolved_url.as_str()
                     };
                     match self
-                        .fetch_chunked_inplace(chunk_url, &part, total, bytes_done, ctrl, on_bytes)
+                        .fetch_chunked_inplace(
+                            chunk_url,
+                            &part,
+                            total,
+                            bytes_done,
+                            ctrl,
+                            on_bytes,
+                            is_mirror_attempt,
+                        )
                         .await
                     {
                         Ok(()) => return self.finish_part_async(&part, item, None).await,
@@ -323,6 +340,7 @@ impl Downloader {
                     0,
                     item.sha1.is_some(),
                     is_known_small,
+                    is_mirror_attempt,
                     bytes_done,
                     ctrl,
                     on_bytes,
@@ -345,6 +363,7 @@ impl Downloader {
                 expected_existing,
                 item.sha1.is_some(),
                 is_known_small,
+                is_mirror_attempt,
                 bytes_done,
                 ctrl,
                 on_bytes,
