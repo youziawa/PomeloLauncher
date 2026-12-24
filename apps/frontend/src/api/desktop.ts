@@ -732,6 +732,9 @@ export interface NewsSourceInfo {
   url: string
   builtin: boolean
   enabled: boolean
+  full_name?: string
+  icon_url?: string
+  online?: boolean
 }
 export interface NewsArticle {
   id: string

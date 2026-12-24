@@ -304,7 +304,7 @@ function Shell() {
 
           {/* 内容区 */}
           <div className="content">
-            <div className="page-scroll">
+            <div className={`page-scroll${app.page === 'home' ? ' is-home' : ''}`}>
               <div className="page-enter" key={app.page + (app.detailId ?? '')}>
                 <PageErrorBoundary
                   resetKey={app.page + (app.detailId ?? '')}

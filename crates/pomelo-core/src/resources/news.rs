@@ -28,6 +28,12 @@ pub struct NewsSourceInfo {
     pub url: String,
     pub builtin: bool,
     pub enabled: bool,
+    #[serde(default)]
+    pub full_name: Option<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub online: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +108,9 @@ fn build_source_list(cfg: &AppConfig) -> Vec<NewsSourceInfo> {
             url: url.into(),
             builtin: true,
             enabled: !disabled.contains(id),
+            full_name: None,
+            icon_url: None,
+            online: None,
         })
         .collect();
     for f in &cfg.news_custom_feeds {
@@ -125,6 +134,9 @@ fn build_source_list(cfg: &AppConfig) -> Vec<NewsSourceInfo> {
             url: url.to_string(),
             builtin: false,
             enabled: !disabled.contains(f.id.as_str()),
+            full_name: None,
+            icon_url: None,
+            online: None,
         });
     }
     list
@@ -154,7 +166,7 @@ pub async fn fetch_news(
         }
     }
 
-    let sources = build_source_list(cfg);
+    let mut sources = build_source_list(cfg);
     let client = crate::shared_http_client()?;
     let tasks = sources
         .iter()
@@ -169,9 +181,9 @@ pub async fn fetch_news(
                 )
                 .await;
                 match res {
-                    Ok(Ok(items)) => (src, Ok(items)),
-                    Ok(Err(e)) => (src, Err(e.to_string())),
-                    Err(_) => (src, Err("请求超时".into())),
+                    Ok(Ok(fetched)) => (src.id, src.name, Ok(fetched)),
+                    Ok(Err(e)) => (src.id, src.name, Err(e.to_string())),
+                    Err(_) => (src.id, src.name, Err("请求超时".into())),
                 }
             }
         });
@@ -181,9 +193,23 @@ pub async fn fetch_news(
     let mut errors = Vec::new();
     let mut seen = HashSet::new();
 
-    for (src, outcome) in outcomes {
+    for (src_id, src_name, outcome) in outcomes {
         match outcome {
-            Ok(items) => {
+            Ok((items, meta)) => {
+                if let Some(info) = sources.iter_mut().find(|s| s.id == src_id) {
+                    info.online = Some(true);
+                    if let Some(m) = meta {
+                        if !info.builtin && !m.name.is_empty() && (info.name == info.url || info.name.contains('.')) {
+                            info.name = m.name;
+                        }
+                        if m.full_name.is_some() {
+                            info.full_name = m.full_name;
+                        }
+                        if m.icon_url.is_some() {
+                            info.icon_url = m.icon_url;
+                        }
+                    }
+                }
                 for art in items {
                     let key = format!("{}:{}", art.source_id, art.id);
                     if seen.insert(key) {
@@ -192,7 +218,10 @@ pub async fn fetch_news(
                 }
             }
             Err(err) => {
-                errors.push(format!("{}：{}", src.name, err));
+                if let Some(info) = sources.iter_mut().find(|s| s.id == src_id) {
+                    info.online = Some(false);
+                }
+                errors.push(format!("{}：{}", src_name, err));
             }
         }
     }
@@ -228,22 +257,215 @@ pub async fn fetch_news(
     Ok(result)
 }
 
+#[derive(Debug, Clone)]
+struct DiscoveredSourceMeta {
+    name: String,
+    full_name: Option<String>,
+    icon_url: Option<String>,
+}
+
+fn append_page_query(url: &str) -> String {
+    if url.contains("page=") {
+        url.to_string()
+    } else if url.contains('?') {
+        format!("{url}&page=1&pageSize={MAX_ARTICLES_PER_SOURCE}")
+    } else {
+        format!("{url}?page=1&pageSize={MAX_ARTICLES_PER_SOURCE}")
+    }
+}
+
 async fn fetch_single_source(
     client: &reqwest::Client,
     src: &NewsSourceInfo,
-) -> Result<Vec<NewsArticle>> {
-    let resp = client
-        .get(&src.url)
-        .header("Accept", "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8")
-        .send()
-        .await?
-        .error_for_status()?;
-    let text = resp.text().await?;
-    match src.id.as_str() {
-        "mojang_news" => parse_mojang_news(&text, &src.id, &src.name),
-        "mojang_patch" => parse_mojang_patch_notes(&text, &src.id, &src.name),
-        _ => parse_rss_or_atom(&text, &src.id, &src.name),
+) -> Result<(Vec<NewsArticle>, Option<DiscoveredSourceMeta>)> {
+    let accept = "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8";
+    if src.id == "mojang_news" {
+        let text = client.get(&src.url).header("Accept", accept).send().await?.error_for_status()?.text().await?;
+        return Ok((parse_mojang_news(&text, &src.id, &src.name)?, None));
     }
+    if src.id == "mojang_patch" {
+        let text = client.get(&src.url).header("Accept", accept).send().await?.error_for_status()?.text().await?;
+        return Ok((parse_mojang_patch_notes(&text, &src.id, &src.name)?, None));
+    }
+
+    let resp = client.get(&src.url).header("Accept", accept).send().await?;
+    let mut text = if resp.status() == reqwest::StatusCode::BAD_REQUEST && !src.url.contains("page=") {
+        // 兼容公开社区文章 JSON 协议（需分页参数 page=1&pageSize=...）
+        let paged = append_page_query(&src.url);
+        client.get(&paged).header("Accept", accept).send().await?.error_for_status()?.text().await?
+    } else {
+        resp.error_for_status()?.text().await?
+    };
+
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
+    if trimmed.starts_with('{') {
+        let (mut items, mut meta) = parse_community_json(trimmed, &src.id, &src.name)?;
+        if items.is_empty() && !src.url.contains("page=") {
+            let paged = append_page_query(&src.url);
+            if let Ok(r) = client.get(&paged).header("Accept", accept).send().await {
+                if let Ok(ok_r) = r.error_for_status() {
+                    if let Ok(paged_text) = ok_r.text().await {
+                        let pt = paged_text.trim_start_matches('\u{feff}').trim();
+                        if pt.starts_with('{') {
+                            if let Ok((p_items, p_meta)) = parse_community_json(pt, &src.id, &src.name) {
+                                if !p_items.is_empty() {
+                                    items = p_items;
+                                }
+                                if meta.is_none() {
+                                    meta = p_meta;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let _ = &mut text;
+        return Ok((items, meta));
+    }
+
+    Ok((parse_rss_or_atom(trimmed, &src.id, &src.name)?, None))
+}
+
+/* ==================== 公开社区文章 JSON 协议解析（SJMC / MUA / JSUMC 等） ==================== */
+
+#[derive(Deserialize)]
+struct CommunityJsonResp {
+    #[serde(default)]
+    posts: Vec<CommunityPost>,
+    #[serde(default, rename = "sourceInfo")]
+    source_info: Option<CommunitySourceMeta>,
+}
+
+#[derive(Deserialize)]
+struct CommunitySourceMeta {
+    #[serde(default)]
+    name: String,
+    #[serde(default, rename = "fullName")]
+    full_name: String,
+    #[serde(default, rename = "iconSrc")]
+    icon_src: String,
+}
+
+#[derive(Deserialize)]
+struct CommunityPost {
+    #[serde(default)]
+    id: serde_json::Value,
+    #[serde(default)]
+    title: String,
+    #[serde(default, rename = "abstract")]
+    abstract_html: String,
+    #[serde(default)]
+    content: String,
+    #[serde(default)]
+    link: String,
+    #[serde(default, rename = "createAt")]
+    create_at: String,
+    #[serde(default, rename = "updateAt")]
+    update_at: String,
+    #[serde(default)]
+    keywords: String,
+    #[serde(default, rename = "imageSrc")]
+    image_src: Option<serde_json::Value>,
+    #[serde(default)]
+    source: Option<CommunitySourceMeta>,
+}
+
+fn extract_community_image(v: &Option<serde_json::Value>) -> Option<String> {
+    let val = v.as_ref()?;
+    let raw = match val {
+        serde_json::Value::String(s) => s.as_str(),
+        serde_json::Value::Array(arr) => arr.first()?.as_str()?,
+        _ => return None,
+    };
+    let trimmed = raw.trim();
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_community_json(
+    json: &str,
+    source_id: &str,
+    fallback_source_name: &str,
+) -> Result<(Vec<NewsArticle>, Option<DiscoveredSourceMeta>)> {
+    let resp: CommunityJsonResp = serde_json::from_str(json)?;
+    let meta_src = resp
+        .source_info
+        .as_ref()
+        .or_else(|| resp.posts.first().and_then(|p| p.source.as_ref()));
+    let discovered = meta_src.map(|m| DiscoveredSourceMeta {
+        name: m.name.trim().to_string(),
+        full_name: (!m.full_name.trim().is_empty()).then(|| m.full_name.trim().to_string()),
+        icon_url: (m.icon_src.trim().starts_with("https://") || m.icon_src.trim().starts_with("http://"))
+            .then(|| m.icon_src.trim().to_string()),
+    });
+    let resolved_name = discovered
+        .as_ref()
+        .map(|m| m.name.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_source_name);
+
+    let mut out = Vec::new();
+    for post in resp.posts.into_iter().take(MAX_ARTICLES_PER_SOURCE) {
+        let title = collapse_whitespace(&decode_entities(&post.title));
+        if title.is_empty() {
+            continue;
+        }
+        let raw_id = match &post.id {
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
+            _ => if !post.link.is_empty() { post.link.clone() } else { title.clone() },
+        };
+        let raw_date = if !post.create_at.trim().is_empty() {
+            &post.create_at
+        } else {
+            &post.update_at
+        };
+        let published_ts = parse_timestamp(raw_date);
+        let published_at = format_date_short(raw_date, published_ts);
+        let body_src = if !post.content.trim().is_empty() {
+            &post.content
+        } else {
+            &post.abstract_html
+        };
+        let body_markdown = html_to_markdown(body_src, None);
+        let summary_md = html_to_markdown(&post.abstract_html, None);
+        let summary = truncate_chars(
+            &plain_summary_from_markdown(if summary_md.is_empty() { &body_markdown } else { &summary_md }),
+            160,
+        );
+        let category = post
+            .keywords
+            .split([',', '，'])
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+            .unwrap_or(resolved_name)
+            .to_string();
+        let post_source_name = post
+            .source
+            .as_ref()
+            .map(|s| s.name.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(resolved_name);
+
+        out.push(NewsArticle {
+            id: raw_id,
+            source_id: source_id.into(),
+            source_name: post_source_name.into(),
+            category,
+            title,
+            summary,
+            body_markdown,
+            cover_url: extract_community_image(&post.image_src),
+            url: post.link.trim().to_string(),
+            published_at,
+            published_ts,
+        });
+    }
+    Ok((out, discovered))
 }
 
 /* ==================== Mojang 官方 JSON 解析 ==================== */
@@ -1132,5 +1354,45 @@ mod tests {
         assert_eq!(atom_items[0].title, "Fabric for 1.21.5");
         assert_eq!(atom_items[0].url, "https://fabricmc.net/2026/03/25/1215.html");
         assert_eq!(atom_items[0].published_at, "2026-03-25");
+    }
+
+    #[test]
+    fn parses_community_article_json_protocol() {
+        assert_eq!(
+            append_page_query("https://mc.sjtu.cn/api-sjmcl/article"),
+            "https://mc.sjtu.cn/api-sjmcl/article?page=1&pageSize=25"
+        );
+        assert_eq!(
+            append_page_query("https://api.jsumc.fun/sjmcl?type=tribee&src=535"),
+            "https://api.jsumc.fun/sjmcl?type=tribee&src=535&page=1&pageSize=25"
+        );
+
+        let sample = r#"{
+            "next": 2682,
+            "posts": [{
+                "id": 3303,
+                "title": "正交方圆 第3、4期",
+                "abstract": "<p>上海交通大学 Minecraft 社社刊发布。</p>",
+                "createAt": "2026-12-11T21:43:12",
+                "link": "https://mc.sjtu.cn/2026/12/11/journal3_4/",
+                "imageSrc": ["https://mc.sjtu.cn/cover.jpg", 1200, 1697],
+                "keywords": "上海交通大学,社刊",
+                "source": {
+                    "name": "SJMC",
+                    "fullName": "上海交通大学 Minecraft 社",
+                    "iconSrc": "https://mc.sjtu.cn/icon.png"
+                }
+            }]
+        }"#;
+        let (items, meta) = parse_community_json(sample, "custom-1", "mc.sjtu.cn").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "正交方圆 第3、4期");
+        assert_eq!(items[0].source_name, "SJMC");
+        assert_eq!(items[0].cover_url.as_deref(), Some("https://mc.sjtu.cn/cover.jpg"));
+        assert_eq!(items[0].published_at, "2026-12-11");
+        let meta = meta.unwrap();
+        assert_eq!(meta.name, "SJMC");
+        assert_eq!(meta.full_name.as_deref(), Some("上海交通大学 Minecraft 社"));
+        assert_eq!(meta.icon_url.as_deref(), Some("https://mc.sjtu.cn/icon.png"));
     }
 }

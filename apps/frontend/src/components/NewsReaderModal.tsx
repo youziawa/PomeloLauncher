@@ -1,4 +1,4 @@
-/* 新闻订阅源管理弹窗（开关内置官方源与增删自定义 RSS/Atom 订阅源） */
+/* 新闻订阅源管理弹窗（开关内置源、增删自定义 RSS / Atom / 社区 JSON 数据源并显示在线状态） */
 import React, { useState } from 'react'
 import type { CustomNewsFeed, NewsSourceInfo } from '../api/desktop'
 import { useSettings, useUi } from '../store/AppStore'
@@ -23,6 +23,7 @@ export function NewsSourcesModal({
   if (!open) return null
 
   const disabledSet = new Set(settings.newsDisabledSources)
+  const metaByUrl = new Map(sources.map(s => [s.url, s]))
 
   const toggleSource = (id: string) => {
     const next = new Set(disabledSet)
@@ -65,6 +66,12 @@ export function NewsSourcesModal({
 
   const builtins = sources.filter(s => s.builtin)
 
+  const renderStatus = (online?: boolean) => {
+    if (online === true) return <span className="news-status-pill online">{t('news.statusOnline')}</span>
+    if (online === false) return <span className="news-status-pill offline">{t('news.statusOffline')}</span>
+    return null
+  }
+
   return (
     <Modal
       onClose={onClose}
@@ -82,15 +89,23 @@ export function NewsSourcesModal({
             const enabled = !disabledSet.has(src.id)
             return (
               <label key={src.id} className="news-source-row">
-                <div className="news-source-info">
-                  <span className="news-source-name">{src.name}</span>
-                  <span className="news-source-url">{src.url}</span>
+                <div className="news-source-left">
+                  <span className="news-source-icon-fallback">
+                    <Icon name="globe" size={14} />
+                  </span>
+                  <div className="news-source-info">
+                    <span className="news-source-name">{src.name}</span>
+                    <span className="news-source-url">{src.url}</span>
+                  </div>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={enabled}
-                  onChange={() => toggleSource(src.id)}
-                />
+                <div className="news-source-right">
+                  {enabled && renderStatus(src.online)}
+                  <input
+                    type="checkbox"
+                    checked={enabled}
+                    onChange={() => toggleSource(src.id)}
+                  />
+                </div>
               </label>
             )
           })}
@@ -101,22 +116,49 @@ export function NewsSourcesModal({
           {settings.newsCustomFeeds.length === 0 ? (
             <div className="news-source-empty">{t('news.customEmpty')}</div>
           ) : (
-            settings.newsCustomFeeds.map(feed => (
-              <div key={feed.id} className="news-source-row">
-                <div className="news-source-info">
-                  <span className="news-source-name">{feed.name}</span>
-                  <span className="news-source-url">{feed.url}</span>
+            settings.newsCustomFeeds.map(feed => {
+              const info = metaByUrl.get(feed.url)
+              const displayName = info?.name || feed.name
+              const enabled = !disabledSet.has(feed.id)
+              return (
+                <div key={feed.id} className="news-source-row">
+                  <div className="news-source-left">
+                    {info?.icon_url ? (
+                      <img className="news-source-icon" src={info.icon_url} alt={displayName} />
+                    ) : (
+                      <span className="news-source-icon-fallback">
+                        <Icon name="globe" size={14} />
+                      </span>
+                    )}
+                    <div className="news-source-info">
+                      <div className="news-source-head">
+                        <span className="news-source-name">{displayName}</span>
+                        {info?.full_name && info.full_name !== displayName && (
+                          <span className="news-source-sub">{info.full_name}</span>
+                        )}
+                      </div>
+                      <span className="news-source-url">{feed.url}</span>
+                    </div>
+                  </div>
+                  <div className="news-source-right">
+                    {enabled && renderStatus(info?.online)}
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={() => toggleSource(feed.id)}
+                    />
+                    <button
+                      type="button"
+                      className="iconbtn danger"
+                      aria-label={t('common.delete')}
+                      onClick={() => removeCustomFeed(feed.id)}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  className="iconbtn danger"
-                  aria-label={t('common.delete')}
-                  onClick={() => removeCustomFeed(feed.id)}
-                >
-                  <Icon name="trash" size={13} />
-                </button>
-              </div>
-            ))
+              )
+            })
           )}
 
           <form className="news-add-form" onSubmit={addCustomFeed}>
@@ -130,7 +172,7 @@ export function NewsSourcesModal({
             <input
               className="input"
               type="url"
-              placeholder="https://example.com/feed.xml"
+              placeholder="https://mc.sjtu.cn/api-sjmcl/article"
               value={url}
               onChange={e => setUrl(e.target.value)}
             />
