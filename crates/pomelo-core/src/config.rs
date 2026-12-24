@@ -8,6 +8,16 @@ fn empty_str() -> String {
     String::new()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomNewsFeed {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub url: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -54,6 +64,10 @@ pub struct AppConfig {
     pub auto_update_crash_rules: bool,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default)]
+    pub news_disabled_sources: Vec<String>,
+    #[serde(default)]
+    pub news_custom_feeds: Vec<CustomNewsFeed>,
 }
 
 fn default_update_channel() -> String {
@@ -107,6 +121,8 @@ impl Default for AppConfig {
             auto_check_update: true,
             auto_update_crash_rules: true,
             onboarding_completed: false,
+            news_disabled_sources: Vec::new(),
+            news_custom_feeds: Vec::new(),
         }
     }
 }
@@ -136,6 +152,7 @@ impl AppConfig {
         if !matches!(self.update_channel.as_str(), "stable" | "beta") {
             self.update_channel = "stable".into();
         }
+        self.news_custom_feeds = crate::news::sanitize_custom_feeds(self.news_custom_feeds);
         self
     }
 }

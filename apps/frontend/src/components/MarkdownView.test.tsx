@@ -27,4 +27,15 @@ describe('MarkdownView', () => {
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(html).not.toContain('<script>')
   })
+
+  it('renders https images safely and ignores non-https image schemes', () => {
+    const md = [
+      '![Spring Drop](https://launchercontent.mojang.com/images/spring.jpg)',
+      '',
+      '![Bad](javascript:alert(1))',
+    ].join('\n')
+    const html = renderToStaticMarkup(<MarkdownView content={md} />)
+    expect(html).toContain('<figure class="md-figure"><img src="https://launchercontent.mojang.com/images/spring.jpg" alt="Spring Drop" loading="lazy"/><figcaption>Spring Drop</figcaption></figure>')
+    expect(html).not.toContain('src="javascript:')
+  })
 })

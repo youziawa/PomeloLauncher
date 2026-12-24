@@ -4,6 +4,7 @@ import { useAccounts, useDownloads, useInstances, useLaunch, useSettings, useUi 
 import { Icon, Empty, PlayerHead, AccountHead, Skin3D, useAccountSkinState } from '../components/Primitives'
 import { refreshMsAccount } from '../api/desktop'
 import { InstanceWheel } from './home/InstanceWheel'
+import { NewsPanel } from './home/NewsPanel'
 
 export default function Home() {
   const ui = useUi()
@@ -17,6 +18,11 @@ export default function Home() {
   const { skin: accountSkin, loading: skinLoading } = useAccountSkinState(acc)
 
   const [openMenu, setOpenMenu] = useState<'instance' | 'account' | null>(null)
+  const [showNews, setShowNews] = useState(false)
+  const viewportRef = useRef<HTMLDivElement>(null)
+  const showNewsRef = useRef(showNews)
+  showNewsRef.current = showNews
+  const isLaunchingRef = useRef(false)
   const instMenuRef = useRef<HTMLDivElement>(null)
   const accMenuRef = useRef<HTMLDivElement>(null)
   const openMenuRef = useRef(openMenu)
@@ -128,10 +134,43 @@ export default function Home() {
   const activeDls = downloads.filter(d => d.status === 'downloading')
   const lp = launchProgress?.instanceId === inst?.id ? launchProgress : null
   const isLaunching = !!lp?.active
+  isLaunchingRef.current = isLaunching
 
   useEffect(() => {
-    if (isLaunching) setOpenMenu(null)
+    if (isLaunching) {
+      setOpenMenu(null)
+      setShowNews(false)
+    }
   }, [isLaunching])
+
+  // 主页空白区域向下滚轮平滑切入新闻页（跳过已被账户胶囊/实例轮盘消费的事件）
+  useEffect(() => {
+    const el = viewportRef.current
+    if (!el) return
+    let accum = 0
+    let lastAt = 0
+    const onWheel = (e: WheelEvent) => {
+      if (e.defaultPrevented || showNewsRef.current || openMenuRef.current !== null || isLaunchingRef.current) {
+        accum = 0
+        return
+      }
+      if (e.deltaY <= 0 || Math.abs(e.deltaY) < Math.abs(e.deltaX)) {
+        accum = 0
+        return
+      }
+      const now = performance.now()
+      if (now - lastAt > 240) accum = 0
+      lastAt = now
+      accum += e.deltaY
+      if (accum >= 70) {
+        e.preventDefault()
+        accum = 0
+        setShowNews(true)
+      }
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [inst?.id])
   const launchErr = lp && !lp.active ? lp.error : undefined
   const running = !isLaunching && dLaunch.instanceId === inst?.id && !!inst
   const launchMode = running
@@ -166,8 +205,11 @@ export default function Home() {
   }
 
   return (
-    <div className="home">
-      <div className="home-layout">
+    <div className="home-viewport" ref={viewportRef}>
+      <div className={`home-slides${showNews ? ' show-news' : ''}`}>
+        <div className="home-slide">
+          <div className="home">
+            <div className="home-layout">
         {/* 左侧：头顶账户信息 + 3D 多姿态角色 + 脚底启动按钮 */}
         <section className={`home-char-col${isLaunching || launchErr || running ? ' wide' : ''}`}>
           {/* 头顶紧凑账户胶囊 + 下拉切换列表 */}
@@ -416,6 +458,25 @@ export default function Home() {
           <Icon name="refresh" size={14} />
         </button>
       )}
+
+      {/* 主页底部浅色呼吸小箭头：点击或向下滚轮进入新闻中心 */}
+      <button
+        type="button"
+        className={`home-slide-cue down${isLaunching ? ' hidden' : ''}`}
+        title={t('news.enterCue')}
+        aria-label={t('news.enterCue')}
+        onClick={() => setShowNews(true)}
+      >
+        <span>{t('news.enterCue')}</span>
+        <Icon name="chevron-down" size={15} />
+      </button>
+          </div>
+        </div>
+
+        <div className="home-slide">
+          <NewsPanel active={showNews} onBackHome={() => setShowNews(false)} />
+        </div>
+      </div>
     </div>
   )
 }

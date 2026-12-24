@@ -19,6 +19,7 @@ getrandom = "0.2"
 flate2 = "1"
 zip = { workspace = true }
 toml = "0.8"
+roxmltree = "0.20"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 base64 = "0.22"
 form_urlencoded = "1"

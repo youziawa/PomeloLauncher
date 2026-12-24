@@ -20,6 +20,7 @@ use commands::instances::*;
 use commands::java::*;
 use commands::launch::*;
 use commands::modpacks::*;
+use commands::news::*;
 use commands::resources::*;
 use commands::system::*;
 use pomelo_core::instance::InstanceStore;
@@ -147,6 +148,8 @@ fn main() {
             install_online_modpack,
             check_modpack_update,
             update_modpack,
+            fetch_news,
+            open_news_webview,
             preflight_check_instance,
             get_crash_rules_status,
             update_crash_rules,

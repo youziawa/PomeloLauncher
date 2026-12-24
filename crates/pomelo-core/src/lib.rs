@@ -22,7 +22,7 @@ pub use auth::yggdrasil;
 pub use diagnostics::crash;
 pub use instance::{content, export, folders};
 pub use minecraft::{fabric, launch, loader as loaders, version as meta};
-pub use resources::{curseforge, mod_i18n as i18n_mods, modrinth, mrpack, packs};
+pub use resources::{curseforge, mod_i18n as i18n_mods, modrinth, mrpack, news, packs};
 pub use runtime::java;
 
 // 单一来源网络配置与连接池（直接复用 pomelo-downloader::net，消除双 OnceLock 双写）

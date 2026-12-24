@@ -98,6 +98,19 @@ export function MarkdownView({ content, className }: { content: string; classNam
       continue
     }
 
+    // 独立图片行：![alt](https://...)
+    const imgBlock = /^!\[([^\]\n]*)\]\((https:\/\/[^\s)]+)\)$/.exec(trimmed)
+    if (imgBlock) {
+      blocks.push(
+        <figure key={k++} className="md-figure">
+          <img src={imgBlock[2]} alt={imgBlock[1]} loading="lazy" />
+          {imgBlock[1] && <figcaption>{imgBlock[1]}</figcaption>}
+        </figure>,
+      )
+      i++
+      continue
+    }
+
     // 标题（# ~ ####）
     const heading = /^(#{1,4})\s+(.+)$/.exec(trimmed)
     if (heading) {
@@ -177,7 +190,7 @@ export function MarkdownView({ content, className }: { content: string; classNam
     while (
       i < lines.length
       && lines[i].trim()
-      && !/^(#{1,4}\s|```|>|[-*+]\s|\d+\.\s|(-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())
+      && !/^(#{1,4}\s|```|>|[-*+]\s|\d+\.\s|!\[[^\]]*\]\(https:\/\/|(-{3,}|\*{3,}|_{3,})$)/.test(lines[i].trim())
     ) {
       para.push(lines[i].trim())
       i++

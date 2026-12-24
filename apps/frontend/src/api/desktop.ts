@@ -18,6 +18,12 @@ export interface SystemInfo {
   desktop_core: boolean
 }
 
+export interface CustomNewsFeed {
+  id: string
+  name: string
+  url: string
+}
+
 export interface AppConfig {
   theme: 'light' | 'dark' | 'system'
   accent: string
@@ -55,6 +61,8 @@ export interface AppConfig {
   auto_check_update?: boolean
   auto_update_crash_rules?: boolean
   onboarding_completed?: boolean
+  news_disabled_sources?: string[]
+  news_custom_feeds?: CustomNewsFeed[]
 }
 
 export interface SystemMemoryStats {
@@ -716,3 +724,36 @@ export interface PreflightReport {
 }
 export const preflightCheckInstance = (id: string) =>
   invoke<PreflightReport>('preflight_check_instance', { id })
+
+/* 新闻中心（多源聚合与内置浏览窗口） */
+export interface NewsSourceInfo {
+  id: string
+  name: string
+  url: string
+  builtin: boolean
+  enabled: boolean
+}
+export interface NewsArticle {
+  id: string
+  source_id: string
+  source_name: string
+  category: string
+  title: string
+  summary: string
+  body_markdown: string
+  cover_url?: string
+  url: string
+  published_at: string
+  published_ts: number
+}
+export interface NewsFeedResult {
+  articles: NewsArticle[]
+  sources: NewsSourceInfo[]
+  fetched_at: number
+  from_cache: boolean
+  errors: string[]
+}
+export const fetchNews = (forceRefresh = false) =>
+  invoke<NewsFeedResult>('fetch_news', { forceRefresh })
+export const openNewsWebview = (url: string, title?: string) =>
+  invoke<void>('open_news_webview', { url, title })

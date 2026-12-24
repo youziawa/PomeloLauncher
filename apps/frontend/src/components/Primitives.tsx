@@ -31,6 +31,7 @@ const P: Record<string, React.ReactNode> = {
   'chevron-left': <path d="m14.5 5-7 7 7 7" />,
   'chevron-right': <path d="m9.5 5 7 7-7 7" />,
   'chevron-down': <path d="m5 9.5 7 7 7-7" />,
+  'chevron-up': <path d="m19 15.5-7-7-7 7" />,
   'arrow-up': <path d="M12 19V5m-6 6 6-6 6 6" />,
   'arrow-down': <path d="M12 5v14m-6-6 6 6 6-6" />,
   moon: <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5Z" />,

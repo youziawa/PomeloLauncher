@@ -4,7 +4,7 @@ import type {
 } from '../types'
 import { recommendMemoryMB } from '../types'
 import type {
-  AppConfig, SystemMemoryStats, DesktopInstance, DesktopAccount,
+  AppConfig, CustomNewsFeed, SystemMemoryStats, DesktopInstance, DesktopAccount,
 } from '../api/desktop'
 import type { LocaleSetting } from '../i18n'
 import { t as translate } from '../i18n'
@@ -50,6 +50,8 @@ export interface Settings {
   autoCheckUpdate: boolean
   autoUpdateCrashRules: boolean
   onboardingCompleted: boolean
+  newsDisabledSources: string[]
+  newsCustomFeeds: CustomNewsFeed[]
 }
 
 export const SETTINGS_KEY = 'pomelo-settings'
@@ -63,6 +65,7 @@ export const defaultSettings: Settings = {
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', customGameDir: '', defaultGc: 'g1',
   javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
   updateChannel: 'stable', autoCheckUpdate: true, autoUpdateCrashRules: true, onboardingCompleted: true,
+  newsDisabledSources: [], newsCustomFeeds: [],
 }
 
 export function loadLocalFallback(): Settings {
@@ -116,6 +119,8 @@ export function fromAppConfig(c: AppConfig): Settings {
     autoCheckUpdate: c.auto_check_update !== false,
     autoUpdateCrashRules: c.auto_update_crash_rules !== false,
     onboardingCompleted: !!c.onboarding_completed,
+    newsDisabledSources: Array.isArray(c.news_disabled_sources) ? c.news_disabled_sources : [],
+    newsCustomFeeds: Array.isArray(c.news_custom_feeds) ? c.news_custom_feeds : [],
   }
 }
 
@@ -157,6 +162,8 @@ export function toAppConfig(s: Settings): AppConfig {
     auto_check_update: s.autoCheckUpdate,
     auto_update_crash_rules: s.autoUpdateCrashRules,
     onboarding_completed: s.onboardingCompleted,
+    news_disabled_sources: s.newsDisabledSources,
+    news_custom_feeds: s.newsCustomFeeds,
   }
 }
 
