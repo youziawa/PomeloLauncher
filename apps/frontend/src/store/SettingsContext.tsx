@@ -58,7 +58,7 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [monetSeed, setMonetSeed] = useState<number | null>(null)
   const [monetSwatches, setMonetSwatches] = useState<string[]>([])
   const [sysMemory, setSysMemory] = useState<SystemMemoryStats | null>(null)
-  const [appVersion, setAppVersion] = useState('0.3.3')
+  const [appVersion, setAppVersion] = useState('0.4.0')
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [globalIsoVersion, setGlobalIsoVersion] = useState(0)

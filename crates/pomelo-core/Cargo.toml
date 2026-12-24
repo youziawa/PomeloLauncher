@@ -24,7 +24,7 @@ regex = { version = "1", default-features = false, features = ["std", "perf", "u
 base64 = "0.22"
 form_urlencoded = "1"
 percent-encoding = "2"
-time = { version = "0.3", default-features = false, features = ["local-offset"] }
+time = { version = "0.3", default-features = false, features = ["local-offset", "parsing", "formatting", "alloc"] }
 fastnbt = "2"
 futures = { workspace = true }
 tokio = { workspace = true }

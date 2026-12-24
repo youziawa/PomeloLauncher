@@ -80,6 +80,7 @@ pub(crate) async fn open_news_webview(
     let app_cb = app.clone();
     let builder = WebviewBuilder::new(NEWS_WEBVIEW_LABEL, WebviewUrl::External(parsed))
         .background_color(bg)
+        .on_navigation(|url| url.scheme() == "https")
         .on_page_load(move |wv, payload| {
             let u = payload.url().to_string();
             match payload.event() {
