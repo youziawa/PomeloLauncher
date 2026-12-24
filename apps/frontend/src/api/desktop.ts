@@ -755,5 +755,24 @@ export interface NewsFeedResult {
 }
 export const fetchNews = (forceRefresh = false) =>
   invoke<NewsFeedResult>('fetch_news', { forceRefresh })
-export const openNewsWebview = (url: string, title?: string) =>
-  invoke<void>('open_news_webview', { url, title })
+export const openNewsWebview = (
+  url: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  dark?: boolean,
+) => invoke<void>('open_news_webview', { url, x, y, width, height, dark })
+export const resizeNewsWebview = (x: number, y: number, width: number, height: number) =>
+  invoke<void>('resize_news_webview', { x, y, width, height })
+export const closeNewsWebview = () =>
+  invoke<void>('close_news_webview')
+
+export interface NewsWebviewLoadEvent {
+  stage: 'started' | 'finished'
+  url: string
+}
+export async function onNewsWebviewLoad(cb: (e: NewsWebviewLoadEvent) => void): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<NewsWebviewLoadEvent>('news-webview-load', e => cb(e.payload))
+}

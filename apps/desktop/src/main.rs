@@ -150,6 +150,8 @@ fn main() {
             update_modpack,
             fetch_news,
             open_news_webview,
+            resize_news_webview,
+            close_news_webview,
             preflight_check_instance,
             get_crash_rules_status,
             update_crash_rules,

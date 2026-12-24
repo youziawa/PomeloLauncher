@@ -1,102 +1,8 @@
-/* 新闻阅读器弹窗（原生毛玻璃 Markdown 渲染 + 内置 Tauri WebView 窗口）与订阅源管理弹窗 */
+/* 新闻订阅源管理弹窗（开关内置官方源与增删自定义 RSS/Atom 订阅源） */
 import React, { useState } from 'react'
-import type { CustomNewsFeed, NewsArticle, NewsSourceInfo } from '../api/desktop'
-import { openExternalUrl, openNewsWebview } from '../api/desktop'
+import type { CustomNewsFeed, NewsSourceInfo } from '../api/desktop'
 import { useSettings, useUi } from '../store/AppStore'
 import { Icon, Modal } from './Primitives'
-import { MarkdownView } from './MarkdownView'
-
-export function NewsReaderModal({
-  article,
-  onClose,
-}: {
-  article: NewsArticle | null
-  onClose: () => void
-}) {
-  const { t } = useSettings()
-  const { toast } = useUi()
-  const [openingWebview, setOpeningWebview] = useState(false)
-
-  if (!article) return null
-
-  const canOpenWeb = article.url.startsWith('https://')
-
-  const handleOpenWebview = async () => {
-    if (!canOpenWeb) return
-    setOpeningWebview(true)
-    try {
-      await openNewsWebview(article.url, article.title)
-    } catch (err) {
-      toast(String(err), 'danger')
-    } finally {
-      setOpeningWebview(false)
-    }
-  }
-
-  const handleOpenExternal = () => {
-    if (!article.url) return
-    void openExternalUrl(article.url).catch(err => toast(String(err), 'danger'))
-  }
-
-  const body = article.body_markdown.trim() || article.summary.trim()
-
-  return (
-    <Modal
-      onClose={onClose}
-      title={article.source_name}
-      wide
-      footer={
-        <>
-          <button type="button" className="btn ghost sm" onClick={onClose}>
-            {t('common.close')}
-          </button>
-          {article.url && (
-            <button type="button" className="btn soft sm" onClick={handleOpenExternal}>
-              <Icon name="external" size={13} />
-              {t('news.openBrowser')}
-            </button>
-          )}
-          {canOpenWeb && (
-            <button
-              type="button"
-              className="btn primary sm"
-              disabled={openingWebview}
-              onClick={handleOpenWebview}
-            >
-              <Icon name="globe" size={13} />
-              {t('news.openWebview')}
-            </button>
-          )}
-        </>
-      }
-    >
-      <div className="news-reader">
-        {article.cover_url && (
-          <div className="news-reader-cover">
-            <img src={article.cover_url} alt={article.title} />
-          </div>
-        )}
-        <div className="news-reader-meta">
-          <span className="chip primary">{article.source_name}</span>
-          {article.category && article.category !== article.source_name && (
-            <span className="chip outline">{article.category}</span>
-          )}
-          {article.published_at && (
-            <span className="news-reader-date">{article.published_at}</span>
-          )}
-        </div>
-        <h2 className="news-reader-title">{article.title}</h2>
-        <div className="news-reader-body">
-          {body ? (
-            <MarkdownView content={body} />
-          ) : (
-            <p className="news-reader-empty">{t('news.noBodyHint')}</p>
-          )}
-        </div>
-      </div>
-    </Modal>
-  )
-}
 
 export function NewsSourcesModal({
   open,
@@ -113,6 +19,8 @@ export function NewsSourcesModal({
   const { toast } = useUi()
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
+
+  if (!open) return null
 
   const disabledSet = new Set(settings.newsDisabledSources)
 
@@ -154,8 +62,6 @@ export function NewsSourcesModal({
     })
     onSaved()
   }
-
-  if (!open) return null
 
   const builtins = sources.filter(s => s.builtin)
 

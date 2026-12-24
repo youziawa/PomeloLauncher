@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Added
+- **主页双屏平滑切换「探索 · 新闻中心」**：主页底部新增浅色呼吸小箭头，在空白区域向下滚轮或点击即可丝滑滑入新闻中心（与账户胶囊及右侧实例轮盘滚轮零冲突，在新闻页任意空白区或列表顶部向上滚轮即可滑回主页）；内置 Mojang 官方新闻、Minecraft Java 更新日志、Fabric 博客、NeoForge 新闻、Modrinth 博客五大公开源并支持自定义 RSS/Atom 订阅源（30 分钟磁盘缓存、懒加载不拖慢启动）；点击新闻直接在启动器主窗口内嵌原生子 WebView2 浏览原网页（随窗口缩放实时贴合、切页自动销毁），并支持顶栏一键切换纯净阅读器或系统浏览器打开。
+
 ### Fixed
 - **修复拖拽整合包静默安装无进度提示**：拖拽 `.mrpack` / `.zip` 整合包进入窗口后，自动跳转至「下载」页面并创建带实时阶段进度、速度、已下载体积及暂停/继续/取消控制的导入任务卡（同时优化本地选择导入按钮在选完文件后自动跳转下载页），不再静默后台安装；`import_dropped_modpack` 升级为结构化 `IpcResult` 与异步落盘。
 - **修复导入整合包在 `.minecraft/versions/` 下多出一个版本号目录**：Modrinth / CurseForge / MultiMC 整合包导入及更新统一经 `materialize_loader` 生成独立自包含版本（不再对 `vanilla` 路径旁路调用 `install_chain` 导致额外创建 `versions/<mc_version>/`）；兼容 MCBBS/HMCL `manifest.json` 的 `addons` 加载器字段解析；同时加固 Forge/NeoForge 官方安装器临时目录清理（直接清理本次新建的非实例临时目录、复用预下载的原版客户端 JAR 并加入短重试避免 Windows 句柄残留）。
