@@ -211,6 +211,18 @@ pub(crate) async fn update_instance_mod(
 }
 
 #[tauri::command]
+pub(crate) fn install_dropped_content_path(
+    state: State<AppState>,
+    id: String,
+    category: String,
+    path: String,
+) -> Result<String, String> {
+    let game_dir = store_of(&state).game_dir_for(&id, &cfg_of(&state));
+    pomelo_core::content::install_dropped_file(&game_dir, &category, std::path::Path::new(&path))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub(crate) fn install_dropped_content(
     state: State<AppState>,
     id: String,

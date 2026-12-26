@@ -9,6 +9,47 @@ use pomelo_core::services::modpacks::{
 use tauri::State;
 
 #[tauri::command]
+pub(crate) async fn import_modpack_path(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    task_id: Option<String>,
+) -> IpcResult<String> {
+    let pack_path = std::path::PathBuf::from(&path);
+    if !pack_path.is_file() {
+        return Err(IpcError::from(format!("找不到整合包文件：{path}")));
+    }
+    let lower = pack_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !lower.ends_with(".mrpack") && !lower.ends_with(".zip") {
+        return Err(IpcError::from("仅支持拖入 .mrpack 或 .zip 格式的整合包"));
+    }
+    let (tid, ctrl, _guard) = register_task(&state, task_id);
+    let sink = tauri_progress_sink(&app);
+    let store = store_of(&state);
+    let cfg = cfg_of(&state);
+    core_modpacks::import_local_pack(
+        &sink,
+        &state.data_root,
+        &store,
+        &cfg,
+        &pack_path,
+        None,
+        None,
+        tid.as_deref(),
+        &ctrl,
+        &state.installer_active,
+        Some(&state.installing_instances),
+    )
+    .await
+    .map(|(_, s, _)| s)
+    .map_err(IpcError::from)
+}
+
+#[tauri::command]
 pub(crate) async fn import_dropped_modpack(
     app: tauri::AppHandle,
     state: State<'_, AppState>,

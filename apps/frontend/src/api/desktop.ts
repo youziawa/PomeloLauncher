@@ -547,8 +547,15 @@ export const installDroppedContent = (
   fileName: string,
   bytes: number[],
 ) => invoke<string>('install_dropped_content', { id, category, fileName, bytes })
+export const installDroppedContentPath = (
+  id: string,
+  category: 'mods' | 'resourcepacks' | 'shaderpacks',
+  path: string,
+) => invoke<string>('install_dropped_content_path', { id, category, path })
 export const importDroppedModpack = (fileName: string, bytes: number[], taskId?: string) =>
   invoke<string>('import_dropped_modpack', { fileName, bytes, taskId })
+export const importModpackPath = (path: string, taskId?: string) =>
+  invoke<string>('import_modpack_path', { path, taskId })
 export const checkModUpdates = (id: string) =>
   invoke<ModUpdateInfo[]>('check_mod_updates', { id })
 export const updateInstanceMod = (
@@ -778,4 +785,14 @@ export interface NewsWebviewLoadEvent {
 export async function onNewsWebviewLoad(cb: (e: NewsWebviewLoadEvent) => void): Promise<() => void> {
   const { listen } = await import('@tauri-apps/api/event')
   return listen<NewsWebviewLoadEvent>('news-webview-load', e => cb(e.payload))
+}
+
+export interface DroppedFilePathsEvent {
+  paths: string[]
+  dropCategory?: 'mods' | 'resourcepacks' | 'shaderpacks' | null
+  dropInstance?: string | null
+}
+export async function onDroppedFilePaths(cb: (e: DroppedFilePathsEvent) => void): Promise<() => void> {
+  const { listen } = await import('@tauri-apps/api/event')
+  return listen<DroppedFilePathsEvent>('dropped-file-paths', e => cb(e.payload))
 }

@@ -132,6 +132,7 @@ export function useApp() {
     createInstance: downloads.createInstance,
     importPack: downloads.importPack,
     importDroppedPack: downloads.importDroppedPack,
+    importDroppedPackPath: downloads.importDroppedPackPath,
     installGame: downloads.installGame,
     changeLoader: downloads.changeLoader,
     runRepair: downloads.runRepair,

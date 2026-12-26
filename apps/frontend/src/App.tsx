@@ -12,7 +12,11 @@ import About from './pages/AboutPage'
 import { CrashModal, NewInstanceModal, InstallModal, ExportPackModal, PreflightModal } from './components/Modals'
 import { UpdateModal } from './components/UpdateModal'
 import { OnboardingWizard } from './components/OnboardingWizard'
-import { previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize, windowStartDragging, windowToggleMaximize, YggPreview, installDroppedContent } from './api/desktop'
+import {
+  previewYggdrasilDrop, rememberYggdrasilServer, windowClose, windowMinimize,
+  windowStartDragging, windowToggleMaximize, YggPreview,
+  installDroppedContent, installDroppedContentPath, onDroppedFilePaths,
+} from './api/desktop'
 
 const NAV: { key: Page; labelKey: 'nav.home' | 'nav.instances' | 'nav.resources' | 'nav.downloads' | 'nav.accounts' | 'nav.settings' | 'nav.about'; icon: string }[] = [
   { key: 'home', labelKey: 'nav.home', icon: 'home' },
@@ -100,9 +104,39 @@ function Shell() {
       const dropCategory = dropTarget?.dataset?.dropCategory as 'mods' | 'resourcepacks' | 'shaderpacks' | undefined
       const dropInstance = dropTarget?.dataset?.dropInstance || appRef.current.currentId
       const files = Array.from(transfer?.files ?? [])
+      const syncText = transfer?.getData('text/plain') || transfer?.getData('text') || transfer?.getData('text/uri-list') || ''
+
+      // Windows WebView2 原生零拷贝路径桥接：必须在 drop 同步帧内传递 File 对象，避免 arrayBuffer() 触发 NotReadableError
+      const webviewBridge = (window as unknown as {
+        chrome?: { webview?: { postMessageWithAdditionalObjects?: (msg: unknown, objs: unknown[]) => void } }
+      }).chrome?.webview
+      if (
+        !syncText.includes('authlib-injector:yggdrasil-server:') &&
+        files.length > 0 &&
+        files.some(f => /\.(jar|zip|mrpack)$/i.test(f.name)) &&
+        typeof webviewBridge?.postMessageWithAdditionalObjects === 'function'
+      ) {
+        webviewBridge.postMessageWithAdditionalObjects(
+          JSON.stringify({
+            type: 'pomelo:drop-files',
+            dropCategory: dropCategory ?? null,
+            dropInstance: dropInstance ?? null,
+          }),
+          files,
+        )
+        return
+      }
+
+      // 兜底（非 Windows 平台或小文本文件）：在 drop 同步帧立即启动读取，避免异步等待后 File 句柄失效
+      const preloadedBuffers = new Map<File, Promise<ArrayBuffer>>()
+      for (const f of files) {
+        if (/\.(jar|zip|mrpack)$/i.test(f.name)) {
+          preloadedBuffers.set(f, f.arrayBuffer())
+        }
+      }
 
       const handle = async () => {
-        let text = transfer?.getData('text/plain') || transfer?.getData('text') || transfer?.getData('text/uri-list') || ''
+        let text = syncText
         const first = files[0]
         if (!text.includes('authlib-injector:yggdrasil-server:') && first && first.size < 256 * 1024 && !/\.(jar|zip|mrpack)$/i.test(first.name)) {
           text = await first.text()
@@ -124,7 +158,7 @@ function Shell() {
           const lower = f.name.toLowerCase()
           const isPackZip = lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')
           if (isPackZip) {
-            appRef.current.importDroppedPack(f)
+            appRef.current.importDroppedPack(f, preloadedBuffers.get(f))
             continue
           }
 
@@ -137,7 +171,8 @@ function Shell() {
               ? 'mods'
               : (dropCategory === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks')
             try {
-              const bytes = Array.from(new Uint8Array(await f.arrayBuffer()))
+              const buf = await (preloadedBuffers.get(f) ?? f.arrayBuffer())
+              const bytes = Array.from(new Uint8Array(buf))
               await installDroppedContent(dropInstance, cat, f.name, bytes)
               installedCount++
             } catch (err) {
@@ -155,10 +190,52 @@ function Shell() {
       }
       void handle()
     }
+    let offDropPaths: (() => void) | undefined
+    void onDroppedFilePaths(async ({ paths, dropCategory, dropInstance }) => {
+      const t = appRef.current.t
+      if (!paths.length) {
+        appRef.current.toast(t('shell.dropFailed', { name: '', err: '无法获取本地文件路径，请从文件资源管理器拖入或点击导入按钮' }), 'warning')
+        return
+      }
+      const targetInstance = dropInstance || appRef.current.currentId
+      let installedCount = 0
+      for (const filePath of paths) {
+        const fileName = filePath.split(/[\\/]/).pop() || filePath
+        const lower = fileName.toLowerCase()
+        const isPackZip = lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')
+        if (isPackZip) {
+          appRef.current.importDroppedPackPath(filePath)
+          continue
+        }
+        if (lower.endsWith('.jar') || (lower.endsWith('.zip') && (dropCategory === 'resourcepacks' || dropCategory === 'shaderpacks'))) {
+          if (!targetInstance) {
+            appRef.current.toast(t('shell.dropNeedInstance'), 'warning')
+            continue
+          }
+          const cat: 'mods' | 'resourcepacks' | 'shaderpacks' = lower.endsWith('.jar')
+            ? 'mods'
+            : (dropCategory === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks')
+          try {
+            await installDroppedContentPath(targetInstance, cat, filePath)
+            installedCount++
+          } catch (err) {
+            appRef.current.toast(t('shell.dropFailed', { name: fileName, err: String(err) }), 'danger')
+          }
+        } else {
+          appRef.current.toast(t('shell.dropUnsupported', { name: fileName }), 'warning')
+        }
+      }
+      if (installedCount > 0 && targetInstance) {
+        appRef.current.toast(t('shell.dropInstalledCount', { count: installedCount }), 'success')
+        window.dispatchEvent(new CustomEvent('pomelo:instance-content-changed', { detail: { id: targetInstance } }))
+        await appRef.current.reloadInstances()
+      }
+    }).then(fn => { offDropPaths = fn })
     window.addEventListener('dragover', over, true)
     window.addEventListener('dragleave', leave, true)
     window.addEventListener('drop', drop, true)
     return () => {
+      offDropPaths?.()
       window.removeEventListener('dragover', over, true)
       window.removeEventListener('dragleave', leave, true)
       window.removeEventListener('drop', drop, true)

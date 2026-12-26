@@ -57,6 +57,7 @@ fn main() {
             installer_active: Arc::new(AtomicUsize::new(0)),
         })
         .setup(move |app| {
+            services::webview_drop::install_webview_drop_bridge(app.handle());
             if let Some(target_id) = quick_launch_id {
                 let ah = app.handle().clone();
                 std::thread::spawn(move || {
@@ -133,7 +134,9 @@ fn main() {
             delete_screenshot,
             pick_and_install_mods,
             install_dropped_content,
+            install_dropped_content_path,
             import_dropped_modpack,
+            import_modpack_path,
             check_mod_updates,
             update_instance_mod,
             install_instance,

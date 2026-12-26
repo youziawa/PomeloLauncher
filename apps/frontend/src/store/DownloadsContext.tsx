@@ -5,7 +5,7 @@ import {
   listInstances as listDesktopInstances,
   installInstance as installDesktopInstance,
   installMod as installDesktopMod,
-  installCurseFile, installCurseDep, importMrpack, importDroppedModpack,
+  installCurseFile, installCurseDep, importMrpack, importDroppedModpack, importModpackPath,
   installOnlineModpack as installDesktopOnlineModpack,
   createInstance as createDesktopInstance,
   changeInstanceLoader,
@@ -38,7 +38,8 @@ export interface DownloadsContextValue {
   installOnlineModpack: (res: ResourceItem, instanceName: string, versionId?: string) => void
   createInstance: (name: string, ver: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => void
   importPack: () => void
-  importDroppedPack: (file: File) => void
+  importDroppedPack: (file: File, preloadedBuffer?: Promise<ArrayBuffer>) => void
+  importDroppedPackPath: (filePath: string) => void
   installGame: (id: string) => void
   changeLoader: (id: string, loader: LoaderType, loaderVersion?: string, withApi?: boolean) => Promise<void>
   runRepair: (id: string) => Promise<void>
@@ -372,7 +373,57 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
     })()
   }, [setInstances, setPage, toast, attachTaskProgress, isCancelErr])
 
-  const importDroppedPack = useCallback((file: File) => {
+  const importDroppedPackPath = useCallback((filePath: string) => {
+    const fileName = filePath.split(/[\\/]/).pop() || filePath
+    const baseName = fileName.replace(/\.(mrpack|zip)$/i, '') || fileName
+    const isMrpack = fileName.toLowerCase().endsWith('.mrpack')
+    const taskId = `real-pack-drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    setPage('downloads')
+    toast(translate('shell.dropImportingPack', { name: fileName }), 'info')
+    taskStatusRef.current[taskId] = 'downloading'
+    setDownloads(ts => [
+      {
+        id: taskId,
+        name: translate('store.importingDroppedPack', { name: baseName }),
+        kind: 'pack',
+        sizeMB: 0,
+        progress: 2,
+        speedMBs: 0,
+        status: 'downloading',
+        source: isMrpack ? 'Modrinth' : 'Local',
+        instanceName: baseName,
+        canControl: true,
+        canRetry: false,
+      },
+      ...ts.filter(t => t.id !== taskId),
+    ])
+    ;(async () => {
+      let off: (() => void) | undefined
+      try {
+        off = await attachTaskProgress(taskId, msg => `${baseName}（${msg}）`)
+        const summary = await importModpackPath(filePath, taskId)
+        const list = await listDesktopInstances()
+        setInstances(list.map(mapDesktopInstance))
+        setDownloads(ts => ts.map(t => t.id === taskId ? {
+          ...t, progress: 100, speedMBs: 0, status: 'done', name: summary || baseName,
+        } : t))
+        toast(summary || translate('shell.dropPackSuccess', { name: fileName }), 'success')
+      } catch (e) {
+        if (isCancelErr(e, taskId)) {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'cancelled', speedMBs: 0 } : t))
+          toast(translate('toast.importCancelled'), 'info')
+        } else {
+          setDownloads(ts => ts.map(t => t.id === taskId ? { ...t, status: 'error', speedMBs: 0, error: String(e) } : t))
+          toast(translate('shell.dropFailed', { name: fileName, err: String(e) }), 'danger')
+        }
+      } finally {
+        off?.()
+      }
+    })()
+  }, [setInstances, setPage, toast, attachTaskProgress, isCancelErr])
+
+  const importDroppedPack = useCallback((file: File, preloadedBuffer?: Promise<ArrayBuffer>) => {
+    const bufferPromise = preloadedBuffer ?? file.arrayBuffer()
     const baseName = file.name.replace(/\.(mrpack|zip)$/i, '') || file.name
     const isMrpack = file.name.toLowerCase().endsWith('.mrpack')
     const taskId = `real-pack-drop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -398,8 +449,12 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
     ;(async () => {
       let off: (() => void) | undefined
       try {
-        off = await attachTaskProgress(taskId, msg => `${baseName}（${msg}）`)
-        const bytes = Array.from(new Uint8Array(await file.arrayBuffer()))
+        const [buf, unlisten] = await Promise.all([
+          bufferPromise,
+          attachTaskProgress(taskId, msg => `${baseName}（${msg}）`),
+        ])
+        off = unlisten
+        const bytes = Array.from(new Uint8Array(buf))
         const summary = await importDroppedModpack(file.name, bytes, taskId)
         const list = await listDesktopInstances()
         setInstances(list.map(mapDesktopInstance))
@@ -700,12 +755,12 @@ export function DownloadsProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<DownloadsContextValue>(() => ({
     downloads, clearDone, pauseDownload, resumeDownload, cancelDownload, retryDownload, removeDownload,
     applyingUpdate, applyAppUpdate,
-    installResource, installOnlineModpack, createInstance, importPack, importDroppedPack, installGame,
+    installResource, installOnlineModpack, createInstance, importPack, importDroppedPack, importDroppedPackPath, installGame,
     changeLoader, runRepair, updateInstanceModpack, installZulu,
   }), [
     downloads, clearDone, pauseDownload, resumeDownload, cancelDownload, retryDownload, removeDownload,
     applyingUpdate, applyAppUpdate,
-    installResource, installOnlineModpack, createInstance, importPack, importDroppedPack, installGame,
+    installResource, installOnlineModpack, createInstance, importPack, importDroppedPack, importDroppedPackPath, installGame,
     changeLoader, runRepair, updateInstanceModpack, installZulu,
   ])
 

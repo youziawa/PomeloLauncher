@@ -387,13 +387,7 @@ pub fn murmur2_of_mod(game_dir: &Path, name: &str) -> std::io::Result<Option<u32
     crate::resources::curseforge::murmur2_fingerprint_file(&path).map(Some)
 }
 
-/// 将拖拽上传的二进制文件内容安全写入实例对应内容子目录（mods / resourcepacks / shaderpacks）。
-pub fn install_dropped_bytes(
-    game_dir: &Path,
-    category: &str,
-    file_name: &str,
-    bytes: &[u8],
-) -> std::io::Result<String> {
+fn resolve_dropped_target(category: &str, file_name: &str) -> std::io::Result<(&'static str, String)> {
     let Some(safe) = safe_file_name(file_name) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -418,8 +412,42 @@ pub fn install_dropped_bytes(
             format!("文件格式与目标分类不匹配：{safe}"),
         ));
     }
+    Ok((subdir, safe.to_string()))
+}
+
+/// 将拖拽上传的二进制文件内容安全写入实例对应内容子目录（mods / resourcepacks / shaderpacks）。
+pub fn install_dropped_bytes(
+    game_dir: &Path,
+    category: &str,
+    file_name: &str,
+    bytes: &[u8],
+) -> std::io::Result<String> {
+    let (subdir, safe) = resolve_dropped_target(category, file_name)?;
     let dir = game_dir.join(subdir);
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join(safe), bytes)?;
-    Ok(safe.to_string())
+    fs::write(dir.join(&safe), bytes)?;
+    Ok(safe)
+}
+
+/// 将本地拖入的文件直接复制到实例对应内容子目录（零内存拷贝，支持大资源包/光影包）。
+pub fn install_dropped_file(
+    game_dir: &Path,
+    category: &str,
+    src: &Path,
+) -> std::io::Result<String> {
+    if !src.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("找不到文件：{}", src.display()),
+        ));
+    }
+    let file_name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "文件名不合法"))?;
+    let (subdir, safe) = resolve_dropped_target(category, file_name)?;
+    let dir = game_dir.join(subdir);
+    fs::create_dir_all(&dir)?;
+    fs::copy(src, dir.join(&safe))?;
+    Ok(safe)
 }
