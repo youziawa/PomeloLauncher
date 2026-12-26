@@ -10,11 +10,11 @@ import contributorsLogo from '../assets/credits/contributors.png'
 import qutcraftLogo from '../assets/credits/qutcraft.png'
 
 interface CreditItem {
-  titleKey: 'about.creditBangTitle' | 'about.creditMcmodTitle' | 'about.creditContribTitle' | 'about.creditQlutTitle'
-  descKey: 'about.creditBangDesc' | 'about.creditMcmodDesc' | 'about.creditContribDesc' | 'about.creditQlutDesc'
-  badgeKey: 'about.creditBangBadge' | 'about.creditMcmodBadge' | 'about.creditContribBadge' | 'about.creditQlutBadge'
+  titleKey: 'about.creditBangTitle' | 'about.creditLucasTitle' | 'about.creditMcmodTitle' | 'about.creditContribTitle' | 'about.creditQlutTitle'
+  descKey: 'about.creditBangDesc' | 'about.creditLucasDesc' | 'about.creditMcmodDesc' | 'about.creditContribDesc' | 'about.creditQlutDesc'
+  badgeKey: 'about.creditBangBadge' | 'about.creditLucasBadge' | 'about.creditMcmodBadge' | 'about.creditContribBadge' | 'about.creditQlutBadge'
   icon: string
-  avatar: string
+  avatar?: string
   contain?: boolean
   url?: string
 }
@@ -27,6 +27,13 @@ const CREDITS: CreditItem[] = [
     icon: 'zap',
     avatar: bangbangAvatar,
     url: 'https://bmclapidoc.bangbang93.com/',
+  },
+  {
+    titleKey: 'about.creditLucasTitle',
+    descKey: 'about.creditLucasDesc',
+    badgeKey: 'about.creditLucasBadge',
+    icon: 'zap',
+    url: 'https://blog.lris625.top/',
   },
   {
     titleKey: 'about.creditMcmodTitle',
@@ -225,7 +232,11 @@ export default function About() {
             const inner = (
               <>
                 <div className={`about-credit-icon${item.contain ? ' contain' : ''}`}>
-                  <img src={item.avatar} alt={t(item.titleKey)} draggable={false} />
+                  {item.avatar ? (
+                    <img src={item.avatar} alt={t(item.titleKey)} draggable={false} />
+                  ) : (
+                    <Icon name={item.icon} size={18} />
+                  )}
                 </div>
                 <div className="about-credit-body">
                   <div className="about-credit-top">

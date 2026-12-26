@@ -7,6 +7,10 @@
 
 ## [Unreleased]
 
+### Changed
+- **中国大陆默认启动器更新镜像源**：开启镜像源（中国大陆默认配置）时，启动器更新检查与安装包下载优先走 `https://gitea.quters.top/youziawa/PomeloLauncher/`（含严格域名与仓库路径白名单及 SHA-256 校验），镜像异常时自动无感回退至 GitHub 官方 Release。
+- **特别鸣谢更新**：在「关于 → 特别鸣谢」页面新增 **LucasAndrew**（`https://blog.lris625.top/`）。
+
 ## [0.4.1] - 2026-12-26
 
 > 拖拽导入稳定性修订版：接入 Windows WebView2 原生零拷贝路径桥接，彻底修复拖拽导入本地整合包报 `NotReadableError` 及大包内存膨胀问题。

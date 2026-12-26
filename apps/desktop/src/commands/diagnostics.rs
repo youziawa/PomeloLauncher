@@ -115,16 +115,8 @@ pub(crate) async fn download_and_apply_update(
     if is_game_running(&state).is_some() {
         return Err("游戏正在运行，请先关闭游戏后再更新启动器".into());
     }
-    let parsed_url = reqwest::Url::parse(&download_url).map_err(|_| "更新包下载地址无效".to_string())?;
-    let host_ok = parsed_url.scheme() == "https"
-        && parsed_url.host_str().is_some_and(|h| {
-            let hl = h.to_ascii_lowercase();
-            hl == "github.com"
-                || hl.ends_with(".github.com")
-                || hl.ends_with(".githubusercontent.com")
-        });
-    if !host_ok {
-        return Err("仅允许从官方 GitHub Release HTTPS 地址下载更新包".into());
+    if !pomelo_core::updater::is_trusted_update_url(&download_url) {
+        return Err("仅允许从官方 GitHub 或国内官方镜像 HTTPS 地址下载更新包".into());
     }
     let (tid, ctrl, _guard) = register_task(&state, task_id);
     let update_dir = state.data_root.join("cache").join("update");
@@ -133,16 +125,8 @@ pub(crate) async fn download_and_apply_update(
     let _ = std::fs::remove_file(&new_exe);
     let _ = std::fs::remove_file(update_dir.join("pomelo-launcher-new.exe.part"));
 
-    let item = DownloadItem {
-        url: download_url,
-        target: new_exe.clone(),
-        sha1: None,
-        size: None,
-    };
-    let ah = app.clone();
-    let tid_cb = tid.clone();
-    Downloader::new(false, 4)
-        .download_controlled_with_progress(&item, &ctrl, move |bytes, total| {
+    let emit_dl_progress = |ah: tauri::AppHandle, tid_cb: Option<String>| {
+        move |bytes: u64, total: Option<u64>| {
             let tot = total.unwrap_or(0);
             let cur = if tot > 0 { bytes.min(tot) as usize } else { 0 };
             let _ = ah.emit("install-progress", InstallProgress {
@@ -153,9 +137,39 @@ pub(crate) async fn download_and_apply_update(
                 bytes,
                 message: "正在下载启动器更新".into(),
             });
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+        }
+    };
+
+    let item = DownloadItem {
+        url: download_url.clone(),
+        target: new_exe.clone(),
+        sha1: None,
+        size: None,
+    };
+    let dl_res = Downloader::new(false, 4)
+        .download_controlled_with_progress(&item, &ctrl, emit_dl_progress(app.clone(), tid.clone()))
+        .await;
+    if let Err(first_err) = dl_res {
+        if ctrl.is_cancelled() {
+            return Err(first_err.to_string());
+        }
+        if let Some(fallback_url) = pomelo_core::updater::fallback_github_download_url(&download_url) {
+            let _ = std::fs::remove_file(&new_exe);
+            let _ = std::fs::remove_file(update_dir.join("pomelo-launcher-new.exe.part"));
+            let fb_item = DownloadItem {
+                url: fallback_url,
+                target: new_exe.clone(),
+                sha1: None,
+                size: None,
+            };
+            Downloader::new(false, 4)
+                .download_controlled_with_progress(&fb_item, &ctrl, emit_dl_progress(app.clone(), tid.clone()))
+                .await
+                .map_err(|e| format!("{first_err}；回退 GitHub 下载亦失败：{e}"))?;
+        } else {
+            return Err(first_err.to_string());
+        }
+    }
 
     let final_bytes = std::fs::metadata(&new_exe).map(|m| m.len()).unwrap_or(0);
     let _ = app.emit("install-progress", InstallProgress {

@@ -11,6 +11,48 @@ pub const GITHUB_REPO: &str = "youziawa/PomeloLauncher";
 pub const RELEASES_API_URL: &str = "https://api.github.com/repos/youziawa/PomeloLauncher/releases?per_page=15";
 pub const RELEASES_ATOM_URL: &str = "https://github.com/youziawa/PomeloLauncher/releases.atom";
 pub const RELEASES_WEB_URL: &str = "https://github.com/youziawa/PomeloLauncher/releases";
+pub const CN_MIRROR_HOST: &str = "gitea.quters.top";
+pub const CN_MIRROR_REPO_PREFIX: &str = "https://gitea.quters.top/youziawa/PomeloLauncher";
+pub const CN_MIRROR_RELEASES_API_URL: &str =
+    "https://gitea.quters.top/api/v1/repos/youziawa/PomeloLauncher/releases?limit=15";
+pub const CN_MIRROR_RELEASES_WEB_URL: &str =
+    "https://gitea.quters.top/youziawa/PomeloLauncher/releases";
+
+/// 校验更新包下载地址是否属于受信任的官方源（GitHub Release 或中国大陆 Gitea 官方镜像仓库）。
+pub fn is_trusted_update_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    if host == "github.com"
+        || host.ends_with(".github.com")
+        || host.ends_with(".githubusercontent.com")
+    {
+        return true;
+    }
+    if host == CN_MIRROR_HOST {
+        return parsed
+            .path()
+            .to_ascii_lowercase()
+            .starts_with("/youziawa/pomelolauncher/");
+    }
+    false
+}
+
+/// 当中国大陆 Gitea 镜像下载失败时，将镜像资产地址转换为 GitHub 官方 Release 回退地址。
+pub fn fallback_github_download_url(raw: &str) -> Option<String> {
+    let prefix = format!("{CN_MIRROR_REPO_PREFIX}/releases/download/");
+    let tail = raw.strip_prefix(&prefix)?;
+    if tail.is_empty() {
+        return None;
+    }
+    Some(format!("https://github.com/{GITHUB_REPO}/releases/download/{tail}"))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpdateInfo {
@@ -350,48 +392,11 @@ async fn check_update_via_atom(client: &reqwest::Client, current_version: &str, 
     })
 }
 
-/// 查询 GitHub Releases 获取当前通道（`stable` | `beta`）最新版本信息。
-/// 当 `api.github.com` 遭遇匿名 IP 限流（403/429）时自动无感回退至 `releases.atom`。
-pub async fn check_update(current_version: &str, channel: &str) -> Result<UpdateInfo> {
-    let client = http_client()?;
-    let api_resp = client
-        .get(RELEASES_API_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .timeout(std::time::Duration::from_secs(8))
-        .send()
-        .await;
-
-    let resp = match api_resp {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) if r.status().as_u16() == 404 => return Ok(up_to_date_info(current_version)),
-        Ok(r) if matches!(r.status().as_u16(), 403 | 429) => {
-            return check_update_via_atom(&client, current_version, channel).await;
-        }
-        Ok(r) => {
-            let code = r.status();
-            if let Ok(fallback) = check_update_via_atom(&client, current_version, channel).await {
-                return Ok(fallback);
-            }
-            return Err(PomeloError::Verify(format!("更新检查返回异常状态码：{code}")));
-        }
-        Err(e) => {
-            if let Ok(fallback) = check_update_via_atom(&client, current_version, channel).await {
-                return Ok(fallback);
-            }
-            return Err(PomeloError::Http(e));
-        }
-    };
-
-    let releases: Vec<GhRelease> = resp
-        .json()
-        .await
-        .map_err(PomeloError::Http)?;
-
-    let Some((mut info, sums_url)) = pick_release_for_channel(&releases, current_version, channel) else {
-        return Ok(up_to_date_info(current_version));
-    };
-
+async fn populate_sha256(
+    client: &reqwest::Client,
+    info: &mut UpdateInfo,
+    sums_url: Option<String>,
+) {
     if let (Some(url), Some(asset_name)) = (sums_url, info.asset_name.as_deref()) {
         if let Ok(r) = client
             .get(&url)
@@ -406,8 +411,98 @@ pub async fn check_update(current_version: &str, channel: &str) -> Result<Update
             }
         }
     }
+}
 
+async fn check_update_via_cn_mirror(
+    client: &reqwest::Client,
+    current_version: &str,
+    channel: &str,
+) -> Result<UpdateInfo> {
+    let resp = client
+        .get(CN_MIRROR_RELEASES_API_URL)
+        .header("Accept", "application/json")
+        .timeout(std::time::Duration::from_secs(7))
+        .send()
+        .await
+        .map_err(PomeloError::Http)?;
+    if !resp.status().is_success() {
+        return Err(PomeloError::Verify(format!(
+            "国内镜像更新检查返回异常状态码：{}",
+            resp.status()
+        )));
+    }
+    let releases: Vec<GhRelease> = resp.json().await.map_err(PomeloError::Http)?;
+    let Some((mut info, sums_url)) = pick_release_for_channel(&releases, current_version, channel)
+    else {
+        return Err(PomeloError::Verify("国内镜像暂无可用发布版本".into()));
+    };
+    if info.html_url == RELEASES_WEB_URL {
+        info.html_url = CN_MIRROR_RELEASES_WEB_URL.into();
+    }
+    populate_sha256(client, &mut info, sums_url).await;
     Ok(info)
+}
+
+async fn check_update_via_github(
+    client: &reqwest::Client,
+    current_version: &str,
+    channel: &str,
+) -> Result<UpdateInfo> {
+    let api_resp = client
+        .get(RELEASES_API_URL)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await;
+
+    let resp = match api_resp {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) if r.status().as_u16() == 404 => return Ok(up_to_date_info(current_version)),
+        Ok(r) if matches!(r.status().as_u16(), 403 | 429) => {
+            return check_update_via_atom(client, current_version, channel).await;
+        }
+        Ok(r) => {
+            let code = r.status();
+            if let Ok(fallback) = check_update_via_atom(client, current_version, channel).await {
+                return Ok(fallback);
+            }
+            return Err(PomeloError::Verify(format!("更新检查返回异常状态码：{code}")));
+        }
+        Err(e) => {
+            if let Ok(fallback) = check_update_via_atom(client, current_version, channel).await {
+                return Ok(fallback);
+            }
+            return Err(PomeloError::Http(e));
+        }
+    };
+
+    let releases: Vec<GhRelease> = resp.json().await.map_err(PomeloError::Http)?;
+    let Some((mut info, sums_url)) = pick_release_for_channel(&releases, current_version, channel)
+    else {
+        return Ok(up_to_date_info(current_version));
+    };
+    populate_sha256(client, &mut info, sums_url).await;
+    Ok(info)
+}
+
+/// 查询当前通道（`stable` | `beta`）最新版本信息。
+/// 默认（镜像源开启 / 中国大陆地区）优先使用 Gitea 国内镜像，不可用时自动无感回退 GitHub API / `releases.atom`；
+/// 若用户关闭镜像源（官方源模式）则优先 GitHub，失败时再回退国内镜像兜底。
+pub async fn check_update(current_version: &str, channel: &str) -> Result<UpdateInfo> {
+    let client = http_client()?;
+    if crate::net_config().prefer_mirror {
+        if let Ok(info) = check_update_via_cn_mirror(&client, current_version, channel).await {
+            return Ok(info);
+        }
+        return check_update_via_github(&client, current_version, channel).await;
+    }
+    match check_update_via_github(&client, current_version, channel).await {
+        Ok(info) => Ok(info),
+        Err(gh_err) => check_update_via_cn_mirror(&client, current_version, channel)
+            .await
+            .map_err(|_| gh_err),
+    }
 }
 
 /// 流式计算文件 SHA-256（小写 hex）。
@@ -518,6 +613,35 @@ mod tests {
         assert_eq!(compare_semver("0.2.0-beta.10", "0.2.0-beta.2"), Ordering::Greater);
         assert_eq!(compare_semver("v1.0.0", "1.0.0"), Ordering::Equal);
         assert_eq!(compare_semver("0.1.0", "0.1.1"), Ordering::Less);
+    }
+
+    #[test]
+    fn validates_trusted_update_urls_and_cn_mirror_fallback() {
+        let mirror_url =
+            "https://gitea.quters.top/youziawa/PomeloLauncher/releases/download/v0.4.1/pomelo-launcher-windows-x64.exe";
+        assert!(is_trusted_update_url(mirror_url));
+        assert!(is_trusted_update_url(
+            "https://github.com/youziawa/PomeloLauncher/releases/download/v0.4.1/pomelo-launcher-windows-x64.exe"
+        ));
+        assert!(is_trusted_update_url(
+            "https://objects.githubusercontent.com/github-production-release-asset-123/test.exe"
+        ));
+        assert!(!is_trusted_update_url(
+            "http://gitea.quters.top/youziawa/PomeloLauncher/releases/download/v0.4.1/a.exe"
+        ));
+        assert!(!is_trusted_update_url(
+            "https://gitea.quters.top/other/repo/releases/download/v0.4.1/a.exe"
+        ));
+        assert!(!is_trusted_update_url("https://evil.example.com/a.exe"));
+
+        assert_eq!(
+            fallback_github_download_url(mirror_url).as_deref(),
+            Some("https://github.com/youziawa/PomeloLauncher/releases/download/v0.4.1/pomelo-launcher-windows-x64.exe")
+        );
+        assert_eq!(
+            fallback_github_download_url("https://github.com/youziawa/PomeloLauncher/releases/download/v0.4.1/a.exe"),
+            None
+        );
     }
 
     #[test]
