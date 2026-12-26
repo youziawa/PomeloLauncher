@@ -92,9 +92,13 @@ pub(crate) async fn check_app_update(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&cfg.update_channel);
-    pomelo_core::updater::check_update(env!("CARGO_PKG_VERSION"), ch)
-        .await
-        .map_err(|e| e.to_string())
+    pomelo_core::updater::check_update_with_mirror(
+        env!("CARGO_PKG_VERSION"),
+        ch,
+        &cfg.update_mirror,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

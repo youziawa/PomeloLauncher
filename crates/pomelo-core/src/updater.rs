@@ -486,12 +486,30 @@ async fn check_update_via_github(
     Ok(info)
 }
 
-/// 查询当前通道（`stable` | `beta`）最新版本信息。
-/// 默认（镜像源开启 / 中国大陆地区）优先使用 Gitea 国内镜像，不可用时自动无感回退 GitHub API / `releases.atom`；
-/// 若用户关闭镜像源（官方源模式）则优先 GitHub，失败时再回退国内镜像兜底。
+/// 根据用户配置的启动器更新镜像源（`auto` | `gitea` | `github`）与全局镜像开关，决定是否优先走中国大陆 Gitea 镜像。
+pub fn prefer_cn_mirror_for(update_mirror: &str, global_prefer_mirror: bool) -> bool {
+    match update_mirror.trim().to_ascii_lowercase().as_str() {
+        "gitea" => true,
+        "github" => false,
+        _ => global_prefer_mirror,
+    }
+}
+
+/// 查询当前通道（`stable` | `beta`）最新版本信息（使用自动镜像策略）。
 pub async fn check_update(current_version: &str, channel: &str) -> Result<UpdateInfo> {
+    check_update_with_mirror(current_version, channel, "auto").await
+}
+
+/// 查询当前通道（`stable` | `beta`）最新版本信息，并遵循指定的启动器更新镜像源（`auto` | `gitea` | `github`）。
+/// 当主源不可用时自动无感回退至另一来源（Gitea 国内镜像 ⇄ GitHub API / `releases.atom`）。
+pub async fn check_update_with_mirror(
+    current_version: &str,
+    channel: &str,
+    update_mirror: &str,
+) -> Result<UpdateInfo> {
     let client = http_client()?;
-    if crate::net_config().prefer_mirror {
+    let prefer_cn = prefer_cn_mirror_for(update_mirror, crate::net_config().prefer_mirror);
+    if prefer_cn {
         if let Ok(info) = check_update_via_cn_mirror(&client, current_version, channel).await {
             return Ok(info);
         }
@@ -642,6 +660,11 @@ mod tests {
             fallback_github_download_url("https://github.com/youziawa/PomeloLauncher/releases/download/v0.4.1/a.exe"),
             None
         );
+
+        assert!(prefer_cn_mirror_for("gitea", false));
+        assert!(!prefer_cn_mirror_for("github", true));
+        assert!(prefer_cn_mirror_for("auto", true));
+        assert!(!prefer_cn_mirror_for("auto", false));
     }
 
     #[test]

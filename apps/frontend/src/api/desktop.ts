@@ -58,6 +58,7 @@ export interface AppConfig {
   redact: boolean
   curseforge_key: string
   update_channel?: 'stable' | 'beta'
+  update_mirror?: 'auto' | 'gitea' | 'github'
   auto_check_update?: boolean
   auto_update_crash_rules?: boolean
   onboarding_completed?: boolean

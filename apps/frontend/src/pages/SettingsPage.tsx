@@ -686,6 +686,13 @@ export default function Settings() {
                           value={s.customMirror} onChange={e => app.setSettings({ customMirror: e.target.value })} />
                       } />
                     )}
+                    <Row q={q} t={t('set.updateMirror')} hint={t('set.updateMirrorHint')} ctl={
+                      <Select ariaLabel={t('set.updateMirror')} width={240} value={s.updateMirror} onChange={v => app.setSettings({ updateMirror: (v === 'gitea' || v === 'github' ? v : 'auto') })} options={[
+                        { value: 'auto', label: t('set.updateMirrorAuto') },
+                        { value: 'gitea', label: t('set.updateMirrorGitea') },
+                        { value: 'github', label: t('set.updateMirrorGithub') },
+                      ]} />
+                    } />
                     <Row q={q} t={t('set.concurrency')} hint={t('set.concurrencyHint')} ctl={
                       <span className="set-slider">
                         <input type="range" min={1} max={64} value={s.concurrency} onChange={e => app.setSettings({ concurrency: Number(e.target.value) })} />

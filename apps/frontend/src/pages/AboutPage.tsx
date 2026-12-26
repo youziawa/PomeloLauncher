@@ -5,6 +5,7 @@ import { Icon, Logo, Select, Toggle } from '../components/Primitives'
 import { MarkdownView } from '../components/MarkdownView'
 import { getSystemInfo, openExternalUrl, SystemInfo } from '../api/desktop'
 import bangbangAvatar from '../assets/credits/bangbang93.png'
+import lucasAvatar from '../assets/credits/lucasandrew.webp'
 import mcmodLogo from '../assets/credits/mcmod.png'
 import contributorsLogo from '../assets/credits/contributors.png'
 import qutcraftLogo from '../assets/credits/qutcraft.png'
@@ -33,6 +34,7 @@ const CREDITS: CreditItem[] = [
     descKey: 'about.creditLucasDesc',
     badgeKey: 'about.creditLucasBadge',
     icon: 'zap',
+    avatar: lucasAvatar,
     url: 'https://blog.lris625.top/',
   },
   {

@@ -58,6 +58,8 @@ pub struct AppConfig {
     pub curseforge_key: String,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
+    #[serde(default = "default_update_mirror")]
+    pub update_mirror: String,
     #[serde(default = "default_true_cfg")]
     pub auto_check_update: bool,
     #[serde(default = "default_true_cfg")]
@@ -72,6 +74,10 @@ pub struct AppConfig {
 
 fn default_update_channel() -> String {
     "stable".into()
+}
+
+fn default_update_mirror() -> String {
+    "auto".into()
 }
 
 fn default_true_cfg() -> bool {
@@ -118,6 +124,7 @@ impl Default for AppConfig {
             redact: true,
             curseforge_key: String::new(),
             update_channel: "stable".into(),
+            update_mirror: "auto".into(),
             auto_check_update: true,
             auto_update_crash_rules: true,
             onboarding_completed: false,
@@ -151,6 +158,9 @@ impl AppConfig {
         self.custom_game_dir = self.custom_game_dir.trim().to_string();
         if !matches!(self.update_channel.as_str(), "stable" | "beta") {
             self.update_channel = "stable".into();
+        }
+        if !matches!(self.update_mirror.as_str(), "auto" | "gitea" | "github") {
+            self.update_mirror = "auto".into();
         }
         self.news_custom_feeds = crate::news::sanitize_custom_feeds(self.news_custom_feeds);
         self

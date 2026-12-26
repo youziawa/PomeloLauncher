@@ -47,6 +47,7 @@ export interface Settings {
   fullscreen: boolean
   autoServer: string
   updateChannel: 'stable' | 'beta'
+  updateMirror: 'auto' | 'gitea' | 'github'
   autoCheckUpdate: boolean
   autoUpdateCrashRules: boolean
   onboardingCompleted: boolean
@@ -64,7 +65,7 @@ export const defaultSettings: Settings = {
   source: 'bmclapi', customMirror: '', concurrency: 32, proxy: 'system', proxyUrl: '',
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', customGameDir: '', defaultGc: 'g1',
   javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
-  updateChannel: 'stable', autoCheckUpdate: true, autoUpdateCrashRules: true, onboardingCompleted: true,
+  updateChannel: 'stable', updateMirror: 'auto', autoCheckUpdate: true, autoUpdateCrashRules: true, onboardingCompleted: true,
   newsDisabledSources: [], newsCustomFeeds: [],
 }
 
@@ -116,6 +117,7 @@ export function fromAppConfig(c: AppConfig): Settings {
     fullscreen: !!c.fullscreen,
     autoServer: c.auto_server || '',
     updateChannel: c.update_channel === 'beta' ? 'beta' : 'stable',
+    updateMirror: c.update_mirror === 'gitea' || c.update_mirror === 'github' ? c.update_mirror : 'auto',
     autoCheckUpdate: c.auto_check_update !== false,
     autoUpdateCrashRules: c.auto_update_crash_rules !== false,
     onboardingCompleted: !!c.onboarding_completed,
@@ -159,6 +161,7 @@ export function toAppConfig(s: Settings): AppConfig {
     redact: s.redact,
     curseforge_key: s.curseforgeKey,
     update_channel: s.updateChannel,
+    update_mirror: s.updateMirror,
     auto_check_update: s.autoCheckUpdate,
     auto_update_crash_rules: s.autoUpdateCrashRules,
     onboarding_completed: s.onboardingCompleted,
