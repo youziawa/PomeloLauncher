@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
+> 拖拽导入稳定性修订版：接入 Windows WebView2 原生零拷贝路径桥接，彻底修复拖拽导入本地整合包报 `NotReadableError` 及大包内存膨胀问题。
+
+### Fixed
+- **修复拖拽导入整合包报 `NotReadableError` 失败**：在保留 `dragDropEnabled: false` 兼容外置登录皮肤站拖拽的前提下，为 Windows 桌面端接入 WebView2 原生 `AdditionalObjects`（`ICoreWebView2File::Path`）零拷贝路径桥接（含本地 Tauri 来源校验），拖入 `.mrpack` / `.zip` 整合包以及 `.jar` 模组 / 资源包 / 光影包时直接由 Rust 后端按本地绝对路径读取/复制，彻底消除前端 `file.arrayBuffer()` 权限过期与大包内存膨胀问题；同时修复非 Windows 兜底分支在异步等待前提前读取的时序问题。
+
 ## [0.4.0] - 2026-12-24
 
 > 探索新闻中心与整合包导入体验升级版：新增主页双屏平滑切换多源新闻中心（支持主窗口内嵌网页浏览与自定义 RSS/社区 JSON 源），并彻底修复拖拽整合包静默安装与多出版本号目录问题。

@@ -93,6 +93,63 @@ function Shell() {
     const leave = (e: DragEvent) => {
       if (e.relatedTarget == null) setDragKind(null)
     }
+    type DropContentCategory = 'mods' | 'resourcepacks' | 'shaderpacks'
+    const classifyDropped = (
+      fileName: string,
+      dropCategory?: DropContentCategory | null,
+    ): { kind: 'pack' } | { kind: 'content'; category: DropContentCategory } | { kind: 'unsupported' } => {
+      const lower = fileName.toLowerCase()
+      if (lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')) {
+        return { kind: 'pack' }
+      }
+      if (lower.endsWith('.jar')) {
+        return { kind: 'content', category: 'mods' }
+      }
+      if (lower.endsWith('.zip') && (dropCategory === 'resourcepacks' || dropCategory === 'shaderpacks')) {
+        return { kind: 'content', category: dropCategory }
+      }
+      return { kind: 'unsupported' }
+    }
+    const processDroppedItems = async <T,>(
+      items: { item: T; fileName: string }[],
+      dropCategory: DropContentCategory | null | undefined,
+      dropInstance: string | null | undefined,
+      handlers: {
+        onPack: (item: T) => void
+        onContent: (item: T, instanceId: string, category: DropContentCategory) => Promise<void>
+      },
+    ) => {
+      const t = appRef.current.t
+      const targetInstance = dropInstance || appRef.current.currentId
+      let installedCount = 0
+      for (const { item, fileName } of items) {
+        const cls = classifyDropped(fileName, dropCategory)
+        if (cls.kind === 'pack') {
+          handlers.onPack(item)
+          continue
+        }
+        if (cls.kind === 'content') {
+          if (!targetInstance) {
+            appRef.current.toast(t('shell.dropNeedInstance'), 'warning')
+            continue
+          }
+          try {
+            await handlers.onContent(item, targetInstance, cls.category)
+            installedCount++
+          } catch (err) {
+            appRef.current.toast(t('shell.dropFailed', { name: fileName, err: String(err) }), 'danger')
+          }
+        } else {
+          appRef.current.toast(t('shell.dropUnsupported', { name: fileName }), 'warning')
+        }
+      }
+      if (installedCount > 0 && targetInstance) {
+        appRef.current.toast(t('shell.dropInstalledCount', { count: installedCount }), 'success')
+        window.dispatchEvent(new CustomEvent('pomelo:instance-content-changed', { detail: { id: targetInstance } }))
+        await appRef.current.reloadInstances()
+      }
+    }
+
     const drop = (e: DragEvent) => {
       const hasFile = isFileDrag(e) || Boolean(e.dataTransfer?.files?.length)
       const hasText = isTextDrag(e)
@@ -101,7 +158,7 @@ function Shell() {
       setDragKind(null)
       const transfer = e.dataTransfer
       const dropTarget = (e.target as HTMLElement | null)?.closest?.('[data-drop-category]') as HTMLElement | null
-      const dropCategory = dropTarget?.dataset?.dropCategory as 'mods' | 'resourcepacks' | 'shaderpacks' | undefined
+      const dropCategory = dropTarget?.dataset?.dropCategory as DropContentCategory | undefined
       const dropInstance = dropTarget?.dataset?.dropInstance || appRef.current.currentId
       const files = Array.from(transfer?.files ?? [])
       const syncText = transfer?.getData('text/plain') || transfer?.getData('text') || transfer?.getData('text/uri-list') || ''
@@ -152,89 +209,52 @@ function Shell() {
 
         if (files.length === 0) return
 
-        const t = appRef.current.t
-        let installedCount = 0
-        for (const f of files) {
-          const lower = f.name.toLowerCase()
-          const isPackZip = lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')
-          if (isPackZip) {
-            appRef.current.importDroppedPack(f, preloadedBuffers.get(f))
-            continue
-          }
-
-          if (lower.endsWith('.jar') || (lower.endsWith('.zip') && (dropCategory === 'resourcepacks' || dropCategory === 'shaderpacks'))) {
-            if (!dropInstance) {
-              appRef.current.toast(t('shell.dropNeedInstance'), 'warning')
-              continue
-            }
-            const cat: 'mods' | 'resourcepacks' | 'shaderpacks' = lower.endsWith('.jar')
-              ? 'mods'
-              : (dropCategory === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks')
-            try {
+        await processDroppedItems(
+          files.map(f => ({ item: f, fileName: f.name })),
+          dropCategory,
+          dropInstance,
+          {
+            onPack: f => appRef.current.importDroppedPack(f, preloadedBuffers.get(f)),
+            onContent: async (f, instId, cat) => {
               const buf = await (preloadedBuffers.get(f) ?? f.arrayBuffer())
               const bytes = Array.from(new Uint8Array(buf))
-              await installDroppedContent(dropInstance, cat, f.name, bytes)
-              installedCount++
-            } catch (err) {
-              appRef.current.toast(t('shell.dropFailed', { name: f.name, err: String(err) }), 'danger')
-            }
-          } else {
-            appRef.current.toast(t('shell.dropUnsupported', { name: f.name }), 'warning')
-          }
-        }
-        if (installedCount > 0 && dropInstance) {
-          appRef.current.toast(t('shell.dropInstalledCount', { count: installedCount }), 'success')
-          window.dispatchEvent(new CustomEvent('pomelo:instance-content-changed', { detail: { id: dropInstance } }))
-          await appRef.current.reloadInstances()
-        }
+              await installDroppedContent(instId, cat, f.name, bytes)
+            },
+          },
+        )
       }
       void handle()
     }
+    let disposed = false
     let offDropPaths: (() => void) | undefined
     void onDroppedFilePaths(async ({ paths, dropCategory, dropInstance }) => {
-      const t = appRef.current.t
       if (!paths.length) {
-        appRef.current.toast(t('shell.dropFailed', { name: '', err: '无法获取本地文件路径，请从文件资源管理器拖入或点击导入按钮' }), 'warning')
+        appRef.current.toast(
+          appRef.current.t('shell.dropFailed', { name: '', err: '无法获取本地文件路径，请从文件资源管理器拖入或点击导入按钮' }),
+          'warning',
+        )
         return
       }
-      const targetInstance = dropInstance || appRef.current.currentId
-      let installedCount = 0
-      for (const filePath of paths) {
-        const fileName = filePath.split(/[\\/]/).pop() || filePath
-        const lower = fileName.toLowerCase()
-        const isPackZip = lower.endsWith('.mrpack') || (lower.endsWith('.zip') && dropCategory !== 'resourcepacks' && dropCategory !== 'shaderpacks')
-        if (isPackZip) {
-          appRef.current.importDroppedPackPath(filePath)
-          continue
-        }
-        if (lower.endsWith('.jar') || (lower.endsWith('.zip') && (dropCategory === 'resourcepacks' || dropCategory === 'shaderpacks'))) {
-          if (!targetInstance) {
-            appRef.current.toast(t('shell.dropNeedInstance'), 'warning')
-            continue
-          }
-          const cat: 'mods' | 'resourcepacks' | 'shaderpacks' = lower.endsWith('.jar')
-            ? 'mods'
-            : (dropCategory === 'shaderpacks' ? 'shaderpacks' : 'resourcepacks')
-          try {
-            await installDroppedContentPath(targetInstance, cat, filePath)
-            installedCount++
-          } catch (err) {
-            appRef.current.toast(t('shell.dropFailed', { name: fileName, err: String(err) }), 'danger')
-          }
-        } else {
-          appRef.current.toast(t('shell.dropUnsupported', { name: fileName }), 'warning')
-        }
-      }
-      if (installedCount > 0 && targetInstance) {
-        appRef.current.toast(t('shell.dropInstalledCount', { count: installedCount }), 'success')
-        window.dispatchEvent(new CustomEvent('pomelo:instance-content-changed', { detail: { id: targetInstance } }))
-        await appRef.current.reloadInstances()
-      }
-    }).then(fn => { offDropPaths = fn })
+      await processDroppedItems(
+        paths.map(p => ({ item: p, fileName: p.split(/[\\/]/).pop() || p })),
+        dropCategory,
+        dropInstance,
+        {
+          onPack: p => appRef.current.importDroppedPackPath(p),
+          onContent: async (p, instId, cat) => {
+            await installDroppedContentPath(instId, cat, p)
+          },
+        },
+      )
+    }).then(fn => {
+      if (disposed) fn()
+      else offDropPaths = fn
+    })
     window.addEventListener('dragover', over, true)
     window.addEventListener('dragleave', leave, true)
     window.addEventListener('drop', drop, true)
     return () => {
+      disposed = true
       offDropPaths?.()
       window.removeEventListener('dragover', over, true)
       window.removeEventListener('dragleave', leave, true)

@@ -26,6 +26,30 @@ struct DropBridgeMessage {
     drop_instance: Option<String>,
 }
 
+/// 仅放行本地 Tauri 应用来源，拦截任何外部网页源发送的拖拽桥接消息。
+fn is_trusted_drop_source(source: &str) -> bool {
+    let lower = source.trim().to_ascii_lowercase();
+    let matches_origin = |origin: &str| {
+        lower == origin
+            || lower
+                .strip_prefix(origin)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    if matches_origin("http://tauri.localhost")
+        || matches_origin("https://tauri.localhost")
+        || matches_origin("tauri://localhost")
+    {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    {
+        if lower.starts_with("http://localhost:") || lower.starts_with("http://127.0.0.1:") {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(windows)]
 pub(crate) fn install_webview_drop_bridge(app: &AppHandle) {
     use tauri::{Emitter, Manager};
@@ -47,6 +71,14 @@ pub(crate) fn install_webview_drop_bridge(app: &AppHandle) {
             let Some(args) = args else {
                 return Ok(());
             };
+            let mut raw_src = PWSTR::null();
+            if args.Source(&mut raw_src).is_err() {
+                return Ok(());
+            }
+            let src_str = take_pwstr(raw_src);
+            if !is_trusted_drop_source(&src_str) {
+                return Ok(());
+            }
             let mut raw_msg = PWSTR::null();
             if args.TryGetWebMessageAsString(&mut raw_msg).is_err() {
                 return Ok(());
@@ -98,3 +130,18 @@ pub(crate) fn install_webview_drop_bridge(app: &AppHandle) {
 
 #[cfg(not(windows))]
 pub(crate) fn install_webview_drop_bridge(_app: &AppHandle) {}
+
+#[cfg(test)]
+mod tests {
+    use super::is_trusted_drop_source;
+
+    #[test]
+    fn trusts_only_local_tauri_origins() {
+        assert!(is_trusted_drop_source("http://tauri.localhost/"));
+        assert!(is_trusted_drop_source("https://tauri.localhost/index.html"));
+        assert!(is_trusted_drop_source("tauri://localhost"));
+        assert!(!is_trusted_drop_source("https://tauri.localhost.evil.com/"));
+        assert!(!is_trusted_drop_source("https://example.com/"));
+        assert!(!is_trusted_drop_source("file:///C:/test.html"));
+    }
+}

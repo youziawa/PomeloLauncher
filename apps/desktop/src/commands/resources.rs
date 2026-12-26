@@ -216,10 +216,10 @@ pub(crate) fn install_dropped_content_path(
     id: String,
     category: String,
     path: String,
-) -> Result<String, String> {
+) -> IpcResult<String> {
     let game_dir = store_of(&state).game_dir_for(&id, &cfg_of(&state));
     pomelo_core::content::install_dropped_file(&game_dir, &category, std::path::Path::new(&path))
-        .map_err(|e| e.to_string())
+        .map_err(|e| IpcError::from(e.to_string()))
 }
 
 #[tauri::command]
