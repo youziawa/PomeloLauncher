@@ -65,6 +65,10 @@ pub struct AppConfig {
     #[serde(default = "default_true_cfg")]
     pub auto_update_crash_rules: bool,
     #[serde(default)]
+    pub auto_backup_saves: bool,
+    #[serde(default = "default_backup_max_count")]
+    pub backup_max_count: u32,
+    #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default)]
     pub news_disabled_sources: Vec<String>,
@@ -86,6 +90,10 @@ fn default_true_cfg() -> bool {
 
 fn default_wallpaper_interval() -> u32 {
     60
+}
+
+fn default_backup_max_count() -> u32 {
+    5
 }
 
 impl Default for AppConfig {
@@ -127,6 +135,8 @@ impl Default for AppConfig {
             update_mirror: "auto".into(),
             auto_check_update: true,
             auto_update_crash_rules: true,
+            auto_backup_saves: false,
+            backup_max_count: 5,
             onboarding_completed: false,
             news_disabled_sources: Vec::new(),
             news_custom_feeds: Vec::new(),
@@ -154,6 +164,7 @@ impl AppConfig {
         self.concurrency = self.concurrency.clamp(1, 64);
         self.font_scale = self.font_scale.clamp(85, 115);
         self.memory = self.memory.clamp(512, 65536);
+        self.backup_max_count = self.backup_max_count.clamp(1, 20);
         self.isolation = crate::instance::normalize_isolation(&self.isolation);
         self.custom_game_dir = self.custom_game_dir.trim().to_string();
         if !matches!(self.update_channel.as_str(), "stable" | "beta") {
@@ -944,5 +955,26 @@ mod tests {
         assert!(!root.join("cache").join("meta").exists());
         assert!(!root.join("cache").join("textures").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_backup_config_defaults_and_clamping() {
+        let legacy: AppConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy.auto_backup_saves);
+        assert_eq!(legacy.backup_max_count, 5);
+        let legacy_norm = legacy.normalized();
+        assert!(!legacy_norm.auto_backup_saves);
+        assert_eq!(legacy_norm.backup_max_count, 5);
+
+        let mut zero_cfg = AppConfig::default();
+        zero_cfg.auto_backup_saves = true;
+        zero_cfg.backup_max_count = 0;
+        let zero_norm = zero_cfg.normalized();
+        assert!(zero_norm.auto_backup_saves);
+        assert_eq!(zero_norm.backup_max_count, 1);
+
+        let mut high_cfg = AppConfig::default();
+        high_cfg.backup_max_count = 99;
+        assert_eq!(high_cfg.normalized().backup_max_count, 20);
     }
 }

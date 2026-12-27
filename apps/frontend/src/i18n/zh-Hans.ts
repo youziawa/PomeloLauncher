@@ -309,6 +309,7 @@ export const zhHans = {
   'saves.emptyHint': '进游戏创建世界后会出现在这里',
   'saves.modifiedAt': ' · 修改于 {time}',
   'saves.backupTip': '备份存档',
+  'saves.openBackups': '打开备份目录',
   'saves.backupToast': '已备份到 {path}',
   'saves.deleteTip': '删除存档',
   'saves.deleteTitle': '删除存档',
@@ -666,6 +667,12 @@ export const zhHans = {
   'set.globalServer': '全局自动直连服务器',
   'set.globalServerHint': '留空不直连；如 mc.example.com:25565',
   'set.globalServerSaved': '已保存全局直连服务器',
+  'set.grpGameBackup': '存档自动备份',
+  'set.autoBackupSaves': '启动游戏前自动备份存档',
+  'set.autoBackupSavesHint': '开启后每次启动前备份当前实例存档；更新整合包前默认自动备份（存档较大时会增加启动等待）',
+  'set.backupMaxCount': '每个存档最多保留备份数',
+  'set.backupMaxCountHint': '超出上限时自动删除最旧的备份快照（1 – 20 份）',
+  'set.backupCountUnit': '{count} 份',
 
   // Settings: Launch / Env / Download / Privacy / About
   'set.grpLaunchBehavior': '启动器行为与新建默认',

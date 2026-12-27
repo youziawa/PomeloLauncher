@@ -16,6 +16,7 @@ import {
   onLaunchProgress, onGameExit, onGameLog, onQuickLaunch,
 } from '../api/desktop'
 import { t as translate } from '../i18n'
+import { GAME_RUNNING_EVENT, setGameRunningState } from '../utils/useDocumentHidden'
 import { mapDesktopInstance } from './mappers'
 import { useUi } from './UiContext'
 import { useSettings } from './SettingsContext'
@@ -81,6 +82,17 @@ export function LaunchProvider({ children }: { children: React.ReactNode }) {
   const [crashReport, setCrashReport] = useState<CrashReport | null>(null)
   const preflightingRef = useRef(false)
   const [, setClockTick] = useState(0)
+
+  /* 同步游戏运行态至模块状态与跨 Context 事件，供 Skin3D 与壁纸轮换自动降载 */
+  const isGameRunning = !!dLaunch.instanceId
+  useEffect(() => {
+    setGameRunningState(isGameRunning)
+    window.dispatchEvent(
+      new CustomEvent<{ running: boolean }>(GAME_RUNNING_EVENT, {
+        detail: { running: isGameRunning },
+      }),
+    )
+  }, [isGameRunning])
 
   /* 游戏运行态秒表刷新 */
   useEffect(() => {

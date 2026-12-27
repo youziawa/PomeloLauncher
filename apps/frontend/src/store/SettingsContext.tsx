@@ -11,6 +11,7 @@ import {
   SystemMemoryStats, AppUpdateInfo,
 } from '../api/desktop'
 import { extractMonetSeedFromUrl, buildMonetTokens, applyMonetToRoot } from '../utils/monet'
+import { GAME_RUNNING_EVENT } from '../utils/useDocumentHidden'
 import { I18nKey, ResolvedLocale, resolveLocale, setActiveLocale, t as translate } from '../i18n'
 import {
   Settings, SETTINGS_KEY, loadLocalFallback, fromAppConfig, toAppConfig,
@@ -234,12 +235,22 @@ export function SettingsProvider({ children }: { children: React.ReactNode }) {
     return () => { alive = false }
   }, [configLoaded, settings.wallpaperMode, loadWallpaperByIndex])
 
-  /* 多图自动轮换定时器（页面隐藏时自动跳过） */
+  const gameRunningRef = useRef(false)
+  useEffect(() => {
+    const onGameRunning = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ running?: boolean }>).detail
+      gameRunningRef.current = Boolean(detail?.running)
+    }
+    window.addEventListener(GAME_RUNNING_EVENT, onGameRunning)
+    return () => window.removeEventListener(GAME_RUNNING_EVENT, onGameRunning)
+  }, [])
+
+  /* 多图自动轮换定时器（页面隐藏或游戏运行期间自动跳过） */
   useEffect(() => {
     if (!configLoaded || settings.wallpaperMode !== 'custom') return
     if (wallpaperList.length < 2 || settings.wallpaperInterval <= 0) return
     const timer = window.setInterval(() => {
-      if (document.hidden) return
+      if (document.hidden || gameRunningRef.current) return
       const list = wpListRef.current
       if (list.length < 2) return
       void loadWallpaperByIndex(list, wpIndexRef.current + 1)

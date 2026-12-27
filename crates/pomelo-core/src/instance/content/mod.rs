@@ -24,4 +24,7 @@ pub use packs::{
     read_enabled_resourcepacks, read_screenshot_data_url, set_active_shader,
     write_enabled_resourcepacks, ResourcePackInfo, ShaderInfo,
 };
-pub use saves::{backup_save, delete_save, list_saves, SaveInfo};
+pub use saves::{
+    backup_all_saves_with_retention, backup_save, delete_save, list_saves, prune_save_backups,
+    SaveInfo,
+};

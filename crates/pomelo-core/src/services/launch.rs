@@ -329,7 +329,30 @@ pub async fn ensure_launch_files_and_natives(
             );
         }
     }
-    check_cancelled(cancel)
+    check_cancelled(cancel)?;
+    if cfg.auto_backup_saves {
+        sink.emit_progress(LaunchProgressEvent::step(
+            id,
+            4,
+            80,
+            "files",
+            "正在启动前自动备份存档…",
+        ));
+        let inst_dir = store.instance_dir(id);
+        let game_dir = prepared.paths.game_dir.clone();
+        let max_keep = cfg.backup_max_count.clamp(1, 20) as usize;
+        match tokio::task::spawn_blocking(move || {
+            crate::content::backup_all_saves_with_retention(&inst_dir, &game_dir, max_keep)
+        })
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!("启动前自动备份存档失败：{e}"),
+            Err(e) => tracing::warn!("启动前自动备份存档任务异常：{e}"),
+        }
+        check_cancelled(cancel)?;
+    }
+    Ok(())
 }
 
 /// 阶段 5：构造 JVM / 游戏参数，并按需注入外置登录 `authlib-injector`。

@@ -255,3 +255,74 @@ fn detects_missing_and_disabled_mod_deps_and_respects_nested_jars() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn prune_save_backups_keeps_newest_and_ignores_other_worlds() {
+    let root = std::env::temp_dir().join(format!("pomelo-prune-saves-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let backups = root.join("backups");
+    fs::create_dir_all(&backups).unwrap();
+
+    for dir in [
+        "world-100",
+        "world-200",
+        "world-200-2",
+        "world-200-3",
+        "world-2-1735200000",
+        "other-1735200000",
+    ] {
+        fs::create_dir_all(backups.join(dir)).unwrap();
+    }
+
+    let removed = prune_save_backups(&root, "world", 2).unwrap();
+    assert_eq!(removed, 2);
+    assert!(backups.join("world-200-3").is_dir());
+    assert!(backups.join("world-200-2").is_dir());
+    assert!(!backups.join("world-200").exists());
+    assert!(!backups.join("world-100").exists());
+    assert!(backups.join("world-2-1735200000").is_dir());
+    assert!(backups.join("other-1735200000").is_dir());
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn backup_all_saves_with_retention_skips_empty_and_rotates_same_second() {
+    let root = std::env::temp_dir().join(format!("pomelo-rotate-saves-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let inst_dir = root.join("inst");
+    let game_dir = root.join("game");
+    fs::create_dir_all(&inst_dir).unwrap();
+    fs::create_dir_all(&game_dir).unwrap();
+
+    // 空 saves/ 不报错且不创建 backups/ 目录
+    let empty_res = backup_all_saves_with_retention(&inst_dir, &game_dir, 5).unwrap();
+    assert!(empty_res.is_empty());
+    assert!(!inst_dir.join("backups").exists());
+
+    // 存在存档时同秒连续调用 4 次不覆盖，且按 retention=2 仅保留最新 2 份
+    let save_dir = game_dir.join("saves").join("survival");
+    fs::create_dir_all(&save_dir).unwrap();
+
+    let mut created = Vec::new();
+    for i in 0..4 {
+        fs::write(save_dir.join("level.dat"), format!("test-world-{i}")).unwrap();
+        let res = backup_all_saves_with_retention(&inst_dir, &game_dir, 2).unwrap();
+        assert_eq!(res.len(), 1);
+        created.push(res[0].clone());
+    }
+    let unique: std::collections::HashSet<_> = created.iter().collect();
+    assert_eq!(unique.len(), 4);
+
+    let kept: Vec<_> = fs::read_dir(inst_dir.join("backups"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .collect();
+    assert_eq!(kept.len(), 2);
+    assert!(created[2].is_dir());
+    assert!(created[3].is_dir());
+    assert_eq!(fs::read_to_string(created[3].join("level.dat")).unwrap(), "test-world-3");
+
+    let _ = fs::remove_dir_all(&root);
+}

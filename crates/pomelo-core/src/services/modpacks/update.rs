@@ -211,7 +211,35 @@ pub async fn update_modpack(
         .await
         .map_err(|e| e.to_string())?;
 
+    if ctrl.is_cancelled() {
+        let _ = std::fs::remove_file(&pack_path);
+        return Err("已取消".into());
+    }
     let game = store.game_dir_with_config(&inst, cfg);
+    sink.emit_install(InstallProgressEvent {
+        task_id: task_id.map(str::to_string),
+        phase: "resolve".into(),
+        current: 0,
+        total: 0,
+        bytes: 0,
+        message: "正在更新前自动备份存档…".into(),
+    });
+    let inst_dir = store.instance_dir(id);
+    let game_for_backup = game.clone();
+    let max_keep = cfg.backup_max_count.clamp(1, 20) as usize;
+    match tokio::task::spawn_blocking(move || {
+        crate::content::backup_all_saves_with_retention(&inst_dir, &game_for_backup, max_keep)
+    })
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("整合包更新前自动备份存档失败：{e}"),
+        Err(e) => tracing::warn!("整合包更新前自动备份存档任务异常：{e}"),
+    }
+    if ctrl.is_cancelled() {
+        let _ = std::fs::remove_file(&pack_path);
+        return Err("已取消".into());
+    }
     let mut new_managed: Vec<String> = Vec::new();
     let old_inst_snapshot = inst.clone();
 

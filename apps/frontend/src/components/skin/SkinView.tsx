@@ -5,6 +5,7 @@ import { createHomePoseAnimation } from '../../pages/home/skinPoses'
 import { ClassicFace, classicSkinUrl } from '../SkinAssets'
 import { headUrl, skinUrl, preloadImage, isSkinRemoteDisabled, disableSkinRemote } from '../../utils/network'
 import { useSettings } from '../../store/AppStore'
+import { useDocumentHidden, useGameRunning } from '../../utils/useDocumentHidden'
 import { t } from '../../i18n'
 import type { Account } from '../../types'
 import { useAccountSkin } from './skinCache'
@@ -16,6 +17,7 @@ export function Skin3D({
   slim,
   loading = false,
   launching = false,
+  paused = false,
   width = 92,
   height = 132,
   mode = 'walk',
@@ -26,6 +28,7 @@ export function Skin3D({
   slim?: boolean
   loading?: boolean
   launching?: boolean
+  paused?: boolean
   width?: number
   height?: number
   mode?: 'walk' | 'poses'
@@ -35,6 +38,11 @@ export function Skin3D({
   const poseCtrlRef = useRef<ReturnType<typeof createHomePoseAnimation> | null>(null)
   const launchingRef = useRef(launching)
   launchingRef.current = launching
+  const docHidden = useDocumentHidden()
+  const gameRunning = useGameRunning()
+  const isPaused = paused || docHidden || gameRunning
+  const isPausedRef = useRef(isPaused)
+  isPausedRef.current = isPaused
   const [skinReady, setSkinReady] = useState(false)
   const { settings } = useSettings()
   const motionOff = !settings.motion
@@ -43,9 +51,10 @@ export function Skin3D({
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
-    const viewer = new SkinViewer({ canvas, width, height })
+    const viewer = new SkinViewer({ canvas, width, height, renderPaused: isPausedRef.current })
     viewer.zoom = mode === 'poses' ? 0.86 : 0.9
     viewer.autoRotate = mode === 'walk' && !motionOff
+    viewer.renderPaused = isPausedRef.current
     if (motionOff) {
       viewer.animation = null
       poseCtrlRef.current = null
@@ -67,6 +76,12 @@ export function Skin3D({
   }, [motionOff, width, height, mode])
 
   useEffect(() => {
+    const viewer = viewerRef.current
+    if (!viewer) return
+    viewer.renderPaused = isPaused
+  }, [isPaused])
+
+  useEffect(() => {
     poseCtrlRef.current?.setLaunching(launching)
   }, [launching])
 
@@ -82,7 +97,13 @@ export function Skin3D({
     const apply = (url: string, model: 'default' | 'slim' | 'auto-detect') => {
       viewer
         .loadSkin(url, { model })
-        .then(() => { if (!cancelled) setSkinReady(true) })
+        .then(() => {
+          if (cancelled) return
+          if (viewer.renderPaused) {
+            viewer.render()
+          }
+          setSkinReady(true)
+        })
         .catch(() => { if (!cancelled) setSkinReady(true) })
     }
     if (texture) {

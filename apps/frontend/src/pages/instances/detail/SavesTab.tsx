@@ -2,7 +2,7 @@
 import React, { useState } from 'react'
 import { useApp } from '../../../store/AppStore'
 import { Icon, Empty, Modal } from '../../../components/Primitives'
-import { deleteSave, backupSave } from '../../../api/desktop'
+import { deleteSave, backupSave, openInstanceSubdir } from '../../../api/desktop'
 import { useContent } from '../shared'
 
 export function SavesTab({ id }: { id: string }) {
@@ -24,6 +24,13 @@ export function SavesTab({ id }: { id: string }) {
       <div className="toolbar">
         <span className="muted small num">{t('saves.countHint', { count: saves.length })}</span>
         <span className="grow" />
+        <button
+          type="button"
+          className="btn ghost sm"
+          onClick={() => openInstanceSubdir(id, 'backups').catch(e => app.toast(String(e), 'danger'))}
+        >
+          <Icon name="folder" size={13} />{t('saves.openBackups')}
+        </button>
         <button className="btn ghost sm" onClick={reload}><Icon name="refresh" size={13} />{t('common.refresh')}</button>
       </div>
       {err ? <div className="card pad muted small">{err}</div> : (

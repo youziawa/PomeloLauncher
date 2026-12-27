@@ -49,6 +49,8 @@ export interface AppConfig {
   window_height: number
   fullscreen: boolean
   auto_server: string
+  auto_backup_saves?: boolean
+  backup_max_count?: number
   source: string
   custom_mirror: string
   concurrency: number

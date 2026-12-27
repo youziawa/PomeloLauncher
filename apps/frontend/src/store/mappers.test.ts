@@ -47,6 +47,28 @@ describe('store/mappers', () => {
     expect(mapped.isolation).toBe('full')
   })
 
+  it('syncs and clamps autoBackupSaves / backupMaxCount across round-trips', () => {
+    const legacy = { ...toAppConfig(defaultSettings) }
+    delete legacy.auto_backup_saves
+    delete legacy.backup_max_count
+    const fromLegacy = fromAppConfig(legacy)
+    expect(fromLegacy.autoBackupSaves).toBe(false)
+    expect(fromLegacy.backupMaxCount).toBe(5)
+
+    const enabled = { ...defaultSettings, autoBackupSaves: true, backupMaxCount: 10 }
+    const cfg = toAppConfig(enabled)
+    expect(cfg.auto_backup_saves).toBe(true)
+    expect(cfg.backup_max_count).toBe(10)
+    expect(fromAppConfig(cfg).autoBackupSaves).toBe(true)
+    expect(fromAppConfig(cfg).backupMaxCount).toBe(10)
+
+    expect(fromAppConfig({ ...cfg, backup_max_count: 0 }).backupMaxCount).toBe(1)
+    expect(fromAppConfig({ ...cfg, backup_max_count: -3 }).backupMaxCount).toBe(1)
+    expect(fromAppConfig({ ...cfg, backup_max_count: 99 }).backupMaxCount).toBe(20)
+    expect(toAppConfig({ ...enabled, backupMaxCount: 0 }).backup_max_count).toBe(1)
+    expect(toAppConfig({ ...enabled, backupMaxCount: 99 }).backup_max_count).toBe(20)
+  })
+
   it('maps DesktopInstance and DesktopAccount into UI models', () => {
     const rawInst: DesktopInstance = {
       id: '1.21.4-fabric',

@@ -52,27 +52,36 @@ pub async fn check_mod_updates(
 
     let mut out = Vec::new();
     let mut matched_names = HashSet::new();
+    let mut attempted_platforms: usize = 0;
+    let mut succeeded_platforms: usize = 0;
+    let mut platform_errors: Vec<String> = Vec::new();
 
     if !hashes.is_empty() {
-        if let Ok(updates) =
-            crate::modrinth::check_updates(&hashes, &inst.mc_version, Some(&inst.loader)).await
-        {
-            for (hash, ver) in updates {
-                let Some(old_name) = hash_to_name.get(&hash) else { continue };
-                matched_names.insert(old_name.clone());
-                let Some(file) = ver.primary_file() else { continue };
-                let remote_sha1 = file.hashes.get("sha1").map(String::as_str).unwrap_or("");
-                if !remote_sha1.is_empty() && remote_sha1 != hash {
-                    out.push(ModUpdateInfo {
-                        name: old_name.clone(),
-                        source: "modrinth".into(),
-                        latest_version_id: ver.id.clone(),
-                        latest_version_number: ver.version_number.clone(),
-                        filename: file.filename.clone(),
-                        curse_mod_id: None,
-                        curse_file_id: None,
-                    });
+        attempted_platforms += 1;
+        match crate::modrinth::check_updates(&hashes, &inst.mc_version, Some(&inst.loader)).await {
+            Ok(updates) => {
+                succeeded_platforms += 1;
+                for (hash, ver) in updates {
+                    let Some(old_name) = hash_to_name.get(&hash) else { continue };
+                    matched_names.insert(old_name.clone());
+                    let Some(file) = ver.primary_file() else { continue };
+                    let remote_sha1 = file.hashes.get("sha1").map(String::as_str).unwrap_or("");
+                    if !remote_sha1.is_empty() && remote_sha1 != hash {
+                        out.push(ModUpdateInfo {
+                            name: old_name.clone(),
+                            source: "modrinth".into(),
+                            latest_version_id: ver.id.clone(),
+                            latest_version_number: ver.version_number.clone(),
+                            filename: file.filename.clone(),
+                            curse_mod_id: None,
+                            curse_file_id: None,
+                        });
+                    }
                 }
+            }
+            Err(e) => {
+                tracing::warn!("Modrinth 模组更新检测失败：{e}");
+                platform_errors.push(format!("Modrinth: {e}"));
             }
         }
     }
@@ -99,53 +108,83 @@ pub async fn check_mod_updates(
         .map_err(|e| format!("计算 CurseForge 指纹失败：{e}"))?;
 
         if !fps.is_empty() {
-            if let Ok(matches) =
-                crate::curseforge::match_fingerprints(&cfg.curseforge_key, &fps).await
-            {
-                let api_key = cfg.curseforge_key.clone();
-                let mc_ver = inst.mc_version.clone();
-                let loader = inst.loader.clone();
-                let mut join_set = tokio::task::JoinSet::new();
-                for (fp, m) in matches {
-                    let Some(old_name) = fp_to_name.get(&fp).cloned() else { continue };
-                    let key = api_key.clone();
-                    let mv = mc_ver.clone();
-                    let ld = loader.clone();
-                    join_set.spawn(async move {
-                        let latest = crate::curseforge::find_latest_compatible_file(
-                            &key,
-                            m.mod_id,
-                            &mv,
-                            &ld,
-                            m.file_id,
-                            &m.latest_files,
-                        )
-                        .await;
-                        (old_name, m.mod_id, latest)
-                    });
+            attempted_platforms += 1;
+            match crate::curseforge::match_fingerprints(&cfg.curseforge_key, &fps).await {
+                Ok(matches) => {
+                    succeeded_platforms += 1;
+                    let api_key = cfg.curseforge_key.clone();
+                    let mc_ver = inst.mc_version.clone();
+                    let loader = inst.loader.clone();
+                    let sem = Arc::new(tokio::sync::Semaphore::new(6));
+                    let mut join_set = tokio::task::JoinSet::new();
+                    for (fp, m) in matches {
+                        let Some(old_name) = fp_to_name.get(&fp).cloned() else { continue };
+                        let key = api_key.clone();
+                        let mv = mc_ver.clone();
+                        let ld = loader.clone();
+                        let sem = Arc::clone(&sem);
+                        join_set.spawn(async move {
+                            let Ok(_permit) = sem.acquire_owned().await else {
+                                return (old_name, m.mod_id, None);
+                            };
+                            let latest = crate::curseforge::find_latest_compatible_file(
+                                &key,
+                                m.mod_id,
+                                &mv,
+                                &ld,
+                                m.file_id,
+                                &m.latest_files,
+                            )
+                            .await;
+                            (old_name, m.mod_id, latest)
+                        });
+                    }
+                    while let Some(joined) = join_set.join_next().await {
+                        match joined {
+                            Ok((old_name, mod_id, Some(latest))) => {
+                                let ver_label = if latest.display_name.is_empty() {
+                                    latest.file_name.clone()
+                                } else {
+                                    latest.display_name.clone()
+                                };
+                                out.push(ModUpdateInfo {
+                                    name: old_name,
+                                    source: "curseforge".into(),
+                                    latest_version_id: latest.id.to_string(),
+                                    latest_version_number: ver_label,
+                                    filename: latest.file_name,
+                                    curse_mod_id: Some(mod_id),
+                                    curse_file_id: Some(latest.id),
+                                });
+                            }
+                            Ok((_, _, None)) => {}
+                            Err(join_err) => {
+                                tracing::warn!("CurseForge 更新检测子任务异常：{join_err}");
+                            }
+                        }
+                    }
                 }
-                while let Some(joined) = join_set.join_next().await {
-                    let Ok((old_name, mod_id, Some(latest))) = joined else { continue };
-                    let ver_label = if latest.display_name.is_empty() {
-                        latest.file_name.clone()
-                    } else {
-                        latest.display_name.clone()
-                    };
-                    out.push(ModUpdateInfo {
-                        name: old_name,
-                        source: "curseforge".into(),
-                        latest_version_id: latest.id.to_string(),
-                        latest_version_number: ver_label,
-                        filename: latest.file_name,
-                        curse_mod_id: Some(mod_id),
-                        curse_file_id: Some(latest.id),
-                    });
+                Err(e) => {
+                    tracing::warn!("CurseForge 指纹更新检测失败：{e}");
+                    platform_errors.push(format!("CurseForge: {e}"));
                 }
             }
         }
     }
 
+    resolve_platform_outcomes(attempted_platforms, succeeded_platforms, &platform_errors)?;
     Ok(out)
+}
+
+fn resolve_platform_outcomes(
+    attempted: usize,
+    succeeded: usize,
+    errors: &[String],
+) -> Result<(), String> {
+    if attempted > 0 && succeeded == 0 {
+        return Err(format!("模组更新检测失败：{}", errors.join("；")));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -221,4 +260,40 @@ pub async fn update_instance_mod(
         let _ = crate::content::delete_mod(&game_dir, old_name);
     }
     Ok(safe_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_platform_outcomes;
+
+    #[test]
+    fn zero_attempts_returns_ok() {
+        assert!(resolve_platform_outcomes(0, 0, &[]).is_ok());
+    }
+
+    #[test]
+    fn single_platform_failure_returns_err() {
+        let errors = vec!["Modrinth: connection refused".to_string()];
+        let err = resolve_platform_outcomes(1, 0, &errors).unwrap_err();
+        assert!(err.contains("模组更新检测失败"));
+        assert!(err.contains("Modrinth: connection refused"));
+    }
+
+    #[test]
+    fn both_platforms_failure_returns_err_with_all_reasons() {
+        let errors = vec![
+            "Modrinth: request timeout".to_string(),
+            "CurseForge: HTTP 429".to_string(),
+        ];
+        let err = resolve_platform_outcomes(2, 0, &errors).unwrap_err();
+        assert!(err.contains("Modrinth: request timeout"));
+        assert!(err.contains("CurseForge: HTTP 429"));
+        assert!(err.contains("；"));
+    }
+
+    #[test]
+    fn partial_success_returns_ok() {
+        let errors = vec!["CurseForge: HTTP 429".to_string()];
+        assert!(resolve_platform_outcomes(2, 1, &errors).is_ok());
+    }
 }

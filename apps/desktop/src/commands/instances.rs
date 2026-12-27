@@ -407,10 +407,15 @@ pub(crate) async fn delete_instance(state: State<'_, AppState>, id: String) -> I
 #[tauri::command]
 pub(crate) fn open_instance_subdir(state: State<AppState>, id: String, subdir: String) -> Result<(), String> {
     let store = store_of(&state);
-    let base = store.game_dir_for(&id, &cfg_of(&state));
     let target = match subdir.trim() {
-        "" | "root" => base,
-        "mods" | "saves" | "resourcepacks" | "shaderpacks" | "config" | "logs" | "screenshots" => base.join(subdir.trim()),
+        "backups" => {
+            pomelo_core::instance::validate_instance_id(&id).map_err(|e| e.to_string())?;
+            store.instance_dir(&id).join("backups")
+        }
+        "" | "root" => store.game_dir_for(&id, &cfg_of(&state)),
+        "mods" | "saves" | "resourcepacks" | "shaderpacks" | "config" | "logs" | "screenshots" => {
+            store.game_dir_for(&id, &cfg_of(&state)).join(subdir.trim())
+        }
         other => return Err(format!("不支持的子目录：{other}")),
     };
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;

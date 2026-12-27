@@ -46,6 +46,8 @@ export interface Settings {
   windowHeight: number
   fullscreen: boolean
   autoServer: string
+  autoBackupSaves: boolean
+  backupMaxCount: number
   updateChannel: 'stable' | 'beta'
   updateMirror: 'auto' | 'gitea' | 'github'
   autoCheckUpdate: boolean
@@ -65,6 +67,7 @@ export const defaultSettings: Settings = {
   source: 'bmclapi', customMirror: '', concurrency: 32, proxy: 'system', proxyUrl: '',
   telemetry: false, redact: true, curseforgeKey: '', isolation: 'full', customGameDir: '', defaultGc: 'g1',
   javaPath: '', jvmArgs: '', windowWidth: 854, windowHeight: 480, fullscreen: false, autoServer: '',
+  autoBackupSaves: false, backupMaxCount: 5,
   updateChannel: 'stable', updateMirror: 'auto', autoCheckUpdate: true, autoUpdateCrashRules: true, onboardingCompleted: true,
   newsDisabledSources: [], newsCustomFeeds: [],
 }
@@ -75,6 +78,13 @@ export function loadLocalFallback(): Settings {
     if (raw) return { ...defaultSettings, ...JSON.parse(raw) }
   } catch { /* 忽略 */ }
   return defaultSettings
+}
+
+function clampBackupMaxCount(v: unknown): number {
+  if (v === undefined || v === null || v === '') return 5
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n)) return 5
+  return Math.min(20, Math.max(1, Math.round(n)))
 }
 
 export function fromAppConfig(c: AppConfig): Settings {
@@ -116,6 +126,8 @@ export function fromAppConfig(c: AppConfig): Settings {
     windowHeight: c.window_height || 480,
     fullscreen: !!c.fullscreen,
     autoServer: c.auto_server || '',
+    autoBackupSaves: !!c.auto_backup_saves,
+    backupMaxCount: clampBackupMaxCount(c.backup_max_count),
     updateChannel: c.update_channel === 'beta' ? 'beta' : 'stable',
     updateMirror: c.update_mirror === 'gitea' || c.update_mirror === 'github' ? c.update_mirror : 'auto',
     autoCheckUpdate: c.auto_check_update !== false,
@@ -152,6 +164,8 @@ export function toAppConfig(s: Settings): AppConfig {
     window_height: s.windowHeight,
     fullscreen: s.fullscreen,
     auto_server: s.autoServer,
+    auto_backup_saves: s.autoBackupSaves,
+    backup_max_count: clampBackupMaxCount(s.backupMaxCount),
     source: s.source,
     custom_mirror: s.customMirror,
     concurrency: s.concurrency,

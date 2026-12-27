@@ -1,17 +1,17 @@
 /* 设置：左侧分类，右侧只显示当前一类。搜索会跳到有匹配项的分类。 */
 import React, { useEffect, useState } from 'react'
 import { useApp, fromAppConfig, WallpaperMode } from '../store/AppStore'
-import { Icon, Toggle, Select, MemoryAllocator } from '../components/Primitives'
-import { ACCENTS, accentLabel, IsolationMode } from '../types'
+import { Icon, Toggle, Select } from '../components/Primitives'
+import { ACCENTS, accentLabel } from '../types'
 import { LocaleSetting } from '../i18n'
 import {
   getSystemInfo, listJava, rescanJava, pickAndAddJava, addJavaPath, removeCustomJava, openDataDir,
-  getCacheStats, clearCache, exportConfig, importConfig, pickGameFolder, isCancelledError,
+  getCacheStats, clearCache, exportConfig, importConfig, isCancelledError,
   getCrashRulesStatus, updateCrashRules,
   SystemInfo, JavaInfo, CacheStats, CrashRulesStatus,
 } from '../api/desktop'
-
-const matchQ = (q: string, t: string, hint = '') => q === '' || (t + hint).toLowerCase().includes(q.toLowerCase())
+import { Row, Group, matchQ } from './settings/shared'
+import { GameSettingsSection } from './settings/GameSettingsSection'
 
 type CatId = 'look' | 'game' | 'launch' | 'env' | 'download' | 'privacy'
 
@@ -22,27 +22,6 @@ function formatBytes(b: number) {
   return `${b} B`
 }
 
-function Row({ t, hint, ctl, q }: { t: string; hint?: string; ctl: React.ReactNode; q: string }) {
-  if (!matchQ(q, t, hint)) return null
-  return (
-    <div className="set-row">
-      <div className="txt"><div className="t">{t}</div>{hint && <div className="hint">{hint}</div>}</div>
-      <div className="ctl">{ctl}</div>
-    </div>
-  )
-}
-
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
-  const arr = React.Children.toArray(children).filter(Boolean)
-  if (arr.length === 0) return null
-  return (
-    <section className="set-group">
-      <h3>{title}</h3>
-      <div className="set-list">{arr}</div>
-    </section>
-  )
-}
-
 export default function Settings() {
   const app = useApp()
   const s = app.settings
@@ -50,7 +29,7 @@ export default function Settings() {
 
   const CATS: { id: CatId; label: string; icon: string; blurb: string; index: string }[] = [
     { id: 'look', label: t('set.catLook'), icon: 'palette', blurb: t('set.catLookBlurb'), index: 'language 主题模式 主题色 壁纸 模糊 透明度 界面动效 字号缩放 浅色 深色 系统 wallpaper blur opacity theme accent' },
-    { id: 'game', label: t('set.catGame'), icon: 'gamepad', blurb: t('set.catGameBlurb'), index: '全局游戏设置 版本隔离 游戏目录 自定义目录 内存 自动分配 java 运行时 jvm 参数 分辨率 全屏 直连服务器 gc global game isolation directory memory resolution server' },
+    { id: 'game', label: t('set.catGame'), icon: 'gamepad', blurb: t('set.catGameBlurb'), index: '全局游戏设置 版本隔离 游戏目录 自定义目录 内存 自动分配 java 运行时 jvm 参数 分辨率 全屏 直连服务器 gc 存档 备份 global game isolation directory memory resolution server saves backup retention' },
     { id: 'launch', label: t('set.catLaunch'), icon: 'play', blurb: t('set.catLaunchBlurb'), index: '启动器可见性 托盘 启动前检查 preflight visibility' },
     { id: 'env', label: t('set.catEnv'), icon: 'cpu', blurb: t('set.catEnvBlurb'), index: 'java zulu jdk jre 运行时 数据目录 扫描 缓存 清理 导出 导入 配置 cache backup' },
     { id: 'download', label: t('set.catDownload'), icon: 'download', blurb: t('set.catDownloadBlurb'), index: '下载源 bmclapi mojang 自定义镜像 并发 curseforge api key 代理 socks5 http proxy mirror' },
@@ -78,19 +57,6 @@ export default function Settings() {
   const [scanningJava, setScanningJava] = useState(false)
   const [addingJava, setAddingJava] = useState(false)
   const [manualJavaPath, setManualJavaPath] = useState('')
-  const [gJvmArgs, setGJvmArgs] = useState(s.jvmArgs)
-  const [gWinW, setGWinW] = useState(String(s.windowWidth || 854))
-  const [gWinH, setGWinH] = useState(String(s.windowHeight || 480))
-  const [gAutoServer, setGAutoServer] = useState(s.autoServer)
-  const [gCustomDir, setGCustomDir] = useState(s.customGameDir)
-
-  useEffect(() => {
-    setGJvmArgs(s.jvmArgs)
-    setGWinW(String(s.windowWidth || 854))
-    setGWinH(String(s.windowHeight || 480))
-    setGAutoServer(s.autoServer)
-    setGCustomDir(s.customGameDir)
-  }, [s.jvmArgs, s.windowWidth, s.windowHeight, s.autoServer, s.customGameDir])
 
   useEffect(() => {
     if (app.settingsCatRequest) {
@@ -186,34 +152,6 @@ export default function Settings() {
       .catch(e => { if (!isCancelledError(e)) app.toast(t('set.cfgImportFail', { err: String(e) }), 'danger') })
   }
 
-  const commitGlobalJvm = (showToast = false) => {
-    const trimmed = gJvmArgs.trim()
-    if (trimmed !== s.jvmArgs) app.setSettings({ jvmArgs: trimmed })
-    if (showToast) app.toast(t('set.globalJvmSaved'), 'success')
-  }
-
-  const commitGlobalServer = (showToast = false) => {
-    const trimmed = gAutoServer.trim()
-    if (trimmed !== s.autoServer) app.setSettings({ autoServer: trimmed })
-    if (showToast) app.toast(t('set.globalServerSaved'), 'success')
-  }
-
-  const commitGlobalCustomDir = (showToast = false) => {
-    const trimmed = gCustomDir.trim()
-    if (trimmed !== s.customGameDir) app.setSettings({ customGameDir: trimmed })
-    if (showToast) app.toast(t('set.customGameDirSaved'), 'success')
-  }
-
-  const pickGlobalCustomDir = () => {
-    pickGameFolder()
-      .then(path => {
-        setGCustomDir(path)
-        app.setSettings({ customGameDir: path })
-        app.toast(t('set.customGameDirSaved'), 'success')
-      })
-      .catch(e => { if (!isCancelledError(e)) app.toast(String(e), 'danger') })
-  }
-
   const visible = CATS.filter(c => matchQ(q, `${c.label} ${c.blurb} ${c.index}`))
   const visibleIds = visible.map(c => c.id).join(',')
   useEffect(() => {
@@ -223,7 +161,6 @@ export default function Settings() {
 
   const current = CATS.find(c => c.id === cat) ?? CATS[0]
   const showJava = matchQ(q, t('set.javaTitle'), 'java runtime rescan')
-  const globalInstCount = app.instances.filter(i => i.usesGlobal !== false).length
 
   return (
     <div className="set-page">
@@ -403,159 +340,14 @@ export default function Settings() {
               )}
 
               {cat === 'game' && (
-                <>
-                  <div className="global-banner" style={{ marginBottom: 18 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                      <div style={{ fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <Icon name="gamepad" size={16} />{t('set.gameScopeTitle')}
-                      </div>
-                      <span className="chip primary num">{t('set.gameUnisolatedCount', { count: globalInstCount })}</span>
-                    </div>
-                    <p className="muted small" style={{ marginTop: 4 }}>{t('set.gameScopeDesc')}</p>
-                  </div>
-
-                  <Group title={t('set.grpGameIsolation')}>
-                    <Row
-                      q={q}
-                      t={t('set.globalIso')}
-                      hint={
-                        s.isolation === 'off'
-                          ? t('iset.isoOffHint')
-                          : s.isolation === 'saves'
-                            ? t('iset.isoSavesHint')
-                            : s.isolation === 'custom'
-                              ? t('iset.isoCustomHint')
-                              : t('iset.isoFullHint')
-                      }
-                      ctl={
-                        <Select
-                          ariaLabel={t('set.globalIso')}
-                          width={260}
-                          value={s.isolation}
-                          onChange={v => app.setSettings({ isolation: v as IsolationMode })}
-                          options={[
-                            { value: 'full', label: t('iset.isoFull') },
-                            { value: 'off', label: t('iset.isoOff') },
-                            { value: 'saves', label: t('iset.isoSaves') },
-                            { value: 'custom', label: t('iset.isoCustom') },
-                          ]}
-                        />
-                      }
-                    />
-                    {s.isolation === 'custom' && (
-                      <Row
-                        q={q}
-                        t={t('set.customGameDir')}
-                        hint={t('set.customGameDirHint')}
-                        ctl={
-                          <div style={{ display: 'flex', gap: 6, width: 360 }}>
-                            <input
-                              className="input mono"
-                              style={{ flex: 1 }}
-                              placeholder={t('set.customGameDirPlaceholder')}
-                              value={gCustomDir}
-                              onChange={e => setGCustomDir(e.target.value)}
-                              onBlur={() => commitGlobalCustomDir(false)}
-                              onKeyDown={e => { if (e.key === 'Enter') commitGlobalCustomDir(true) }}
-                            />
-                            <button type="button" className="btn soft sm" onClick={pickGlobalCustomDir}>
-                              <Icon name="folder" size={13} />{t('set.customGameDirPick')}
-                            </button>
-                            <button type="button" className="btn ghost sm" onClick={() => commitGlobalCustomDir(true)}>
-                              {t('common.save')}
-                            </button>
-                          </div>
-                        }
-                      />
-                    )}
-                  </Group>
-
-                  <Group title={t('set.grpGameRuntime')}>
-                    {matchQ(q, t('set.globalMem'), 'memory auto') && (
-                      <div className="set-row set-row-stack">
-                        <div className="txt" style={{ marginBottom: 8 }}>
-                          <div className="t">{t('set.globalMem')}</div>
-                          <div className="hint">{t('set.globalMemHint')}</div>
-                        </div>
-                        <MemoryAllocator
-                          auto={s.autoMemory}
-                          memoryMB={s.memory}
-                          sysMemory={app.sysMemory}
-                          onRefreshSys={app.refreshSysMemory}
-                          onChange={patch => app.setSettings({
-                            ...(patch.auto !== undefined ? { autoMemory: patch.auto } : {}),
-                            ...(patch.memoryMB !== undefined ? { memory: patch.memoryMB } : {}),
-                          })}
-                        />
-                      </div>
-                    )}
-                    <Row q={q} t={t('set.globalJava')} hint={t('set.globalJavaHint')} ctl={
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                        <Select ariaLabel={t('set.globalJava')} width={240} value={s.javaPath} onChange={v => app.setSettings({ javaPath: v })} options={[
-                          { value: '', label: t('set.globalJavaAuto') },
-                          ...javas.map(j => ({ value: j.path, label: `Java ${j.major} (${j.full_version})` })),
-                          ...(s.javaPath && !javas.some(j => j.path === s.javaPath)
-                            ? [{ value: s.javaPath, label: `${t('set.javaCustomTag')} · ${s.javaPath}` }]
-                            : []),
-                        ]} />
-                        <button type="button" className="btn soft sm" disabled={addingJava} onClick={() => doPickAndAddJava(true)} title={t('set.addJava')}>
-                          <Icon name="folder" size={13} />{t('set.addJavaShort')}
-                        </button>
-                        <button type="button" className="iconbtn" title={t('set.rescanJava')} disabled={scanningJava} onClick={doRescanJava}>
-                          <Icon name="refresh" size={14} />
-                        </button>
-                      </div>
-                    } />
-                    <Row q={q} t={t('set.globalGc')} hint={t('set.globalGcHint')} ctl={
-                      <Select ariaLabel={t('set.globalGc')} width={200} value={s.defaultGc} onChange={v => app.setSettings({ defaultGc: v })} options={[
-                        { value: 'g1', label: t('set.gcG1') },
-                        { value: 'zgc', label: t('set.gcZgc') },
-                        { value: 'shenandoah', label: t('set.gcShenandoah') },
-                        { value: 'default', label: t('set.gcDefault') },
-                      ]} />
-                    } />
-                    <Row q={q} t={t('set.globalJvm')} hint={t('set.globalJvmHint')} ctl={
-                      <div style={{ display: 'flex', gap: 6, width: 320 }}>
-                        <input className="input mono" style={{ flex: 1 }} placeholder="-XX:+UseStringDeduplication"
-                          value={gJvmArgs}
-                          onChange={e => setGJvmArgs(e.target.value)}
-                          onBlur={() => commitGlobalJvm(false)}
-                          onKeyDown={e => { if (e.key === 'Enter') commitGlobalJvm(true) }} />
-                        <button className="btn ghost sm" onClick={() => commitGlobalJvm(true)}>{t('common.save')}</button>
-                      </div>
-                    } />
-                  </Group>
-
-                  <Group title={t('set.grpGameWindow')}>
-                    <Row q={q} t={t('set.globalWin')} hint={t('set.globalWinHint')} ctl={
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                        {([[854, 480], [1280, 720], [1600, 900], [1920, 1080]] as const).map(([w, h]) => (
-                          <button key={`${w}x${h}`} type="button"
-                            className={`chip ${s.windowWidth === w && s.windowHeight === h ? 'primary' : 'outline'} num`}
-                            onClick={() => { setGWinW(String(w)); setGWinH(String(h)); app.setSettings({ windowWidth: w, windowHeight: h }) }}>
-                            {w}×{h}
-                          </button>
-                        ))}
-                        <input className="input num" style={{ width: 72 }} type="number" value={gWinW} onChange={e => setGWinW(e.target.value)} />
-                        <span className="muted">×</span>
-                        <input className="input num" style={{ width: 72 }} type="number" value={gWinH} onChange={e => setGWinH(e.target.value)} />
-                        <button className="btn ghost sm" onClick={() => { app.setSettings({ windowWidth: Number(gWinW) || 854, windowHeight: Number(gWinH) || 480 }); app.toast(t('set.globalWinSaved'), 'success') }}>{t('common.apply')}</button>
-                        <Toggle checked={s.fullscreen} onChange={v => app.setSettings({ fullscreen: v })} label={t('iset.fullscreen')} />
-                        <span className="small">{t('iset.fullscreen')}</span>
-                      </div>
-                    } />
-                    <Row q={q} t={t('set.globalServer')} hint={t('set.globalServerHint')} ctl={
-                      <div style={{ display: 'flex', gap: 6, width: 320 }}>
-                        <input className="input" style={{ flex: 1 }} placeholder="mc.example.com:25565"
-                          value={gAutoServer}
-                          onChange={e => setGAutoServer(e.target.value)}
-                          onBlur={() => commitGlobalServer(false)}
-                          onKeyDown={e => { if (e.key === 'Enter') commitGlobalServer(true) }} />
-                        <button className="btn ghost sm" onClick={() => commitGlobalServer(true)}>{t('common.save')}</button>
-                      </div>
-                    } />
-                  </Group>
-                </>
+                <GameSettingsSection
+                  q={q}
+                  javas={javas}
+                  addingJava={addingJava}
+                  scanningJava={scanningJava}
+                  onPickAndAddJava={() => doPickAndAddJava(true)}
+                  onRescanJava={doRescanJava}
+                />
               )}
 
               {cat === 'launch' && (
