@@ -161,6 +161,37 @@ async fn resolve_and_refresh_account(
                     let _ = save_accounts(data_root, &accounts);
                 }
             }
+        } else if acc.kind == "authlib" {
+            if let Some(api) = acc.yggdrasil.clone().filter(|s| !s.trim().is_empty()) {
+                emit_launch_progress(app, instance_id, 5, 88, "auth", "正在校验外置登录会话令牌…");
+                match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    pomelo_core::yggdrasil::ensure_valid_session(
+                        &api,
+                        &acc.access_token,
+                        acc.client_token.as_deref(),
+                        &acc.uuid,
+                        &acc.name,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(Some(refreshed))) => {
+                        acc.access_token = refreshed.access_token;
+                        acc.name = refreshed.name;
+                        if !refreshed.client_token.is_empty() {
+                            acc.client_token = Some(refreshed.client_token);
+                        }
+                        if let Some(slot) = accounts.iter_mut().find(|a| a.uuid == acc.uuid) {
+                            *slot = acc.clone();
+                        }
+                        let _ = save_accounts(data_root, &accounts);
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(e)) => return Err(e.to_string()),
+                    Err(_) => {}
+                }
+            }
         }
     }
     Ok(stored)

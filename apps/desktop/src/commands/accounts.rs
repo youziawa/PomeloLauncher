@@ -73,9 +73,57 @@ pub(crate) async fn refresh_ms_account(state: State<'_, AppState>, uuid: String)
         refresh_token: session.refresh_token,
         skin: None,
         yggdrasil: None,
+        client_token: None,
     };
     credentials::stash(&mut updated);
     accounts[idx] = updated;
+    save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
+    for item in &mut accounts {
+        credentials::hydrate(item);
+    }
+    Ok(accounts)
+}
+
+#[tauri::command]
+pub(crate) async fn refresh_yggdrasil_account(
+    state: State<'_, AppState>,
+    uuid: String,
+) -> Result<Vec<StoredAccount>, String> {
+    let mut accounts = load_accounts(&state.data_root).map_err(|e| e.to_string())?;
+    let idx = accounts
+        .iter()
+        .position(|a| a.uuid == uuid && a.kind == "authlib")
+        .ok_or_else(|| "找不到对应的外置登录账户".to_string())?;
+    let target = accounts[idx].clone();
+    let api = target
+        .yggdrasil
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "该外置账户缺少皮肤站 API 地址，请重新登录。".to_string())?;
+    let refreshed = pomelo_core::yggdrasil::refresh(
+        api,
+        &target.access_token,
+        target.client_token.as_deref(),
+        &target.uuid,
+        &target.name,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    accounts[idx] = StoredAccount {
+        name: refreshed.name,
+        uuid: refreshed.uuid,
+        kind: "authlib".into(),
+        access_token: refreshed.access_token,
+        refresh_token: None,
+        skin: target.skin,
+        yggdrasil: Some(refreshed.api_root),
+        client_token: if refreshed.client_token.is_empty() {
+            target.client_token
+        } else {
+            Some(refreshed.client_token)
+        },
+    };
     save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
     for item in &mut accounts {
         credentials::hydrate(item);
@@ -167,6 +215,7 @@ pub(crate) fn add_offline_account(state: State<AppState>, name: String, skin: Op
         refresh_token: None,
         skin,
         yggdrasil: None,
+        client_token: None,
     });
     save_accounts(&state.data_root, &accounts).map_err(|e| e.to_string())?;
     Ok(accounts)
@@ -275,6 +324,7 @@ pub(crate) async fn refresh_ms_token_in_store(root: &Path, uuid: &str, refresh_t
             refresh_token: session.refresh_token.clone(),
             skin: None,
             yggdrasil: None,
+            client_token: None,
         };
         credentials::stash(&mut updated);
         *slot = updated;
@@ -469,7 +519,8 @@ pub(crate) async fn yggdrasil_login(
         access_token: profile.access_token,
         refresh_token: None,
         skin: None,
-        yggdrasil: Some(api.trim().trim_end_matches('/').to_string()),
+        yggdrasil: Some(profile.api_root),
+        client_token: Some(profile.client_token),
     })
 }
 

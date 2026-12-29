@@ -77,6 +77,9 @@ pub struct StoredAccount {
     /// 外置登录的 Yggdrasil API 根。只存地址和令牌，不存密码。
     #[serde(default)]
     pub yggdrasil: Option<String>,
+    /// 外置登录（Yggdrasil）绑定的 clientToken，用于 `/authserver/validate` 与 `/authserver/refresh`。
+    #[serde(default)]
+    pub client_token: Option<String>,
 }
 
 /// 判断账号列表中是否存在至少一个已完成验证的微软正版账号（用于 EULA 门禁判定）。

@@ -9,6 +9,14 @@ pub struct YggProfile {
     pub name: String,
     pub uuid: String,
     pub access_token: String,
+    pub client_token: String,
+    pub api_root: String,
+}
+
+fn new_client_token() -> String {
+    let mut buf = [0u8; 16];
+    let _ = getrandom::getrandom(&mut buf);
+    hex::encode(buf)
 }
 
 fn client() -> Result<reqwest::Client> {
@@ -175,18 +183,21 @@ pub fn dashed_uuid(id: &str) -> String {
 }
 
 pub async fn authenticate(api_root: &str, username: &str, password: &str) -> Result<YggProfile> {
-    let root = api_root.trim().trim_end_matches('/');
-    if !root.starts_with("https://") && !root.starts_with("http://") {
+    let raw_root = api_root.trim().trim_end_matches('/');
+    if !raw_root.starts_with("https://") && !raw_root.starts_with("http://") {
         return Err(PomeloError::Auth("皮肤站地址需要以 http:// 或 https:// 开头".into()));
     }
     if username.trim().is_empty() || password.is_empty() {
         return Err(PomeloError::Auth("邮箱和密码都不能为空".into()));
     }
+    let root = follow_indication(raw_root).await.unwrap_or_else(|_| raw_root.to_string());
+    let req_client_token = new_client_token();
     let url = format!("{root}/authserver/authenticate");
     let body = serde_json::json!({
         "agent": { "name": "Minecraft", "version": 1 },
         "username": username.trim(),
         "password": password,
+        "clientToken": req_client_token,
         "requestUser": true
     });
     let resp = client()?.post(&url).json(&body).send().await?;
@@ -201,13 +212,170 @@ pub async fn authenticate(api_root: &str, username: &str, password: &str) -> Res
     }
     let value: serde_json::Value = serde_json::from_str(&text)?;
     let token = value.get("accessToken").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let client_token = value
+        .get("clientToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(req_client_token);
     let profile = value.get("selectedProfile").cloned().unwrap_or(serde_json::Value::Null);
     let name = profile.get("name").and_then(|v| v.as_str()).unwrap_or(username.trim()).to_string();
     let id = profile.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if token.is_empty() || id.is_empty() {
         return Err(PomeloError::Auth("皮肤站没有返回角色或令牌".into()));
     }
-    Ok(YggProfile { name, uuid: dashed_uuid(&id), access_token: token })
+    Ok(YggProfile {
+        name,
+        uuid: dashed_uuid(&id),
+        access_token: token,
+        client_token,
+        api_root: root,
+    })
+}
+
+fn build_validate_payload(access_token: &str, client_token: Option<&str>) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("accessToken".into(), serde_json::Value::String(access_token.to_string()));
+    if let Some(ct) = client_token.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("clientToken".into(), serde_json::Value::String(ct.to_string()));
+    }
+    serde_json::Value::Object(map)
+}
+
+/// 构造 `/authserver/refresh` 请求体。
+/// 按 Yggdrasil 规范：已绑定角色的令牌不得传 `selectedProfile`，否则皮肤站会返回 400。
+fn build_refresh_payload(access_token: &str, client_token: Option<&str>) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    map.insert("accessToken".into(), serde_json::Value::String(access_token.to_string()));
+    if let Some(ct) = client_token.map(str::trim).filter(|s| !s.is_empty()) {
+        map.insert("clientToken".into(), serde_json::Value::String(ct.to_string()));
+    }
+    map.insert("requestUser".into(), serde_json::Value::Bool(true));
+    serde_json::Value::Object(map)
+}
+
+/// 校验外置登录 `accessToken` 当前是否有效（`POST /authserver/validate`）。
+/// 返回 `Ok(true)` 表示有效，`Ok(false)` 表示已失效或暂时失效（HTTP 401/403），`Err` 表示网络/服务端异常。
+pub async fn validate(
+    api_root: &str,
+    access_token: &str,
+    client_token: Option<&str>,
+) -> Result<bool> {
+    let root = api_root.trim().trim_end_matches('/');
+    let url = format!("{root}/authserver/validate");
+    let body = build_validate_payload(access_token, client_token);
+    let resp = client()?.post(&url).json(&body).send().await?;
+    let code = resp.status().as_u16();
+    if (200..300).contains(&code) {
+        return Ok(true);
+    }
+    if code == 401 || code == 403 {
+        return Ok(false);
+    }
+    Err(PomeloError::Auth(format!("皮肤站校验会话返回 HTTP {code}")))
+}
+
+/// 刷新外置登录 `accessToken`（`POST /authserver/refresh`）。
+pub async fn refresh(
+    api_root: &str,
+    access_token: &str,
+    client_token: Option<&str>,
+    fallback_uuid: &str,
+    fallback_name: &str,
+) -> Result<YggProfile> {
+    let root = api_root.trim().trim_end_matches('/');
+    let url = format!("{root}/authserver/refresh");
+    let body = build_refresh_payload(access_token, client_token);
+    let resp = client()?.post(&url).json(&body).send().await?;
+    let status = resp.status();
+    let text = resp.text().await?;
+    if !status.is_success() {
+        let code = status.as_u16();
+        if code == 401 || code == 403 {
+            return Err(PomeloError::Auth(
+                "外置登录会话已过期或已在其他启动器失效，请前往「账户」页重新登录该外置账号".into(),
+            ));
+        }
+        let hint = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| v.get("errorMessage").and_then(|m| m.as_str()).map(str::to_string))
+            .unwrap_or(text);
+        return Err(PomeloError::Auth(if hint.is_empty() {
+            format!("刷新外置登录会话失败（HTTP {code}）")
+        } else {
+            hint
+        }));
+    }
+    let value: serde_json::Value = serde_json::from_str(&text)?;
+    let new_token = value
+        .get("accessToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| PomeloError::Auth("皮肤站刷新会话未返回新令牌".into()))?
+        .to_string();
+    let new_client = value
+        .get("clientToken")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| client_token.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string))
+        .unwrap_or_default();
+    let profile = value.get("selectedProfile").cloned().unwrap_or(serde_json::Value::Null);
+    let name = profile
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| fallback_name.to_string());
+    let uuid = profile
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(dashed_uuid)
+        .unwrap_or_else(|| fallback_uuid.to_string());
+    Ok(YggProfile {
+        name,
+        uuid,
+        access_token: new_token,
+        client_token: new_client,
+        api_root: root.to_string(),
+    })
+}
+
+/// 启动前外置登录会话保障：先 `validate`，失效则自动 `refresh`；若彻底过期则返回明确认证错误。
+/// 若皮肤站暂时不可达（网络错误），返回 `Ok(None)` 放行离线/单人游玩并记告警。
+pub async fn ensure_valid_session(
+    api_root: &str,
+    access_token: &str,
+    client_token: Option<&str>,
+    fallback_uuid: &str,
+    fallback_name: &str,
+) -> Result<Option<YggProfile>> {
+    if access_token.trim().is_empty() {
+        return Err(PomeloError::Auth(
+            "外置登录令牌为空，请前往「账户」页重新登录该外置账号".into(),
+        ));
+    }
+    match validate(api_root, access_token, client_token).await {
+        Ok(true) => Ok(None),
+        Ok(false) => {
+            let refreshed = refresh(api_root, access_token, client_token, fallback_uuid, fallback_name).await?;
+            Ok(Some(refreshed))
+        }
+        Err(e) => {
+            tracing::warn!("校验外置登录会话失败（皮肤站暂时不可达，继续使用本地令牌）：{e}");
+            Ok(None)
+        }
+    }
+}
+
+fn format_prefetched_arg(bytes: &[u8]) -> String {
+    format!("-Dauthlibinjector.yggdrasil.prefetched={}", standard_b64(bytes))
 }
 
 /// 把 API 根的响应预先交给 authlib-injector，好让它换上皮肤站的签名公钥和允许的材质域名。
@@ -221,10 +389,7 @@ pub async fn prefetch_config(api_root: &str) -> Option<String> {
     if !bytes.starts_with(b"{") || bytes.len() > 512 * 1024 {
         return None;
     }
-    Some(format!(
-        "-Dorg.to2mbn.authlibinjector.config.prefetched={}",
-        standard_b64(&bytes)
-    ))
+    Some(format_prefetched_arg(&bytes))
 }
 
 #[derive(Debug, Clone)]
@@ -392,6 +557,26 @@ mod tests {
             dashed_uuid("853c80ef3c3749fdaa651916498c2eab"),
             "853c80ef-3c37-49fd-aa65-1916498c2eab"
         );
+    }
+
+    #[test]
+    fn builds_yggdrasil_validate_refresh_and_prefetched_args() {
+        let v1 = build_validate_payload("tok-a", Some("cli-1"));
+        assert_eq!(v1["accessToken"], "tok-a");
+        assert_eq!(v1["clientToken"], "cli-1");
+
+        let v2 = build_validate_payload("tok-b", None);
+        assert_eq!(v2["accessToken"], "tok-b");
+        assert!(v2.get("clientToken").is_none());
+
+        let r = build_refresh_payload("tok-a", Some("cli-1"));
+        assert_eq!(r["accessToken"], "tok-a");
+        assert_eq!(r["clientToken"], "cli-1");
+        assert_eq!(r["requestUser"], true);
+        assert!(r.get("selectedProfile").is_none());
+
+        let arg = format_prefetched_arg(br#"{"meta":{}}"#);
+        assert!(arg.starts_with("-Dauthlibinjector.yggdrasil.prefetched="));
     }
 
     #[test]

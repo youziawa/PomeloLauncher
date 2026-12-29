@@ -2,7 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { useAccounts, useDownloads, useInstances, useLaunch, useSettings, useUi } from '../store/AppStore'
 import { Icon, Empty, PlayerHead, AccountHead, Skin3D, useAccountSkinState } from '../components/Primitives'
-import { refreshMsAccount } from '../api/desktop'
+import { refreshMsAccount, refreshYggdrasilAccount } from '../api/desktop'
 import { InstanceWheel } from './home/InstanceWheel'
 import { NewsPanel } from './home/NewsPanel'
 
@@ -246,14 +246,15 @@ export default function Home() {
             </button>
 
             <div className="home-acc-ops">
-              {acc?.kind === 'microsoft' && (
+              {(acc?.kind === 'microsoft' || acc?.kind === 'authlib') && (
                 <button
                   type="button"
                   className="iconbtn"
                   title={t('home.refreshMs')}
                   aria-label={t('home.refreshMs')}
                   onClick={() => {
-                    refreshMsAccount(acc.id)
+                    const req = acc.kind === 'microsoft' ? refreshMsAccount(acc.id) : refreshYggdrasilAccount(acc.id)
+                    req
                       .then(() => { refreshAccounts(); ui.toast(t('home.msRefreshed'), 'success') })
                       .catch(e => ui.toast(t('home.refreshFailed', { err: String(e) }), 'danger'))
                   }}

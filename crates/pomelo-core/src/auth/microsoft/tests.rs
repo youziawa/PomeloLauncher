@@ -59,6 +59,7 @@ fn has_verified_msa_account_requires_microsoft_kind_with_uuid() {
         refresh_token: None,
         skin: Some("steve".into()),
         yggdrasil: None,
+        client_token: None,
     };
     let ygg = StoredAccount {
         name: "Alex".into(),
@@ -68,6 +69,7 @@ fn has_verified_msa_account_requires_microsoft_kind_with_uuid() {
         refresh_token: None,
         skin: None,
         yggdrasil: Some("https://skin.example.com/api/yggdrasil".into()),
+        client_token: None,
     };
     assert!(!has_verified_msa_account(&[]));
     assert!(!has_verified_msa_account(&[offline.clone(), ygg.clone()]));
@@ -80,6 +82,7 @@ fn has_verified_msa_account_requires_microsoft_kind_with_uuid() {
         refresh_token: None,
         skin: None,
         yggdrasil: None,
+        client_token: None,
     };
     assert!(!has_verified_msa_account(&[msa_empty_uuid]));
 
@@ -91,6 +94,7 @@ fn has_verified_msa_account_requires_microsoft_kind_with_uuid() {
         refresh_token: None,
         skin: None,
         yggdrasil: None,
+        client_token: None,
     };
     assert!(has_verified_msa_account(&[offline, msa]));
 }

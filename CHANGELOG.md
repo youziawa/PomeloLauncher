@@ -7,6 +7,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- **修复外置登录（Yggdrasil）进服提示「登录失败：无效会话」**：为外置登录账户补齐 `clientToken` 持久化与 `X-Authlib-Injector-API-Indication` 规范化，并在启动游戏前自动执行 `/authserver/validate` 与 `/authserver/refresh` 会话续期（若令牌已彻底过期则在启动前明确提示重新登录，不再带失效令牌进服）；主页账户胶囊同步支持一键刷新外置登录令牌；并将 `authlib-injector` 预取参数升级为标准 `-Dauthlibinjector.yggdrasil.prefetched`。
+
 ## [0.5.0] - 2026-12-27
 
 > 存档保护、低耗运行与国内更新加速版：新增启动前与整合包更新前存档自动滚动备份、后台与游戏运行期自动暂停 3D 渲染与壁纸轮换，并将青理 Gitea 镜像接入为默认启动器更新源（支持手动切换）。

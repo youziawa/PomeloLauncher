@@ -133,6 +133,7 @@ export interface DesktopAccount {
   refresh_token?: string
   skin?: string
   yggdrasil?: string
+  client_token?: string
 }
 
 export interface DesktopVersion {
@@ -475,6 +476,7 @@ export const addOfflineAccount = (name: string, skin?: 'steve' | 'alex') =>
 export const removeAccount = (uuid: string) => invoke<DesktopAccount[]>('remove_account', { uuid })
 export const saveAccount = (account: DesktopAccount) => invoke<DesktopAccount[]>('save_account', { account })
 export const refreshMsAccount = (uuid: string) => invoke<DesktopAccount[]>('refresh_ms_account', { uuid })
+export const refreshYggdrasilAccount = (uuid: string) => invoke<DesktopAccount[]>('refresh_yggdrasil_account', { uuid })
 export const diagnoseCrash = (id: string) => invoke<Diagnosis>('diagnose_crash', { id })
 export const exportHelpPack = (id: string) => invoke<string>('export_help_pack', { id })
 

@@ -186,6 +186,7 @@ fn main() {
             remove_account,
             save_account,
             refresh_ms_account,
+            refresh_yggdrasil_account,
             ms_browser_login,
             diagnose_crash,
             export_help_pack,
